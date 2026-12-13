@@ -1,0 +1,13 @@
+Ayaz, Nightcap 0.6.1 için bağımsız bir Linux başlatıcısıdır.
+Kaynak proje https://github.com/CoderDayton/nightcap
+Copyright 2026 komaruworld
+Copyright 2026 CoderDayton and Nightcap contributors
+Apache License 2.0
+
+Yerel değişiklikler arasında Rust başlatıcısı, Türkçe Qt arayüzü, kare süresi
+raporları, FPS profilleri ve isteğe bağlı grafik FastFlag seçenekleri bulunur.
+Özel perf dalı Nightcap'in grafik, giriş ve pencere kodlarında değişiklikler içerir.
+Nightcap sekmesiyle Flatpak kurulumu, kararlı sürüm güncellemesi ve Nightcap giriş penceresine erişim eklendi.
+Ayaz sürümünde yerel uygulama simgesi, ayarlar ve bildirim metinleri değiştirildi. Asıl proje https://github.com/CoderDayton/nightcap
+Oyuncu ayarlarında yeni gezinme menüsü, Türkçe grafik seçenekleri ve Ayaz teması eklendi.
+Arama, Ctrl+K, altı hızlı erişim kısayolu, değiştirilen ayarları filtreleme ve Türkçe performans seçenekleri eklendi.
