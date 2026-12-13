@@ -1,35 +1,37 @@
-import os, sys, math
-from pathlib import Path
+import math
+import os
+import sys
 from datetime import datetime
+from pathlib import Path
 
 try:
-    from PySide6.QtCore import Qt, QPointF, QRectF, QTimer, QProcess, QSettings, QSize
+    from PySide6.QtCore import QPointF, QProcess, QRectF, QSettings, Qt, QTimer
     from PySide6.QtGui import (
+        QColor,
+        QFont,
+        QIcon,
+        QLinearGradient,
         QPainter,
         QPainterPath,
         QPen,
-        QColor,
-        QLinearGradient,
         QPixmap,
-        QIcon,
-        QFont,
         QPolygonF,
     )
     from PySide6.QtWidgets import (
         QApplication,
-        QWidget,
-        QFrame,
-        QVBoxLayout,
-        QHBoxLayout,
-        QPushButton,
-        QLabel,
-        QComboBox,
         QCheckBox,
+        QComboBox,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
         QMessageBox,
-        QStackedWidget,
-        QProgressBar,
         QPlainTextEdit,
+        QProgressBar,
+        QPushButton,
+        QStackedWidget,
         QToolTip,
+        QVBoxLayout,
+        QWidget,
     )
 except ImportError:
     os.environ["NIGHTCAP_BASIC_MENU"] = "1"
@@ -67,10 +69,10 @@ def clock(s):
 
 
 def layout(parent=None, h=False, space=10, margin=0):
-    l = (QHBoxLayout if h else QVBoxLayout)(parent)
-    l.setContentsMargins(margin, margin, margin, margin)
-    l.setSpacing(space)
-    return l
+    box = (QHBoxLayout if h else QVBoxLayout)(parent)
+    box.setContentsMargins(margin, margin, margin, margin)
+    box.setSpacing(space)
+    return box
 
 
 def label(text, size=14, color="#f3f5ff", weight=500):
@@ -701,6 +703,7 @@ class Panel(QWidget):
             for w, s in zip(
                 self.stats,
                 [number(fps), number(low) if low >= 0 else "—", number(p99, 2) + " ms"],
+                strict=True,
             ):
                 w.setText(s)
             self.summary.setText(

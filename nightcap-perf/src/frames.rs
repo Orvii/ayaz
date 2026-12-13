@@ -100,8 +100,7 @@ pub fn dashboard(path: &Path) -> io::Result<String> {
 }
 fn read(input: impl Read) -> io::Result<String> {
     let mut samples = samples_from(input)?;
-    let s =
-        stats(&mut samples).ok_or_else(|| io::Error::other("Ayaz kare aralığı bulunamadı."))?;
+    let s = stats(&mut samples).ok_or_else(|| io::Error::other("Ayaz kare aralığı bulunamadı."))?;
     let low = s
         .low
         .map_or("yetersiz örnek".to_string(), |x| format!("{x:.1} FPS"));

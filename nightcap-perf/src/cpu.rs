@@ -110,7 +110,11 @@ pub fn measure() -> io::Result<(Scores, String)> {
     }
     let scale = 100.0 / (hz as f64 * start.elapsed().as_secs_f64());
     let summary = if totals[0].is_some() {
-        task_usage(&first,&task_snapshot(&prev[0]),scale).map(|(top,busy)|format!("Ayaz • En yoğun iş parçacığı %{top:.1} • En az %10 kullanan {busy} iş parçacığı"))
+        task_usage(&first, &task_snapshot(&prev[0]), scale).map(|(top, busy)| {
+            format!(
+                "Ayaz • En yoğun iş parçacığı %{top:.1} • En az %10 kullanan {busy} iş parçacığı"
+            )
+        })
     } else {
         None
     };
