@@ -1,6 +1,10 @@
 // Only the explicitly selected graphics settings go to this launch.
 // https://devforum.roblox.com/t/allowlist-for-local-client-configuration-via-fast-flags/3966569
 use std::io;
+/// The runtime sets this default only when no override JSON is given
+/// (graphics_launch_policy.cc), so an override must carry it too or the
+/// NVIDIA shader workaround is lost.
+const RUNTIME_DEFAULT: &str = r#""FStringGraphicsVulkanShaderMTDenyPattern":"4318:.*""#;
 pub fn split(mode: &str) -> io::Result<(&str, Option<String>)> {
     let Some((base, choice)) = mode.split_once('+') else {
         return Ok((mode, None));
@@ -21,6 +25,9 @@ pub fn split(mode: &str) -> io::Result<(&str, Option<String>)> {
         }
         _ => return Err(invalid()),
     }
+    if !fields.is_empty() {
+        fields.push(RUNTIME_DEFAULT.into());
+    }
     Ok((
         base,
         (!fields.is_empty()).then(|| format!("{{{}}}", fields.join(","))),
@@ -39,6 +46,6 @@ mod tests {
         let opts: Vec<_> = args.get_args().filter_map(|arg| arg.to_str()).collect();
         assert!(opts.contains(&"--env=NIGHTCAP_HOST_FPS=120"));
         assert!(opts.contains(&"--profile"));
-        assert!(opts.contains(&r#"--env=MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON={"FIntDebugForceMSAASamples":"0","FIntFRMMinGrassDistance":"0","FIntFRMMaxGrassDistance":"0"}"#));
+        assert!(opts.contains(&r#"--env=MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON={"FIntDebugForceMSAASamples":"0","FIntFRMMinGrassDistance":"0","FIntFRMMaxGrassDistance":"0","FStringGraphicsVulkanShaderMTDenyPattern":"4318:.*"}"#));
     }
 }
