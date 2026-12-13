@@ -23,7 +23,6 @@ jobs:
     timeout-minutes: 120
     env:
       APP_ID: io.github.Orvii.Ayaz
-      GNUPGHOME: ${{ runner.temp }}/ayaz-gnupg
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +46,8 @@ jobs:
           AYAZ_GPG_PRIVATE_KEY: ${{ secrets.AYAZ_GPG_PRIVATE_KEY }}
         run: |
           set -Eeuo pipefail
+          export GNUPGHOME="$RUNNER_TEMP/ayaz-gnupg"
+          echo "GNUPGHOME=$GNUPGHOME" >>"$GITHUB_ENV"
           if [[ -z "$AYAZ_GPG_PRIVATE_KEY" ]]; then
             echo "::warning::AYAZ_GPG_PRIVATE_KEY is not set; the release is not signed"
             echo "id=" >>"$GITHUB_OUTPUT"
