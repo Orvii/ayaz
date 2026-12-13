@@ -11,7 +11,7 @@ readonly BUNDLE="${2:?Flatpak bundle path is required}"
 readonly PUBLIC_KEY="${3:?GPG public key path is required}"
 readonly OUTPUT="${4:?Pages output path is required}"
 readonly BASE_URL="https://coderdayton.github.io/nightcap"
-readonly APP_ID="io.github.CoderDayton.nightcap"
+readonly APP_ID="io.github.Orvii.Ayaz"
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly PROJECT_DIR="$(dirname -- "${SCRIPT_DIR}")"
 

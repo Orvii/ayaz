@@ -1,42 +1,45 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Modified by vii from komaruworld/mocktail. See README "About this fork". -->
+<!-- Modified for Ayaz. -->
 <!-- Copyright 2026 Mocktail Project Authors -->
 <!-- SPDX-License-Identifier: CC0-1.0 -->
 <component type="desktop-application">
-  <id>io.github.CoderDayton.nightcap</id>
-  <name>Nightcap</name>
+  <id>io.github.Orvii.Ayaz</id>
+  <name>Ayaz</name>
   <summary>Play Roblox on Linux</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Apache-2.0</project_license>
-  <developer id="io.github.coderdayton">
-    <name>vii</name>
+  <developer id="io.github.orvii">
+    <name>Orvii</name>
   </developer>
   <branding>
     <color type="primary" scheme_preference="light">#CEB3EF</color>
     <color type="primary" scheme_preference="dark">#2F2A6B</color>
   </branding>
-  <url type="homepage">https://github.com/CoderDayton/nightcap</url>
+  <url type="homepage">https://github.com/Orvii/ayaz</url>
+  <url type="vcs-browser">https://github.com/Orvii/ayaz</url>
   <description>
     <p>
       Sign in to Roblox, browse experiences, and play them on Linux.
     </p>
     <p>
-      Nightcap is an independent community project, forked from Mocktail. It
-      is not affiliated with Roblox Corporation or VinegarHQ, and the Roblox
-      client is not included.
+      Ayaz is an independent build based on Nightcap
+      (https://github.com/CoderDayton/nightcap), which is forked from Mocktail.
+      It is not affiliated with or endorsed by the Nightcap project, Roblox
+      Corporation or VinegarHQ, and the Roblox client is not included.
     </p>
   </description>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/CoderDayton/nightcap/main/assets/screenshots/flatpak-home.png</image>
+      <image>https://raw.githubusercontent.com/Orvii/ayaz/main/assets/screenshots/flatpak-home.png</image>
       <caption>Browse Roblox experiences</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/CoderDayton/nightcap/main/assets/screenshots/flatpak-gameplay-tower.png</image>
+      <image>https://raw.githubusercontent.com/Orvii/ayaz/main/assets/screenshots/flatpak-gameplay-tower.png</image>
       <caption>Play Murder Mystery 2 on Linux</caption>
     </screenshot>
   </screenshots>
-  <launchable type="desktop-id">io.github.CoderDayton.nightcap.desktop</launchable>
+  <launchable type="desktop-id">io.github.Orvii.Ayaz.desktop</launchable>
   <content_rating type="oars-1.1">
     <content_attribute id="violence-cartoon">moderate</content_attribute>
     <content_attribute id="violence-fantasy">moderate</content_attribute>

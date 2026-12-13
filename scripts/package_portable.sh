@@ -923,25 +923,25 @@ BuildAppImage() {
   ln -s "share/mocktail-bundle/run.sh" "${APPDIR}/usr/mocktail"
   install -m 0755 -- "${PROJECT_ROOT}/packaging/AppRun" "${APPDIR}/AppRun"
   install -m 0644 -- \
-    "${PROJECT_ROOT}/packaging/io.github.CoderDayton.nightcap.desktop" \
-    "${APPDIR}/io.github.CoderDayton.nightcap.desktop"
+    "${PROJECT_ROOT}/packaging/io.github.Orvii.Ayaz.desktop" \
+    "${APPDIR}/io.github.Orvii.Ayaz.desktop"
   install -m 0644 -- \
-    "${PROJECT_ROOT}/packaging/io.github.CoderDayton.nightcap.desktop" \
-    "${APPDIR}/usr/share/applications/io.github.CoderDayton.nightcap.desktop"
+    "${PROJECT_ROOT}/packaging/io.github.Orvii.Ayaz.desktop" \
+    "${APPDIR}/usr/share/applications/io.github.Orvii.Ayaz.desktop"
   install -m 0644 -- \
-    "${PROJECT_ROOT}/packaging/io.github.CoderDayton.nightcap.svg" \
-    "${APPDIR}/io.github.CoderDayton.nightcap.svg"
+    "${PROJECT_ROOT}/packaging/io.github.Orvii.Ayaz.svg" \
+    "${APPDIR}/io.github.Orvii.Ayaz.svg"
   install -m 0644 -- \
-    "${PROJECT_ROOT}/packaging/io.github.CoderDayton.nightcap.svg" \
-    "${APPDIR}/usr/share/icons/hicolor/scalable/apps/io.github.CoderDayton.nightcap.svg"
+    "${PROJECT_ROOT}/packaging/io.github.Orvii.Ayaz.svg" \
+    "${APPDIR}/usr/share/icons/hicolor/scalable/apps/io.github.Orvii.Ayaz.svg"
   for icon_path in \
-      "${PROJECT_ROOT}"/packaging/icons/hicolor/*x*/apps/io.github.CoderDayton.nightcap.png; do
+      "${PROJECT_ROOT}"/packaging/icons/hicolor/*x*/apps/io.github.Orvii.Ayaz.png; do
     [[ -f "${icon_path}" ]] || Die "hicolor icon set is incomplete"
     icon_relative_path="${icon_path#"${PROJECT_ROOT}/packaging/icons/hicolor/"}"
     install -D -m 0644 -- "${icon_path}" \
       "${APPDIR}/usr/share/icons/hicolor/${icon_relative_path}"
   done
-  ln -s io.github.CoderDayton.nightcap.svg "${APPDIR}/.DirIcon"
+  ln -s io.github.Orvii.Ayaz.svg "${APPDIR}/.DirIcon"
   mkdir -p -- "$(dirname -- "${APPIMAGE_OUTPUT}")"
   ARCH=x86_64 appimagetool "${APPDIR}" "${APPIMAGE_OUTPUT}"
   rm -rf -- "${APPDIR}"

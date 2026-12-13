@@ -64,7 +64,7 @@ class AppImageMenuEntryTest : public ::testing::Test {
                                    root_ / "usr/share/applications"};
     app_image_ = root_ / "Apps/Nightcap-x86_64.AppImage";
     Write(app_image_, "elf", true);
-    icon_ = root_ / "mount/io.github.CoderDayton.nightcap.svg";
+    icon_ = root_ / "mount/io.github.Orvii.Ayaz.svg";
     Write(icon_, "<svg/>", false);
   }
 
@@ -154,7 +154,7 @@ TEST_F(AppImageMenuEntryTest, LeavesAnEntryForAnotherAppImageThatStillExists) {
 }
 
 TEST_F(AppImageMenuEntryTest, DoesNotOfferWhenNightcapIsAlreadyInTheMenu) {
-  Write(root_ / "usr/share/applications/io.github.CoderDayton.nightcap.desktop",
+  Write(root_ / "usr/share/applications/io.github.Orvii.Ayaz.desktop",
         "[Desktop Entry]\n", false);
   EXPECT_EQ(Run(app_image_, true).action, AppImageMenuAction::kNone);
   EXPECT_EQ(asked_, 0);
@@ -171,7 +171,7 @@ TEST_F(AppImageMenuEntryTest, NeverRemovesAnEntryItDidNotWrite) {
 TEST_F(AppImageMenuEntryTest, FallsBackToTheNamedIconForAnUnquotableIconPath) {
   paths_.icon_file = root_ / "data/$dir/appimage-icon.svg";
   EXPECT_EQ(Run(app_image_, true).action, AppImageMenuAction::kAdded);
-  EXPECT_NE(Read(Entry()).find("Icon=io.github.CoderDayton.nightcap\n"),
+  EXPECT_NE(Read(Entry()).find("Icon=io.github.Orvii.Ayaz\n"),
             std::string::npos);
 }
 
@@ -200,7 +200,7 @@ TEST(AppImageDesktopEntryTest, RefusesPathsItCannotQuote) {
 
 TEST_F(AppImageMenuEntryTest, FindsTheRunningAppImage) {
   const std::string mount = icon_.parent_path().string();
-  Write(icon_.parent_path() / "io.github.CoderDayton.nightcap.desktop",
+  Write(icon_.parent_path() / "io.github.Orvii.Ayaz.desktop",
         "[Desktop Entry]\n", false);
   EXPECT_EQ(RunningAppImage(MapEnvironment(
                 {{"APPIMAGE", app_image_.string()}, {"APPDIR", mount}})),

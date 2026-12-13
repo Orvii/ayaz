@@ -14,8 +14,8 @@ namespace fs = std::filesystem;
 
 constexpr std::string_view kOwnMarker = "X-Nightcap-AppImage=true";
 constexpr std::string_view kInstalledEntryName =
-    "io.github.CoderDayton.nightcap.desktop";
-constexpr std::string_view kNamedIcon = "io.github.CoderDayton.nightcap";
+    "io.github.Orvii.Ayaz.desktop";
+constexpr std::string_view kNamedIcon = "io.github.Orvii.Ayaz";
 
 fs::path AbsoluteOr(const Environment& environment, std::string_view name,
                     const fs::path& fallback) {
@@ -211,7 +211,7 @@ std::string AppImageDesktopEntry(const fs::path& app_image,
          "TryExec=" + path + "\n"
          "Exec=env SDL_VIDEODRIVER=wayland,x11 " + exec + " %u\n"
          "Icon=" + std::string(icon) + "\n"
-         "StartupWMClass=io.github.CoderDayton.nightcap\n"
+         "StartupWMClass=io.github.Orvii.Ayaz\n"
          "Categories=Game;\n"
          "Terminal=false\n"
          "MimeType=x-scheme-handler/roblox;x-scheme-handler/roblox-player;\n" +

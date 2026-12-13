@@ -6,10 +6,10 @@
 set -Eeuo pipefail
 
 readonly ROOT="${1:?source root is required}"
-readonly MANIFEST="${ROOT}/packaging/flatpak/io.github.CoderDayton.nightcap.json"
+readonly MANIFEST="${ROOT}/packaging/flatpak/io.github.Orvii.Ayaz.json"
 readonly BUILD_HELPER="${ROOT}/scripts/build_flatpak.sh"
 readonly PAGES_HELPER="${ROOT}/scripts/assemble_flatpak_pages.sh"
-readonly GITHUB_CI="${ROOT}/.github/workflows/flatpak.yml"
+readonly GITHUB_CI="${ROOT}/.github/workflows/release.yml"
 readonly TEMP_DIR="$(mktemp -d)"
 trap 'rm -rf -- "${TEMP_DIR}"' EXIT
 
@@ -26,7 +26,7 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as source:
     manifest = json.load(source)
 
-assert manifest["app-id"] == "io.github.CoderDayton.nightcap"
+assert manifest["app-id"] == "io.github.Orvii.Ayaz"
 assert manifest["runtime"] == "org.gnome.Platform"
 assert manifest["runtime-version"] == "50"
 assert manifest["sdk"] == "org.gnome.Sdk"
@@ -130,59 +130,17 @@ grep -Fq 'CleanupStaleBuilderMounts' "${BUILD_HELPER}" ||
   Fail 'GitHub Actions configuration is missing or unsafe'
 [[ ! -e "${ROOT}/.gitlab-ci.yml" ]] ||
   Fail 'obsolete GitLab CI configuration is still present'
-grep -Fq 'name: Flatpak' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions workflow has no stable display name'
-# Release tags build the Flatpak through release.yml, which uploads every
-# asset at once.
-grep -Fq 'workflow_call:' "${GITHUB_CI}" ||
-  Fail 'Flatpak workflow cannot be called by the release workflow'
-if grep -Fq "tags: ['v*']" "${GITHUB_CI}" || grep -Fq 'gh release' "${GITHUB_CI}"; then
-  Fail 'Flatpak workflow publishes a release by itself'
-fi
-grep -Fq 'pull_request:' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not validate pull requests'
-grep -Fq 'workflow_dispatch:' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions cannot be started manually'
-grep -Fq "'assets/screenshots/**'" "${GITHUB_CI}" ||
-  Fail 'Flatpak workflow does not react to screenshot changes'
-grep -Fq 'contents: read' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions permissions are not read-only'
+# Ayaz builds its Flatpak bundle only for release tags.
+grep -Fq "tags: ['v*']" "${GITHUB_CI}" ||
+  Fail 'the Ayaz release workflow does not run on version tags'
 grep -Fq 'submodules: recursive' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not initialize pinned source dependencies'
-grep -Fq 'runs-on: ubuntu-24.04' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions runner is not pinned'
-grep -Fq -- '--jobs=4' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not cap Flatpak build parallelism'
+  Fail 'the Ayaz release workflow does not check out submodules'
 grep -Fq -- '--install-deps-from=flathub' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not install manifest dependencies from Flathub'
-grep -Fq -- '--default-branch="$CHANNEL"' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not build the planned Flatpak branch'
-grep -Fq 'channel=nightly' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions has no nightly Flatpak branch'
-grep -Fq "cron: '" "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not schedule the nightly Flatpak'
-grep -Fq 'group: ${{ (startsWith' "${GITHUB_CI}" && grep -Fq "'flatpak-pages'" "${GITHUB_CI}" ||
-  Fail 'Flatpak publishes do not queue behind each other'
-# A publish must start from the served repository, or it drops the other
-# branch, and must check the result before deploying.
-grep -Fq './scripts/mirror_flatpak_repo.sh' "${GITHUB_CI}" ||
-  Fail 'Flatpak publish does not mirror the served repository first'
-grep -Fq './scripts/check_flatpak_repo.sh' "${GITHUB_CI}" ||
-  Fail 'Flatpak publish does not check the repository before deploying'
-grep -Fq 'Nightcap-x86_64.flatpak' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not build the installable Flatpak bundle'
-grep -Fq 'actions/upload-artifact@' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not publish the Flatpak artifact'
-grep -Fq 'actions/upload-pages-artifact@' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not publish the signed repository to Pages'
-grep -Fq 'actions/deploy-pages@' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not deploy the Pages artifact'
-grep -Fq 'FLATPAK_GPG_PRIVATE_KEY' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not import the Flatpak signing key'
-grep -Fq 'flatpak build-update-repo' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions does not finalize the signed Flatpak repository'
-grep -Fq 'retention-days: 14' "${GITHUB_CI}" ||
-  Fail 'GitHub Actions artifact retention is not bounded'
+  Fail 'the Ayaz release workflow does not install Flatpak dependencies'
+grep -Fq 'packaging/flatpak/io.github.Orvii.Ayaz.json' "${GITHUB_CI}" ||
+  Fail 'the Ayaz release workflow does not build the Ayaz manifest'
+grep -Fq 'SHA256SUMS' "${GITHUB_CI}" ||
+  Fail 'the Ayaz release workflow does not publish checksums'
 if grep -Fq 'pull_request_target:' "${GITHUB_CI}"; then
   Fail 'GitHub Actions uses the unsafe pull_request_target trigger'
 fi
@@ -193,7 +151,7 @@ dry_run="$(
 )"
 grep -Fq './scripts/build_flatpak.sh' <<<"${dry_run}" ||
   Fail 'make flatpak does not invoke the guarded Flatpak builder'
-grep -Fq -- '--manifest packaging/flatpak/io.github.CoderDayton.nightcap.json' \
+grep -Fq -- '--manifest packaging/flatpak/io.github.Orvii.Ayaz.json' \
   <<<"${dry_run}" || Fail 'make flatpak lost the canonical manifest'
 grep -Fq -- '--jobs 2' <<<"${dry_run}" ||
   Fail 'make flatpak does not cap local build parallelism'
@@ -266,7 +224,7 @@ printf 'public-key\n' >"${TEMP_DIR}/nightcap-flatpak.gpg"
 grep -Fq 'Url=https://coderdayton.github.io/nightcap/repo/' \
   "${TEMP_DIR}/public/nightcap.flatpakrepo" ||
   Fail 'published Flatpak repository URL is incorrect'
-grep -Fq 'Name=io.github.CoderDayton.nightcap' \
+grep -Fq 'Name=io.github.Orvii.Ayaz' \
   "${TEMP_DIR}/public/nightcap.flatpakref" ||
   Fail 'published Flatpak ref has the wrong application ID'
 grep -Fq 'GPGKey=' "${TEMP_DIR}/public/nightcap.flatpakref" ||

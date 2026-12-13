@@ -53,7 +53,7 @@
               (pkgs.makeDesktopItem {
                 name = "Nightcap";
                 exec = "mocktail";
-                icon = "io.github.CoderDayton.nightcap";
+                icon = "io.github.Orvii.Ayaz";
                 desktopName = "Nightcap";
                 comment = "Experimental Roblox compatibility runtime for Linux and FreeBSD";
                 categories = [ "Game" ];

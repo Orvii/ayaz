@@ -124,7 +124,7 @@ TEST_F(SoberInstallTest, IsFoundInTheUserInstallation) {
 }
 
 TEST_F(SoberInstallTest, IsUnknownInsideNightcapsFlatpak) {
-  EXPECT_EQ(Installed(MapEnvironment({{"FLATPAK_ID", "io.github.CoderDayton.nightcap"}})),
+  EXPECT_EQ(Installed(MapEnvironment({{"FLATPAK_ID", "io.github.Orvii.Ayaz"}})),
             std::nullopt);
 }
 

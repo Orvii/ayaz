@@ -25,7 +25,7 @@ using Path = std::filesystem::path;
 
 constexpr char kReleasePackage[] = "nightcap";
 constexpr char kFlatpakCommand[] =
-    "flatpak update io.github.CoderDayton.nightcap";
+    "flatpak update io.github.Orvii.Ayaz";
 
 bool Under(const Path& path, std::string_view prefix) {
   return path.string().rfind(prefix, 0) == 0;

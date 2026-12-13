@@ -48,7 +48,7 @@ class FlatpakEnvironment final : public Environment {
 
 TEST(CanRestartFromSettingsTest, IsOffInAFlatpak) {
   EXPECT_FALSE(CanRestartFromSettings(
-      FlatpakEnvironment("io.github.CoderDayton.nightcap")));
+      FlatpakEnvironment("io.github.Orvii.Ayaz")));
   EXPECT_TRUE(CanRestartFromSettings(FlatpakEnvironment(std::nullopt)));
   EXPECT_TRUE(CanRestartFromSettings(FlatpakEnvironment("")));
 }

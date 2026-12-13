@@ -1,0 +1,132 @@
+name: Release
+
+# Builds the Ayaz Flatpak bundle and the launcher for a version tag and
+# publishes them, with checksums, as a GitHub release. When the
+# AYAZ_GPG_PRIVATE_KEY secret is set, the bundle and SHA256SUMS are signed.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Ayaz release
+    if: github.repository == 'Orvii/ayaz'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      APP_ID: io.github.Orvii.Ayaz
+      GNUPGHOME: ${{ runner.temp }}/ayaz-gnupg
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Install Flatpak builder
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes flatpak flatpak-builder gnupg
+          flatpak remote-add --user --if-not-exists flathub \
+            https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Import signing key
+        id: key
+        shell: bash
+        env:
+          AYAZ_GPG_PRIVATE_KEY: ${{ secrets.AYAZ_GPG_PRIVATE_KEY }}
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "$AYAZ_GPG_PRIVATE_KEY" ]]; then
+            echo "::warning::AYAZ_GPG_PRIVATE_KEY is not set; the release is not signed"
+            echo "id=" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          install -d -m 0700 "$GNUPGHOME"
+          printf '%s' "$AYAZ_GPG_PRIVATE_KEY" | gpg --batch --import
+          id="$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')"
+          gpg --batch --armor --export "$id" >ayaz-signing-key.asc
+          echo "id=$id" >>"$GITHUB_OUTPUT"
+
+      - name: Build Flatpak bundle
+        shell: bash
+        env:
+          KEY_ID: ${{ steps.key.outputs.id }}
+        run: |
+          set -Eeuo pipefail
+          # The manifest builds the local checkout from refs/heads/main.
+          git update-ref refs/heads/main "$GITHUB_SHA"
+          signing=()
+          keys=()
+          if [[ -n "$KEY_ID" ]]; then
+            signing=("--gpg-sign=$KEY_ID")
+            keys=(--gpg-keys=ayaz-signing-key.asc)
+          fi
+          for attempt in 1 2 3; do
+            if flatpak-builder --arch=x86_64 --jobs=4 --user \
+                --install-deps-from=flathub --disable-rofiles-fuse \
+                --force-clean --default-branch=stable \
+                --subject="Ayaz ${GITHUB_REF_NAME} ${GITHUB_SHA}" \
+                --repo=repo "${signing[@]}" build-flatpak \
+                packaging/flatpak/io.github.Orvii.Ayaz.json; then
+              break
+            fi
+            [[ "$attempt" -lt 3 ]]
+            sleep $((attempt * 30))
+          done
+          flatpak build-bundle --arch=x86_64 "${keys[@]}" repo \
+            ayaz.flatpak "$APP_ID" stable
+
+      - name: Build launcher
+        shell: bash
+        working-directory: nightcap-perf
+        run: cargo build --locked --release
+
+      - name: Assemble release files
+        shell: bash
+        env:
+          KEY_ID: ${{ steps.key.outputs.id }}
+        run: |
+          set -Eeuo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          root="ayaz-${version}-x86_64"
+          install -Dm755 nightcap-perf/target/release/nightcap-perf "$root/bin/nightcap-perf"
+          ln -s nightcap-perf "$root/bin/ayaz"
+          share="$root/share/ayaz"
+          install -Dm644 -t "$share" ayaz.flatpak LICENSE nightcap-perf/CHANGES \
+            nightcap-perf/art/fox.png nightcap-perf/art/aurora.png
+          (cd "$share" && sha256sum ayaz.flatpak >SHA256SUMS)
+          install -Dm644 nightcap-perf/nightcap-perf.desktop \
+            "$root/share/applications/ayaz.desktop"
+          install -Dm644 nightcap-perf/art/ayaz.png \
+            "$root/share/icons/hicolor/512x512/apps/ayaz.png"
+          install -Dm755 nightcap-perf/install.sh "$root/install.sh"
+          tar -czf "$root.tar.gz" "$root"
+          cp ayaz.flatpak "Ayaz-${version}-x86_64.flatpak"
+          sha256sum "$root.tar.gz" "Ayaz-${version}-x86_64.flatpak" >SHA256SUMS
+          if [[ -n "$KEY_ID" ]]; then
+            gpg --batch --local-user "$KEY_ID" --armor --detach-sign SHA256SUMS
+          fi
+          ls -l
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          files=("ayaz-${version}-x86_64.tar.gz" "Ayaz-${version}-x86_64.flatpak" SHA256SUMS)
+          [[ ! -f SHA256SUMS.asc ]] || files+=(SHA256SUMS.asc ayaz-signing-key.asc)
+          gh release create "$GITHUB_REF_NAME" \
+            --title "Ayaz ${version}" --notes-file nightcap-perf/CHANGES "${files[@]}"

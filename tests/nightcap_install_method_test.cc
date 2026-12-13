@@ -54,7 +54,7 @@ TEST(NightcapInstallMethod, FlatpakIsUpdatedByFlatpak) {
   const InstallMethod method = machine.Detect();
   EXPECT_EQ(method.kind, InstallKind::kFlatpak);
   EXPECT_FALSE(method.self_update);
-  EXPECT_EQ(method.command, "flatpak update io.github.CoderDayton.nightcap");
+  EXPECT_EQ(method.command, "flatpak update io.github.Orvii.Ayaz");
 }
 
 TEST(NightcapInstallMethod, WritableAppImageUpdatesItself) {

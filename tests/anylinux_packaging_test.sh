@@ -106,7 +106,7 @@ fi
    "${10}" == /usr/lib/mocktail/nightcap_plugins &&
    "${11}" == "${MOCKTAIL_ANYLINUX_VIDEO_LIB_DIR}/libavcodec.so.62" &&
    "${12}" == "${MOCKTAIL_ANYLINUX_VIDEO_LIB_DIR}/libavutil.so.60" ]]
-[[ "${DESKTOP}" == /usr/share/applications/io.github.CoderDayton.nightcap.desktop ]]
+[[ "${DESKTOP}" == /usr/share/applications/io.github.Orvii.Ayaz.desktop ]]
 [[ "${MAIN_BIN}" == mocktail && "${STRACE_MODE}" == 1 ]]
 [[ "${STRACE_BINARY}" == mocktail && "${STRACE_FLAGS}" == --help ]]
 [[ -z "${NO_STRIP:-}" ]]
