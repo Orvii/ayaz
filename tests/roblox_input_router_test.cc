@@ -209,6 +209,23 @@ TEST(SurfaceCoordinateTransformTest,
   EXPECT_NEAR(x11.HostLogicalToGuestY(host_y), 527.0F, 0.01F);
 }
 
+TEST_F(RobloxInputRouterTest, FractionalMotionSurvivesFocusAndScaleChanges) {
+  router_.HandleEvent(Event(platform::WindowResizedEvent{1920, 1080, 1920, 1080, 1.0F}));
+  const auto motion = Event(platform::MouseMotionEvent{
+      0.0F, 0.0F, 0.125F, -0.375F, 0, true});
+  EXPECT_TRUE(router_.HandleEvent(motion).dispatched());
+  router_.HandleEvent(Event(platform::WindowFocusEvent{false}));
+  EXPECT_FALSE(router_.HandleEvent(motion).dispatched());
+  router_.HandleEvent(Event(platform::WindowFocusEvent{true}));
+  router_.HandleEvent(Event(platform::WindowResizedEvent{960, 540, 1920, 1080, 1.0F}));
+  EXPECT_TRUE(router_.HandleEvent(motion).dispatched());
+  ASSERT_EQ(probe_.mouse_moves.size(), 2U);
+  EXPECT_FLOAT_EQ(probe_.mouse_moves[0].delta_x, 0.125F);
+  EXPECT_FLOAT_EQ(probe_.mouse_moves[0].delta_y, -0.375F);
+  EXPECT_FLOAT_EQ(probe_.mouse_moves[1].delta_x, 0.25F);
+  EXPECT_FLOAT_EQ(probe_.mouse_moves[1].delta_y, -0.75F);
+}
+
 TEST_F(RobloxInputRouterTest, RoutesMouseMotionButtonAndVerticalWheel) {
   EXPECT_TRUE(router_
                   .HandleEvent(Event(platform::MouseMotionEvent{

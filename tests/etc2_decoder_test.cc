@@ -346,6 +346,25 @@ TEST(Etc2DecoderTest, RunsAFunctionAcrossPooledWorkersWithoutNewThreads) {
   EXPECT_EQ(ThreadCount(), pooled);
 }
 
+TEST(Etc2DecoderTest, AdaptiveBandsMatchSerialDecodeWithInvalidNeighbors) {
+  for (const auto side : {63u, 255u, 256u, 257u, 383u, 512u}) {
+    const auto format = EtcFormat::kEtc2Rgba8;
+    const auto source = RandomBlocks(format, side, side, 127);
+    const auto expected = Decode(format, source, side, side);
+    for (const auto workers : {0u, 1u, 2u, 4u, 6u, 8u}) {
+      std::vector<std::uint8_t> dst(expected.size());
+      EtcDecodeJob batch[3]{};
+      batch[1] = {format, source.data(), source.size(), side, side, dst.data(),
+                  dst.size()};
+      DecodeEtcJobs(batch, 3, workers);
+      EXPECT_FALSE(batch[0].ok);
+      ASSERT_TRUE(batch[1].ok);
+      EXPECT_FALSE(batch[2].ok);
+      EXPECT_EQ(dst, expected) << side << " / " << workers;
+    }
+  }
+}
+
 TEST(Etc2DecoderTest, RejectsShortBuffers) {
   const std::vector<std::uint8_t> source(8, 0);
   std::vector<std::uint8_t> output(4 * 4 * 4, 0);

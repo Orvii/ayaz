@@ -2636,11 +2636,15 @@ bool PumpEvents() {
       if (event.type == SDL_EVENT_MOUSE_MOTION) {
         // Before coalescing, so each SDL event is traced as it arrived, and
         // before the release delta is dropped, so the trace shows it.
-        static RightDragMotionTrace drag_trace;
+        static const bool trace_drag =
+            SdlEventTraceEnabled() || TraceFlagEnabled("MOCKTAIL_DRAG_TRACE");
         if (auto* motion = std::get_if<platform::MouseMotionEvent>(
                 &platform_event.payload)) {
-          for (const std::string& line : drag_trace.Observe(*motion)) {
-            fputs(line.c_str(), stderr);
+          if (trace_drag) {
+            static RightDragMotionTrace drag_trace;
+            for (const std::string& line : drag_trace.Observe(*motion)) {
+              fputs(line.c_str(), stderr);
+            }
           }
           if (!motion->relative && g_pointer_capture_owner != nullptr &&
               g_pointer_capture_owner->TakeCaptureReleaseMotion(

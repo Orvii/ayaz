@@ -1482,46 +1482,29 @@ Status RobloxExperienceComposition::DrainLaunchRequests() {
   if (!external_launch_status.ok())
     return external_launch_status;
 
-  bool switch_active_game = false;
   std::optional<RobloxExperienceLaunchRequest> joining_request;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    // Check and consume the queue under one lock. In particular the idle
+    // pump need not unlock and immediately lock again to test for work.
+    std::unique_lock<std::mutex> lock(mutex_);
     if (!subscribed_ || controller_ == nullptr || objects_ == nullptr) {
       return FailedPrecondition("experience composition is not subscribed");
     }
-    if (controlled_switch_waiting_for_return_)
+    if (controlled_switch_waiting_for_return_ || launch_in_progress_ ||
+        active_launch_ != nullptr || pending_launch_requests_.empty()) {
       return Status::Ok();
-    if (!launch_in_progress_ && active_launch_ == nullptr && game_active_ &&
-        !pending_launch_requests_.empty()) {
-      // Blocks a reentrant drain while the leave pumps main-thread messages.
-      // The leave ends in the Native stage with no Lua app return, so the
-      // queued launch starts on the next drain.
+    }
+    if (game_active_) {
+      // LeaveGame pumps main-thread messages and can reenter this method.
       controlled_switch_waiting_for_return_ = true;
-      switch_active_game = true;
-    }
-  }
-  if (switch_active_game) {
-    std::fprintf(stderr,
-                 "[experience] leaving active game for queued launch\n");
-    const Status leave_status = LeaveGame();
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
+      lock.unlock();
+      std::fprintf(stderr,
+                   "[experience] leaving active game for queued launch\n");
+      const Status leave_status = LeaveGame();
+      lock.lock();
       controlled_switch_waiting_for_return_ = false;
+      return leave_status;
     }
-    return leave_status;
-  }
-
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!subscribed_ || controller_ == nullptr || objects_ == nullptr) {
-      return FailedPrecondition("experience composition is not subscribed");
-    }
-    if (launch_in_progress_ || active_launch_ != nullptr)
-      return Status::Ok();
-    if (game_active_)
-      return Status::Ok();
-    if (pending_launch_requests_.empty())
-      return Status::Ok();
     if (next_request_id_ == 0 ||
         next_request_id_ == std::numeric_limits<uint64_t>::max()) {
       pending_launch_requests_.clear();

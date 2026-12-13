@@ -8,6 +8,7 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -478,10 +479,9 @@ struct RobloxTextInputJniBridge::State {
   // Android's RbxKeyboard follows that layout; keep the host overlay attached
   // by polling only while a TextBox owns focus. Unchanged snapshots are
   // discarded before they reach SDL or the rasterizer.
-  void AppendGeometryRefresh(std::deque<Command>* pending) {
-    if (pending == nullptr) {
-      return;
-    }
+  using PendingBatch = std::optional<std::deque<Command>>;
+
+  void AppendGeometryRefresh(PendingBatch& batch) {
     std::lock_guard<std::mutex> lock(mutex);
     if (!accepting || !desired_active || active_generation == 0 ||
         active_handle == 0 || !applied_active ||
@@ -490,12 +490,11 @@ struct RobloxTextInputJniBridge::State {
       geometry_refresh_pumps = 0;
       return;
     }
-    const auto already_refreshing =
-        std::find_if(pending->begin(), pending->end(), [](const Command& item) {
-          return item.type == CommandType::kRefreshProperties ||
-                 item.type == CommandType::kRecoverGeometry;
-        });
-    if (already_refreshing != pending->end()) {
+    if (batch && std::any_of(batch->begin(), batch->end(),
+                             [](const Command& item) {
+                               return item.type == CommandType::kRefreshProperties ||
+                                      item.type == CommandType::kRecoverGeometry;
+                             })) {
       return;
     }
     ++geometry_refresh_pumps;
@@ -507,7 +506,8 @@ struct RobloxTextInputJniBridge::State {
     command.type = CommandType::kRecoverGeometry;
     command.generation = active_generation;
     command.textbox_handle = active_handle;
-    pending->push_back(std::move(command));
+    if (!batch) batch.emplace();
+    batch->push_back(std::move(command));
   }
 
   bool IsDesiredFocusCurrent(uint64_t requested_generation,
@@ -562,29 +562,29 @@ struct RobloxTextInputJniBridge::State {
   }
 
   bool Drain() {
-    // Idle pumps have nothing to do. Return before making the deque below,
-    // which allocates when constructed.
-    if (!applied_active) {
-      std::lock_guard<std::mutex> lock(mutex);
-      if (commands.empty() && terminal_error.empty()) {
-        pending_text_bytes = 0;
-        geometry_refresh_pumps = 0;
-        return true;
-      }
-    }
-    std::deque<Command> pending;
+    // Even an empty deque allocates on libstdc++. While an editor has
+    // focus we still check for focus loss every tick, but only create a
+    // batch for real commands or a scheduled geometry refresh.
+    PendingBatch batch;
     bool terminal = false;
     {
       std::lock_guard<std::mutex> lock(mutex);
       terminal = !terminal_error.empty();
-      pending.swap(commands);
       pending_text_bytes = 0;
+      if (!applied_active && commands.empty() && !terminal) {
+        geometry_refresh_pumps = 0;
+        return true;
+      }
+      if (!commands.empty()) batch.emplace().swap(commands);
     }
 
-    if (terminal) {
-      for (Command& command : pending) {
-        command.ClearSensitiveData();
+    const auto clear_batch = [&] {
+      if (batch) {
+        for (Command& command : *batch) command.ClearSensitiveData();
       }
+    };
+    if (terminal) {
+      clear_batch();
       return CompleteTerminalOnMainThread("queue");
     }
 
@@ -595,7 +595,7 @@ struct RobloxTextInputJniBridge::State {
         !backend->IsTextFocusSessionActive(applied_generation)) {
       const uint64_t ended_generation = applied_generation;
       if (!backend->RequestHideTextInput(ended_generation)) {
-        for (Command& command : pending) command.ClearSensitiveData();
+        clear_batch();
         {
           std::lock_guard<std::mutex> lock(mutex);
           EnterTerminalLocked("SDL text-input completion hide was rejected");
@@ -613,12 +613,14 @@ struct RobloxTextInputJniBridge::State {
           geometry_refresh_pumps = 0;
         }
       }
-      for (auto it = pending.begin(); it != pending.end();) {
-        if (it->generation == ended_generation) {
-          it->ClearSensitiveData();
-          it = pending.erase(it);
-        } else {
-          ++it;
+      if (batch) {
+        for (auto it = batch->begin(); it != batch->end();) {
+          if (it->generation == ended_generation) {
+            it->ClearSensitiveData();
+            it = batch->erase(it);
+          } else {
+            ++it;
+          }
         }
       }
       applied_active = false;
@@ -626,7 +628,9 @@ struct RobloxTextInputJniBridge::State {
       applied_handle = 0;
     }
 
-    AppendGeometryRefresh(&pending);
+    AppendGeometryRefresh(batch);
+    if (!batch) return true;
+    auto& pending = *batch;
 
     bool success = true;
     for (Command& command : pending) {

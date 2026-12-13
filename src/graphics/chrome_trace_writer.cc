@@ -54,9 +54,13 @@ void AppendDouble(std::string* out, double value) {
 
 void AppendString(std::string* out, const char* value) {
   out->push_back('"');
-  for (const char* cursor = value != nullptr ? value : ""; *cursor != '\0';
-       ++cursor) {
+  const char* run = value != nullptr ? value : "";
+  const char* cursor = run;
+  for (; *cursor != 0; ++cursor) {
     const unsigned char byte = static_cast<unsigned char>(*cursor);
+    if (byte >= 0x20 && byte != '"' && byte != '\\') continue;
+    out->append(run, cursor);
+    run = cursor + 1;
     if (byte == '"' || byte == '\\') {
       out->push_back('\\');
       out->push_back(static_cast<char>(byte));
@@ -65,10 +69,9 @@ void AppendString(std::string* out, const char* value) {
       out->append("\\u00");
       out->push_back(kHex[byte >> 4]);
       out->push_back(kHex[byte & 0xf]);
-    } else {
-      out->push_back(static_cast<char>(byte));
     }
   }
+  out->append(run, cursor);
   out->push_back('"');
 }
 
@@ -228,10 +231,12 @@ void ChromeTraceWriter::Append(const char* event, std::size_t size) {
     if (closed_) {
       return;
     }
+    // The predicate stays true until WritePending swaps the buffer.
+    const bool below_threshold = pending_.size() < kWakeBytes;
     pending_.append(first_event_ ? "\n" : ",\n");
     first_event_ = false;
     pending_.append(event, size);
-    wake = pending_.size() >= kWakeBytes;
+    wake = below_threshold && pending_.size() >= kWakeBytes;
   }
   if (wake) {
     wake_.notify_one();
@@ -312,7 +317,7 @@ void ChromeTraceWriter::Close() {
   }
 }
 
-ChromeTraceWriter* ActiveProfileTrace() {
+ChromeTraceWriter* ActiveFrameTrace() {
   static ChromeTraceWriter* const trace = []() -> ChromeTraceWriter* {
     const char* path = std::getenv(kProfileTraceEnvironment);
     if (path == nullptr || path[0] == '\0') {
@@ -333,6 +338,16 @@ ChromeTraceWriter* ActiveProfileTrace() {
       ~CloseAtExit() { writer->Close(); }
     } close_at_exit{writer.get()};
     return writer.release();
+  }();
+  return trace;
+}
+
+ChromeTraceWriter* ActiveProfileTrace() {
+  static ChromeTraceWriter* const trace = []() -> ChromeTraceWriter* {
+    const char* mode = std::getenv("MOCKTAIL_FRAMES_ONLY");
+    return mode != nullptr && std::strcmp(mode, "1") == 0
+               ? nullptr
+               : ActiveFrameTrace();
   }();
   return trace;
 }

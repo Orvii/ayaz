@@ -319,9 +319,9 @@ std::size_t EtcDecodedTexelBytes(EtcFormat format) {
 
 namespace {
 
-// Blocks per band handed to one worker: about a 128x128 texel image.
+// Upper bound for a band, except when a single row is wider.
 constexpr std::uint64_t kBlocksPerBand = 4096;
-// Batches smaller than a 128x128 texel image decode on the caller. Waking a
+// Batches smaller than a 256x256 texel image decode on the caller. Waking a
 // pooled worker costs microseconds, so the floor only has to cover that.
 constexpr std::uint64_t kParallelMinimumBlocks = 4096;
 
@@ -490,41 +490,49 @@ void DecodeEtcJobs(EtcDecodeJob* jobs, std::size_t count,
   if (jobs == nullptr) {
     return;
   }
-  DecodeBandQueue queue;
-  std::vector<DecodeBand>& bands = queue.bands;
-  std::size_t estimated_bands = 0;
-  for (std::size_t index = 0; index < count; ++index) {
-    const EtcDecodeJob& job = jobs[index];
-    const std::uint32_t blocks_wide = (job.width + 3) / 4;
-    const std::uint32_t blocks_high = (job.height + 3) / 4;
-    const std::uint32_t rows_per_band = static_cast<std::uint32_t>(
-        std::max<std::uint64_t>(1, kBlocksPerBand / (blocks_wide ? blocks_wide : 1)));
-    estimated_bands += (blocks_high + rows_per_band - 1) / (rows_per_band ? rows_per_band : 1);
-  }
-  bands.reserve(estimated_bands);
-  std::uint64_t total_blocks = 0;
-  for (std::size_t index = 0; index < count; ++index) {
-    EtcDecodeJob& job = jobs[index];
+  // ETC blocks are 4x4. Widen before rounding to avoid wrapping huge sizes.
+  const auto blocks = [](std::uint32_t size) {
+    return static_cast<std::uint32_t>((std::uint64_t{size} + 3) / 4);
+  };
+  std::uint64_t total = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    auto& job = jobs[i];
     job.ok = ImageFits(job.format, job.source, job.source_bytes, job.width,
                        job.height, job.destination, job.destination_bytes);
-    if (!job.ok) {
-      continue;
+    if (job.ok) total += std::uint64_t{blocks(job.width)} * blocks(job.height);
+  }
+  if (total == 0) return;
+  if (worker_count < 2 || total < kParallelMinimumBlocks) {
+    for (std::size_t i = 0; i < count; ++i) {
+      auto& job = jobs[i];
+      if (job.ok) {
+        job.ok = DecodeEtcImage(job.format, job.source, job.source_bytes,
+                                job.width, job.height, job.destination,
+                                job.destination_bytes);
+      }
     }
-    const std::uint32_t blocks_wide = (job.width + 3) / 4;
-    const std::uint32_t blocks_high = (job.height + 3) / 4;
-    const std::uint32_t rows_per_band = static_cast<std::uint32_t>(
-        std::max<std::uint64_t>(1, kBlocksPerBand / blocks_wide));
-    for (std::uint32_t row = 0; row < blocks_high; row += rows_per_band) {
-      bands.push_back(
-          {&job, row, std::min(rows_per_band, blocks_high - row)});
-    }
-    total_blocks += static_cast<std::uint64_t>(blocks_wide) * blocks_high;
+    return;
   }
 
-  const std::size_t threads =
-      total_blocks < kParallelMinimumBlocks
-          ? 1
-          : std::min<std::size_t>(std::max(worker_count, 1U), bands.size());
+  // A fixed 4096-block band left a 256x256 texture on the caller alone.
+  // Split medium textures as well, keeping enough work per helper to pay
+  // for waking it. Each worker can claim more bands as it finishes.
+  const auto workers = std::min<std::uint64_t>(worker_count, total / 1024);
+  const auto target = std::clamp<std::uint64_t>(total / (workers * 3),
+                                                512, kBlocksPerBand);
+  DecodeBandQueue queue;
+  queue.bands.reserve(count + total / target);
+  for (std::size_t i = 0; i < count; ++i) {
+    auto& job = jobs[i];
+    if (!job.ok) continue;
+    const auto height = blocks(job.height);
+    const auto rows = static_cast<std::uint32_t>(
+        std::max<std::uint64_t>(1, target / blocks(job.width)));
+    for (std::uint32_t row = 0; row < height; row += rows) {
+      queue.bands.push_back({&job, row, std::min(rows, height - row)});
+    }
+  }
+  const auto threads = std::min<std::size_t>(workers, queue.bands.size());
   RunOnDecodeWorkers(
       [](void* context) { static_cast<DecodeBandQueue*>(context)->Run(); },
       &queue, static_cast<unsigned>(threads));

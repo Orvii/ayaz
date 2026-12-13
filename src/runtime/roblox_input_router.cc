@@ -434,11 +434,19 @@ RobloxInputDispatchResult RobloxInputRouter::HandleEvent(
     return HandleGamepadAxisLocked(*axis);
   }
 
+  // Motion is the high-frequency path. Do not classify the variant twice
+  // or let passive movement steal focus from another window.
+  if (const auto* motion =
+          std::get_if<platform::MouseMotionEvent>(&event.payload)) {
+    if (!snapshot_.focused) {
+      return Result(RobloxInputDispatchState::kIgnoredUnfocused,
+                    RobloxInputEventKind::kMouseMotion);
+    }
+    return HandleMouseMotionLocked(*motion);
+  }
+
   RobloxInputEventKind kind = RobloxInputEventKind::kNone;
-  if (std::holds_alternative<platform::MouseMotionEvent>(event.payload)) {
-    kind = RobloxInputEventKind::kMouseMotion;
-  } else if (std::holds_alternative<platform::MouseButtonEvent>(
-                 event.payload)) {
+  if (std::holds_alternative<platform::MouseButtonEvent>(event.payload)) {
     kind = RobloxInputEventKind::kMouseButton;
   } else if (std::holds_alternative<platform::MouseWheelEvent>(event.payload)) {
     kind = RobloxInputEventKind::kMouseWheel;
@@ -456,16 +464,9 @@ RobloxInputDispatchResult RobloxInputRouter::HandleEvent(
                   Unsupported("platform event has no Roblox input route"));
   }
   if (!snapshot_.focused) {
-    if (kind == RobloxInputEventKind::kMouseMotion) {
-      return Result(RobloxInputDispatchState::kIgnoredUnfocused, kind);
-    }
     snapshot_.focused = true;
   }
 
-  if (const auto* motion =
-          std::get_if<platform::MouseMotionEvent>(&event.payload)) {
-    return HandleMouseMotionLocked(*motion);
-  }
   if (const auto* button =
           std::get_if<platform::MouseButtonEvent>(&event.payload)) {
     return HandleMouseButtonLocked(*button);
@@ -546,8 +547,14 @@ RobloxInputDispatchResult RobloxInputRouter::HandleMouseMotionLocked(
   }
   const platform::SurfaceCoordinateTransform transform =
       CoordinateTransform(snapshot_.viewport);
-  const float delta_x = transform.HostLogicalToGuestX(event.delta_x);
-  const float delta_y = transform.HostLogicalToGuestY(event.delta_y);
+  // On a 1:1 desktop, fractional device deltas are already guest units.
+  const bool identity = transform.density_scale == 1.0F &&
+                        transform.logical_width == transform.pixel_width &&
+                        transform.logical_height == transform.pixel_height;
+  const float delta_x = identity ? event.delta_x
+                                 : transform.HostLogicalToGuestX(event.delta_x);
+  const float delta_y = identity ? event.delta_y
+                                 : transform.HostLogicalToGuestY(event.delta_y);
 
   // The pointer holds its captured position while the delta passes through, so
   // a long camera turn neither parks the reported position at the viewport edge

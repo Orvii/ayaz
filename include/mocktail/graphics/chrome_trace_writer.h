@@ -109,6 +109,9 @@ class ChromeTraceWriter final {
 // never destroyed; it is closed when the process exits normally.
 ChromeTraceWriter* ActiveProfileTrace();
 
+// Frames-only recording skips per-call tracing and CPU clock sampling.
+ChromeTraceWriter* ActiveFrameTrace();
+
 // Times its own lifetime as one slice. A null writer records nothing.
 class TraceScope final {
  public:

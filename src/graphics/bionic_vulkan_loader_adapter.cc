@@ -22,6 +22,7 @@
 
 #include "mocktail/graphics/android_vulkan_wsi_adapter.h"
 #include "mocktail/graphics/chrome_trace_writer.h"
+#include "mocktail/graphics/frame_pacer.h"
 #include "mocktail/graphics/deferred_teardown.h"
 #include "mocktail/graphics/swapchain_retirement.h"
 #include "mocktail/graphics/vulkan_object_reuse.h"
@@ -1266,7 +1267,7 @@ ObservedHostQueuePresent(VkQueue queue, const VkPresentInfoKHR* present_info) {
 // Samples the time between successive adapter present calls, and the CPU
 // time the presenting thread and the whole process used in it.
 void RecordProfiledFrame(mocktail::graphics::ChromeTraceWriter* trace,
-                         std::uint64_t present_start_ns) {
+                         std::uint64_t present_start_ns, bool sample_cpu) {
   static std::atomic<std::uint64_t> previous_start_ns{0};
   static mocktail::graphics::FrameCpuSampler cpu_sampler;
   const std::uint64_t previous =
@@ -1275,6 +1276,7 @@ void RecordProfiledFrame(mocktail::graphics::ChromeTraceWriter* trace,
     trace->Counter("frame interval (ms)", present_start_ns,
                    static_cast<double>(present_start_ns - previous) / 1e6);
   }
+  if (!sample_cpu) return;
   mocktail::graphics::FrameCpuSample cpu;
   if (cpu_sampler.Sample(static_cast<std::uint64_t>(pthread_self()),
                          mocktail::graphics::TraceThreadCpuNanos(),
@@ -3184,11 +3186,15 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  if (present_info != nullptr && present_info->swapchainCount > 0) {
+    mocktail::graphics::PaceHostFrame();
+  }
   mocktail::graphics::ChromeTraceWriter* const trace =
       mocktail::graphics::ActiveProfileTrace();
   mocktail::graphics::TraceScope scope(trace, "vkQueuePresentKHR", "present");
-  if (trace != nullptr) {
-    RecordProfiledFrame(trace, mocktail::graphics::TraceClockNanos());
+  if (auto* frames = mocktail::graphics::ActiveFrameTrace()) {
+    RecordProfiledFrame(frames, mocktail::graphics::TraceClockNanos(),
+                        trace != nullptr);
   }
   const VkResult result = state.text_overlay.QueuePresent(
       queue, present_info, ObservedHostQueuePresent);

@@ -233,6 +233,26 @@ TEST(RobloxTextInputJniBridgeTest, CommandsDrainInGenerationOrder) {
   EXPECT_FALSE(backend->owner_transitions.back());
 }
 
+TEST(RobloxTextInputJniBridgeTest, EmptyBatchStillPollsGeometryAndFocusLoss) {
+  jnivm::VM vm;
+  auto backend = std::make_shared<FakeBackend>();
+  std::unique_ptr<RobloxTextInputJniBridge> bridge;
+  ASSERT_TRUE(
+      RobloxTextInputJniBridge::CreateForTesting(&vm, backend, &bridge).ok());
+  ASSERT_TRUE(vm.DispatchRobloxTextInputShow(ShowRequest(42, "draft")));
+  ASSERT_TRUE(backend->Pump());
+  for (int i = 0; i < 7; ++i) ASSERT_TRUE(backend->Pump());
+  EXPECT_EQ(backend->query_calls, 0);
+  ASSERT_TRUE(backend->Pump());
+  EXPECT_EQ(backend->query_calls, 1);
+  backend->calls.clear();
+  backend->active = false;
+  ASSERT_TRUE(backend->Pump());
+  ASSERT_TRUE(backend->Pump());
+  EXPECT_EQ(backend->calls, (std::vector<std::string>{"hide:1"}));
+  EXPECT_TRUE(bridge->Shutdown().ok());
+}
+
 TEST(RobloxTextInputJniBridgeTest,
      HostCompletionHidesInputWithoutNativeHideAndDropsLateUpdates) {
   jnivm::VM vm;
