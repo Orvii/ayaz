@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -6,6 +7,10 @@ from pathlib import Path
 # Keep measurement history and update checks away from the real profile.
 os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
 os.environ["AYAZ_NO_UPDATE_CHECK"] = "1"
+# Turkish by default; with no AYAZ_LANG given, English runs afterwards too.
+both = "AYAZ_LANG" not in os.environ
+lang = os.environ.setdefault("AYAZ_LANG", "tr")
+en = lang == "en"
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
@@ -19,13 +24,40 @@ p = g.Panel()
 p.show()
 
 
+def shot(name):
+    """Turkish screenshots keep their old paths; English ones go to target/."""
+    path = Path(name)
+    if en:
+        path = Path("target") / f"en-{path.name}"
+    p.grab().save(str(root / path))
+
+
 def check():
     try:
+        assert g.LANG == lang
+        tabs = [b.text() for b in p.tabs]
+        if en:
+            assert tabs == ["Launcher", "Measurements", "FastFlag", "Account and setup"]
+            assert p.profile.itemText(0) == "Fixed FPS"
+            assert p.record.text() == "Record frame times"
+            assert g.number(1.5) == "1.5"
+        else:
+            assert tabs == [
+                "Başlatıcı",
+                "Ölçüm merkezi",
+                "FastFlag",
+                "Hesap ve kurulum",
+            ]
+            assert p.profile.itemText(0) == "Sabit FPS"
+            assert g.number(1.5) == "1,5"
+        assert g.saved_profile("perf") == g.saved_profile("Performans") == 1
+        assert g.saved_profile("bilinmeyen") == 0
         assert p.mode() == "cap-120"
+        assert p.cfg.value("profile") == "cap"
         assert p.start.isEnabled() or p.running
         if g.TRACE.exists():
             assert p.graph.points
-        p.grab().save(str(root / "preview.png"))
+        shot("preview.png")
         p.chart("", 1)
         assert not p.graph.points
         p.fps.setCurrentText("60 FPS")
@@ -34,7 +66,7 @@ def check():
         p.record.click()
         assert p.mode() == "trace-120"
         p.tab(3)
-        p.grab().save(str(root / "target/hub.png"))
+        shot("target/hub.png")
         previous = (p.running, p.packages)
         p.status("false", 0)
         p.listed("", 0)
@@ -50,11 +82,21 @@ def check():
         assert not p.login.isEnabled() and not p.actions["stable"].isEnabled()
         p.running, p.packages = previous
         p.sync_hub()
+        p.lang.setCurrentIndex(0 if en else 1)
+        assert p.cfg.value("lang") == ("tr" if en else "en")
+        # The notice is written in the newly chosen language.
+        assert ("yeniden başlatıldığında" if en else "restarting") in p.notice.text()
+        p.cfg.remove("lang")
+        p.lang.blockSignals(True)
+        p.lang.setCurrentIndex(g.LANGS.index(lang))
+        p.lang.blockSignals(False)
+        p.result = ""
+        p.sync_hub()
         p.tab(2)
         p.aa.setCurrentIndex(1)
         p.grass.setCurrentIndex(2)
         assert p.mode() == "trace-120+0:off"
-        p.grab().save(str(root / "fastflag.png"))
+        shot("fastflag.png")
         saved = p.profile_data()
         p.flag_reset.click()
         assert p.mode() == "trace-120"
@@ -93,7 +135,8 @@ def check():
         p.history.item(1).setSelected(True)
         assert p.compare_button.isEnabled()
         p.compare_history()
-        assert "60,0 → 72,0" in p.report.toPlainText()
+        assert ("60.0 → 72.0" if en else "60,0 → 72,0") in p.report.toPlainText()
+        assert ("Average FPS" if en else "Ortalama FPS") in p.report.toPlainText()
         p.report.clear()
         for i in range(7):
             p.profile.setCurrentIndex(i)
@@ -112,8 +155,24 @@ def check():
         p.single.click()
         p.cancel.click()
         assert not p.active
-        p.grab().save(str(root / "target/preview-measure.png"))
-        print("OK", p.size(), len(p.graph.points))
+        shot("target/preview-measure.png")
+        for i in range(4):
+            p.tab(i)
+            p.grab().save(str(root / f"target/{lang}-min-{i}.png"))
+        if both:
+            env = dict(os.environ, AYAZ_LANG="en", XDG_CONFIG_HOME=tempfile.mkdtemp())
+            child = subprocess.run(
+                [sys.executable, "-I", __file__],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=80,
+            )
+            assert child.returncode == 0 and child.stdout.startswith("OK"), (
+                child.stdout + child.stderr
+            )
+            print("en:", child.stdout.strip())
+        print("OK", lang, p.size(), len(p.graph.points))
     except Exception:
         import traceback
 

@@ -9,6 +9,7 @@ from pathlib import Path
 
 try:
     from PySide6.QtCore import (
+        QLocale,
         QPointF,
         QProcess,
         QRectF,
@@ -98,6 +99,191 @@ profiles = [
 targets = [30, 45, 50, 60, 75, 90, 100, 120, 144, 165, 240]
 
 
+def pick_lang():
+    """AYAZ_LANG wins, then the saved choice, then the system language."""
+    for value in (
+        os.environ.get("AYAZ_LANG", ""),
+        str(QSettings("Nightcap", "Performans").value("lang", "") or ""),
+    ):
+        if value in ("tr", "en"):
+            return value
+    return "tr" if QLocale.system().name().startswith("tr") else "en"
+
+
+LANGS = ["tr", "en"]
+LANG = pick_lang()
+# Turkish UI text mapped to English. Text from the Rust binary is not translated.
+EN = {
+    # Window, tabs and status
+    "Ayaz • Performans": "Ayaz • Performance",
+    "Başlatıcı": "Launcher",
+    "Ölçüm merkezi": "Measurements",
+    "Hesap ve kurulum": "Account and setup",
+    "●   Hazır": "●   Ready",
+    "●   Başlatılıyor": "●   Starting",
+    "●   Oyun açık": "●   Game running",
+    "●   Durum alınamadı": "●   Status unavailable",
+    # Profiles
+    "Sabit FPS": "Fixed FPS",
+    "Kareleri seçtiğin hedefe göre zamanlar.": "Paces frames to the target you choose.",
+    "Performans": "Performance",
+    "Doku yükleme ve CPU optimizasyonları.": "Texture loading and CPU optimizations.",
+    "Otomatik": "Automatic",
+    "İşlemci sayısı ve OpenH264 durumuna göre seçer.": "Picks based on CPU count and OpenH264 status.",
+    "Yayın": "Streaming",
+    "Discord paylaşımı için CPU beklemesini azaltır.": "Reduces CPU waits for Discord screen sharing.",
+    "Rekabetçi": "Competitive",
+    "VSync kapalı. Görüntüde yırtılma olabilir.": "VSync off. Screen tearing may occur.",
+    "Standart": "Standard",
+    "Mevcut grafik ayarlarını kullanır.": "Uses your current graphics settings.",
+    "Uyumluluk": "Compatibility",
+    "Orijinal kararlı sürümle açar.": "Opens with the original stable release.",
+    "Kararlı": "Stable",
+    # Launcher page
+    "▶    Oyunu başlat": "▶    Start game",
+    "Oyun açık": "Game running",
+    "Başlatılıyor…": "Starting…",
+    "Kurulumu aç": "Open setup",
+    "Oyun ayarları": "Game settings",
+    "Performans profili": "Performance profile",
+    "FPS HEDEFİ": "FPS TARGET",
+    "Hedef kare süresi  {ms} ms": "Target frame time  {ms} ms",
+    "FPS hedefi": "FPS target",
+    "FPS hedefi   ·   Sabit FPS profilinde etkin": "FPS target   ·   Used by the Fixed FPS profile",
+    "Kare sürelerini kaydet": "Record frame times",
+    "Önceki kaydın üzerine yazar.": "Overwrites the previous recording.",
+    "Ölçüm için bu seçeneği aç.": "Turn this on to measure.",
+    "Kayıt için Sabit FPS, Performans veya Yayın seç.": "To record, pick Fixed FPS, Performance or Streaming.",
+    "Son kayıt": "Last recording",
+    "Ortalama FPS": "Average FPS",
+    "En düşük %1": "1% low",
+    "P99 kare süresi": "P99 frame time",
+    "Kare kaydı aldığında grafik burada görünecek.": "The graph appears here once you record frames.",
+    "Henüz geçerli bir kayıt yok.": "No valid recording yet.",
+    "{n} kare aralığı   •   P99 − medyan  {jitter} ms": "{n} frame intervals   •   P99 − median  {jitter} ms",
+    "%d.%m.%Y": "%Y-%m-%d",
+    "Yeni kayıt": "New recording",
+    "Son kayıt değiştirilecek. Devam edilsin mi?": "The last recording will be replaced. Continue?",
+    "Başlatıcı çalıştırılamadı.": "Could not run the launcher.",
+    # Measurement page
+    "Performans ölçümü": "Performance measurement",
+    "Oyunu aç ve aynı sahnede kal. Kare verisi için başlatırken kaydı etkinleştir.": "Start the game and stay in the same scene. For frame data, turn on recording when launching.",
+    "15 saniye ölç": "Measure 15 seconds",
+    "Discord paylaşımını karşılaştır": "Compare Discord sharing",
+    "İptal": "Cancel",
+    "Ölçüm sonuçları": "Results",
+    "CPU ve kare süresi sonuçları burada görünecek.": "CPU and frame time results will appear here.",
+    "CPU kullanımında %100 bir mantıksal işlemciyi temsil eder.": "In CPU usage, 100% equals one logical processor.",
+    "Ölçüm geçmişi": "History",
+    "Seçilen iki kaydı karşılaştır": "Compare the two selected",
+    "{when}   •   {profile}   •   {fps} FPS   •   %1 {low}   •   P99 {p99} ms": "{when}   •   {profile}   •   {fps} FPS   •   1% low {low}   •   P99 {p99} ms",
+    "KAYIT KARŞILAŞTIRMASI": "RECORDING COMPARISON",
+    "Önce: {before}   Sonra: {after}": "Before: {before}   After: {after}",
+    "P99 kare süresi (ms)": "P99 frame time (ms)",
+    "daha iyi": "better",
+    "daha kötü": "worse",
+    "aynı": "same",
+    "Önce oyunu başlat. Oyun açıldığında ölçümü tekrar dene.": "Start the game first, then try measuring again.",
+    "{n}. tur   •   Discord ekran paylaşımını kapat. Hazır olduğunda ölçümü başlat.": "Round {n}   •   Turn Discord screen sharing off. Start the round when ready.",
+    "{n}. tur   •   Discord ekran paylaşımını aç. Hazır olduğunda ölçümü başlat.": "Round {n}   •   Turn Discord screen sharing on. Start the round when ready.",
+    "Turu başlat": "Start round",
+    "Oyuna dön. Ölçüm 5 saniye sonra başlayacak.": "Switch to the game. Measuring starts in 5 seconds.",
+    "Oyuna dön. Ölçüme {n} saniye kaldı.": "Switch to the game. Measuring starts in {n} seconds.",
+    "Ölçüm sürüyor   •   {n} saniye kaldı.": "Measuring   •   {n} seconds left.",
+    "PAYLAŞIM KAPALI": "SHARING OFF",
+    "PAYLAŞIM AÇIK": "SHARING ON",
+    "TEK ÖLÇÜM": "SINGLE MEASUREMENT",
+    "Ölçüm başarısız.": "Measurement failed.",
+    "Ölçüm tamamlandı. Sonuçları aşağıda inceleyebilirsin.": "Measurement complete. See the results below.",
+    "Ölçüm iptal edildi.": "Measurement cancelled.",
+    # FastFlag page
+    "Grafik seçenekleri": "Graphics options",
+    "Ek ayar yok": "No extra settings",
+    "Sonraki başlatmada uygulanacak": "Applies on next launch",
+    "Yalnızca bu panelden başlatılan oyunlara uygulanır. Ayaz kapanınca seçimler sıfırlanır. Çalışan oyun etkilenmez.": "Applies only to games started from this panel. Choices reset when Ayaz closes. A running game is not affected.",
+    "Kenar yumuşatma": "Anti-aliasing",
+    "Oyun ayarı": "Game setting",
+    "Kapalı": "Off",
+    "Düşük değerler grafik yükünü azaltabilir. Yüksek değerler kenarları yumuşatır.": "Lower values can reduce graphics load. Higher values smooth edges.",
+    "Çim ayrıntısı": "Grass detail",
+    "Hareketsiz": "Still",
+    "Çimleri gizle": "Hide grass",
+    "Yalnızca arazi çimlerini etkiler. Haritadaki diğer bitkiler aynı kalabilir.": "Affects terrain grass only. Other plants on the map may stay the same.",
+    "Varsayılana dön": "Reset to default",
+    "Profili dışa aktar": "Export profile",
+    "Profili içe aktar": "Import profile",
+    "Başlatıcıya dön": "Back to launcher",
+    "Roblox’un izin listesi değişebilir. Android istemcisi bazı ayarları yok sayabilir. Bu seçenekler ping ayarı değildir.": "Roblox’s allowlist may change. The Android client may ignore some settings. These options do not affect ping.",
+    "Ayaz hakkında  ↗": "About Ayaz  ↗",
+    "ayaz-profil.json": "ayaz-profile.json",
+    "Ayaz profili (*.json)": "Ayaz profile (*.json)",
+    "Profil kaydedilemedi.\n{error}": "Could not save the profile.\n{error}",
+    "Profil yüklenemedi.\n{error}": "Could not load the profile.\n{error}",
+    "Bu dosya bir Ayaz profili değil.": "This file is not an Ayaz profile.",
+    "Profil veya FPS değeri tanınmıyor.": "Unknown profile or FPS value.",
+    "FastFlag değeri tanınmıyor.": "Unknown FastFlag value.",
+    "Nightcap {base} tabanlı bağımsız Linux başlatıcısı. Nightcap projesi, "
+    "CoderDayton veya Roblox ile resmî bağlantısı yoktur ve onlar tarafından onaylanmamıştır."
+    "\n\nApache License 2.0\nCopyright 2026 komaruworld\n"
+    "Copyright 2026 CoderDayton and Nightcap contributors\n\n"
+    "Ayaz: https://github.com/Orvii/ayaz\n"
+    "Kaynak proje: https://github.com/CoderDayton/nightcap\n"
+    "Lisans: ~/.local/share/ayaz/LICENSE": "Independent Linux launcher based on Nightcap {base}. It is not officially "
+    "affiliated with or endorsed by the Nightcap project, CoderDayton or Roblox."
+    "\n\nApache License 2.0\nCopyright 2026 komaruworld\n"
+    "Copyright 2026 CoderDayton and Nightcap contributors\n\n"
+    "Ayaz: https://github.com/Orvii/ayaz\n"
+    "Upstream project: https://github.com/CoderDayton/nightcap\n"
+    "License: ~/.local/share/ayaz/LICENSE",
+    # Account and setup page
+    "Roblox hesabı": "Roblox account",
+    "İlk girişte Roblox penceresinde QR kodunu veya parolanı kullan. Kayıtlı oturumun varsa doğrudan devam edersin.": "On first sign-in, use the QR code or your password in the Roblox window. With a saved session you continue directly.",
+    "Giriş yap veya devam et": "Sign in or continue",
+    "Oyuncu ayarları  ↗": "Player settings  ↗",
+    "Oyuncu ayarları açılamadı.": "Could not open player settings.",
+    "Kurulum ve güncelleme": "Install and update",
+    "Yenile": "Refresh",
+    "Yerel paket  •  Tüm Ayaz profilleri": "Local package  •  All Ayaz profiles",
+    "Uyumluluk paketi": "Compatibility package",
+    "Orijinal Nightcap kararlı sürümü  •  İsteğe bağlı": "Original Nightcap stable release  •  Optional",
+    "Kurulu": "Installed",
+    "Kurulu değil": "Not installed",
+    "Kur": "Install",
+    "Güncelle": "Update",
+    "Nightcap verilerini aktar": "Import Nightcap data",
+    "Ayarları ve kurulu Roblox istemcisini kopyalar. Oturum bilgileri kopyalanmaz.": "Copies settings and the installed Roblox client. Sign-in data is not copied.",
+    "Aktar": "Import",
+    "Nightcap ayarları ve kurulu Roblox istemcisi Ayaz’a kopyalanacak. "
+    "Ayaz’da zaten olan dosyalar değiştirilmez, oturum bilgileri kopyalanmaz. "
+    "Devam edilsin mi?": "Nightcap settings and the installed Roblox client will be copied to Ayaz. "
+    "Files Ayaz already has are not changed, and sign-in data is not copied. "
+    "Continue?",
+    "Veriler kopyalanıyor…": "Copying data…",
+    "Nightcap verileri aktarıldı. İlk açılışta Roblox’a yeniden giriş yapman gerekebilir.": "Nightcap data imported. You may need to sign in to Roblox again on first launch.",
+    "Aktarım başarısız. ": "Import failed. ",
+    "Kurulumlar kontrol ediliyor…": "Checking installations…",
+    "Flatpak bilgileri alınamadı. Flatpak kurulumunu kontrol et.": "Could not read Flatpak information. Check your Flatpak installation.",
+    "Kurulum ve güncelleme için önce oyunu kapat.": "Close the game before installing or updating.",
+    "Ayaz ve Nightcap ayarlarını ve oturumlarını ayrı tutar.": "Ayaz and Nightcap keep their settings and sessions separate.",
+    "Yerel Ayaz paketi eksik veya SHA256SUMS ile doğrulanamadı.": "The local Ayaz package is missing or failed the SHA256SUMS check.",
+    "Flatpak işlemi sürüyor. Lütfen Ayaz’ı açık tut.": "Flatpak operation in progress. Please keep Ayaz open.",
+    "Flatpak işlemi tamamlandı.": "Flatpak operation complete.",
+    "İşlem başarısız. ": "Operation failed. ",
+    "Flatpak kullanılamıyor.": "Flatpak is not available.",
+    "Nightcap {tag} yayınlandı. Ayaz şu an Nightcap {base} tabanlı.": "Nightcap {tag} is out. Ayaz is currently based on Nightcap {base}.",
+    "Dil": "Language",
+    "Dil değişikliği panel yeniden başlatıldığında uygulanır.": "The language change applies after restarting the panel.",
+}
+
+
+def t(text):
+    return EN.get(text, text) if LANG == "en" else text
+
+
+def upper(text):
+    return (text.replace("i", "İ") if LANG == "tr" else text).upper()
+
+
 def bundle_ok(bundle=BUNDLE, sums=SUMS):
     """The bundle must match the checksum shipped next to it."""
     try:
@@ -148,7 +334,16 @@ def add_history(entry, path=HISTORY):
 
 
 def number(n, d=1):
-    return f"{n:.{d}f}".replace(".", ",")
+    text = f"{n:.{d}f}"
+    return text.replace(".", ",") if LANG == "tr" else text
+
+
+def saved_profile(value):
+    """Index of a stored profile: its key, or the Turkish name older versions saved."""
+    for i, (name, key, *_) in enumerate(profiles):
+        if value in (key, name):
+            return i
+    return 0
 
 
 def clock(s):
@@ -278,7 +473,9 @@ class Chart(QWidget):
         if not self.points:
             p.setPen(C(muted))
             p.drawText(
-                self.rect(), center, "Kare kaydı aldığında grafik burada görünecek."
+                self.rect(),
+                center,
+                t("Kare kaydı aldığında grafik burada görünecek."),
             )
             return
         w, h = self.width() - 43, self.height() - 31
@@ -315,7 +512,7 @@ class Chart(QWidget):
 class Panel(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Ayaz • Performans")
+        self.setWindowTitle(t("Ayaz • Performans"))
         self.setWindowIcon(QIcon(logo()))
         self.resize(1040, 735)
         self.setMinimumSize(930, 675)
@@ -343,12 +540,12 @@ class Panel(QWidget):
         for i, txt in enumerate(
             ["Başlatıcı", "Ölçüm merkezi", "FastFlag", "Hesap ve kurulum"]
         ):
-            b = button(txt, lambda _, i=i: self.tab(i), "tab")
+            b = button(t(txt), lambda _, i=i: self.tab(i), "tab")
             b.setCheckable(True)
             self.tabs.append(b)
             top.addWidget(b)
         top.addStretch()
-        self.state = label("●   Hazır", 13, mint)
+        self.state = label(t("●   Hazır"), 13, mint)
         top.addWidget(self.state)
         root.addWidget(self.stack, 1)
         home = QWidget()
@@ -365,7 +562,7 @@ class Panel(QWidget):
         self.desc = label("", 14, "#d3d7ef")
         info.addWidget(self.desc)
         info.addStretch()
-        self.start = button("▶    Oyunu başlat", self.launch, "start")
+        self.start = button(t("▶    Oyunu başlat"), self.launch, "start")
         self.start.setFixedSize(205, 47)
         info.addWidget(self.start)
         row = layout(h=True, space=18)
@@ -374,13 +571,13 @@ class Panel(QWidget):
         row.addWidget(left, 40)
         row.addWidget(right, 60)
         a = layout(left, space=9, margin=21)
-        a.addWidget(label("Oyun ayarları", 19, weight=700))
+        a.addWidget(label(t("Oyun ayarları"), 19, weight=700))
         a.addStretch()
-        a.addWidget(label("Performans profili", 13, muted))
+        a.addWidget(label(t("Performans profili"), 13, muted))
         self.profile = Selector()
-        self.profile.addItems([p[0] for p in profiles])
+        self.profile.addItems([t(p[0]) for p in profiles])
         a.addWidget(self.profile)
-        self.profile.setCurrentText(self.cfg.value("profile", "Sabit FPS"))
+        self.profile.setCurrentIndex(saved_profile(self.cfg.value("profile", "cap")))
         a.addStretch()
         self.budget = label("", 13, muted)
         a.addWidget(self.budget)
@@ -389,7 +586,7 @@ class Panel(QWidget):
         a.addWidget(self.fps)
         self.fps.setCurrentText(self.cfg.value("fps", "120 FPS"))
         a.addStretch()
-        self.record = QCheckBox("Kare sürelerini kaydet")
+        self.record = QCheckBox(t("Kare sürelerini kaydet"))
         self.record.setCursor(Qt.CursorShape.PointingHandCursor)
         a.addWidget(self.record)
         self.hint = label("", 12, muted)
@@ -401,7 +598,7 @@ class Panel(QWidget):
         r = layout(right, space=12, margin=21)
         line = layout(h=True)
         r.addLayout(line)
-        line.addWidget(label("Son kayıt", 19, weight=700))
+        line.addWidget(label(t("Son kayıt"), 19, weight=700))
         line.addStretch()
         self.when = label("", 12, muted)
         line.addWidget(self.when)
@@ -411,7 +608,7 @@ class Panel(QWidget):
         for title in ["Ortalama FPS", "En düşük %1", "P99 kare süresi"]:
             col = layout(space=3)
             stats.addLayout(col, 1)
-            col.addWidget(label(title, 12, muted))
+            col.addWidget(label(t(title), 12, muted))
             val = label("—", 23, weight=700)
             col.addWidget(val)
             self.stats.append(val)
@@ -448,27 +645,31 @@ class Panel(QWidget):
         if not can:
             self.record.setChecked(False)
         self.badge.setText(
-            f"{branch.upper()}  /  {name.replace('i', 'İ').upper() if not fixed else 'FPS HEDEFİ'}"
+            f"{upper(t(branch))}  /  {upper(t(name)) if not fixed else t('FPS HEDEFİ')}"
         )
         if self.flag_suffix():
             self.badge.setText(self.badge.text() + "   /   FASTFLAG")
-        self.title.setText(f"{fps} FPS" if fixed else name)
+        self.title.setText(f"{fps} FPS" if fixed else t(name))
         self.desc.setText(
-            f"Hedef kare süresi  {number(1000 / fps, 2)} ms" if fixed else description
+            t("Hedef kare süresi  {ms} ms").format(ms=number(1000 / fps, 2))
+            if fixed
+            else t(description)
         )
         self.budget.setText(
-            "FPS hedefi" if fixed else "FPS hedefi   ·   Sabit FPS profilinde etkin"
+            t("FPS hedefi")
+            if fixed
+            else t("FPS hedefi   ·   Sabit FPS profilinde etkin")
         )
         self.hint.setText(
             (
-                "Önceki kaydın üzerine yazar."
+                t("Önceki kaydın üzerine yazar.")
                 if self.record.isChecked()
-                else "Ölçüm için bu seçeneği aç."
+                else t("Ölçüm için bu seçeneği aç.")
             )
             if can
-            else "Kayıt için Sabit FPS, Performans veya Yayın seç."
+            else t("Kayıt için Sabit FPS, Performans veya Yayın seç.")
         )
-        self.cfg.setValue("profile", name)
+        self.cfg.setValue("profile", key)
         self.cfg.setValue("fps", self.fps.currentText())
 
     def mode(self):
@@ -492,9 +693,11 @@ class Panel(QWidget):
         auth.setObjectName("section")
         body.addWidget(auth)
         a = layout(auth, space=12, margin=22)
-        a.addWidget(label("Roblox hesabı", 21, weight=700))
+        a.addWidget(label(t("Roblox hesabı"), 21, weight=700))
         info = label(
-            "İlk girişte Roblox penceresinde QR kodunu veya parolanı kullan. Kayıtlı oturumun varsa doğrudan devam edersin.",
+            t(
+                "İlk girişte Roblox penceresinde QR kodunu veya parolanı kullan. Kayıtlı oturumun varsa doğrudan devam edersin."
+            ),
             14,
             "#e1e8fc",
         )
@@ -503,10 +706,10 @@ class Panel(QWidget):
         controls = layout(h=True)
         a.addLayout(controls)
         self.login = button(
-            "Giriş yap veya devam et", lambda: self.launch(True), "start"
+            t("Giriş yap veya devam et"), lambda: self.launch(True), "start"
         )
         controls.addWidget(self.login)
-        self.settings = button("Oyuncu ayarları  ↗", self.open_settings)
+        self.settings = button(t("Oyuncu ayarları  ↗"), self.open_settings)
         controls.addWidget(self.settings)
         controls.addStretch()
         self.selection = label("", 13, mint)
@@ -522,9 +725,9 @@ class Panel(QWidget):
         area = layout(box, space=15, margin=22)
         header = layout(h=True)
         area.addLayout(header)
-        header.addWidget(label("Kurulum ve güncelleme", 19, weight=700))
+        header.addWidget(label(t("Kurulum ve güncelleme"), 19, weight=700))
         header.addStretch()
-        self.reload = button("Yenile", self.refresh_inventory, "tab")
+        self.reload = button(t("Yenile"), self.refresh_inventory, "tab")
         header.addWidget(self.reload)
         for key, title, desc in [
             ("ayaz", "Ayaz Player", "Yerel paket  •  Tüm Ayaz profilleri"),
@@ -538,8 +741,8 @@ class Panel(QWidget):
             area.addLayout(row)
             col = layout(space=4)
             row.addLayout(col, 1)
-            col.addWidget(label(title, 16, weight=650))
-            col.addWidget(label(desc, 13, muted))
+            col.addWidget(label(t(title), 16, weight=650))
+            col.addWidget(label(t(desc), 13, muted))
             self.versions[key] = label("", 13, mint)
             row.addWidget(self.versions[key])
             self.actions[key] = button("", lambda _, k=key: self.manage(k))
@@ -549,27 +752,45 @@ class Panel(QWidget):
         area.addLayout(move)
         col = layout(space=4)
         move.addLayout(col, 1)
-        col.addWidget(label("Nightcap verilerini aktar", 16, weight=650))
+        col.addWidget(label(t("Nightcap verilerini aktar"), 16, weight=650))
         col.addWidget(
             label(
-                "Ayarları ve kurulu Roblox istemcisini kopyalar. Oturum bilgileri kopyalanmaz.",
+                t(
+                    "Ayarları ve kurulu Roblox istemcisini kopyalar. Oturum bilgileri kopyalanmaz."
+                ),
                 13,
                 muted,
             )
         )
-        self.migrate = button("Aktar", self.migrate_data)
+        self.migrate = button(t("Aktar"), self.migrate_data)
         self.migrate.setMinimumWidth(150)
         move.addWidget(self.migrate)
         self.upstream = label("", 13, mint)
         self.upstream.setWordWrap(True)
         area.addWidget(self.upstream)
-        self.notice = label("Kurulumlar kontrol ediliyor…", 13, muted)
+        self.notice = label(t("Kurulumlar kontrol ediliyor…"), 13, muted)
         self.notice.setWordWrap(True)
         body.addWidget(self.notice)
         body.addStretch()
-        body.addWidget(button("Başlatıcıya dön", lambda: self.tab(0), "tab"))
+        bottom = layout(h=True, space=10)
+        body.addLayout(bottom)
+        bottom.addWidget(button(t("Başlatıcıya dön"), lambda: self.tab(0), "tab"))
+        bottom.addStretch()
+        bottom.addWidget(label(t("Dil"), 13, muted))
+        self.lang = Selector()
+        self.lang.addItems(["Türkçe", "English"])
+        self.lang.setCurrentIndex(LANGS.index(LANG))
+        self.lang.currentIndexChanged.connect(self.lang_changed)
+        bottom.addWidget(self.lang)
         self.inventory()
         self.check_upstream()
+
+    def lang_changed(self, index):
+        lang = LANGS[index]
+        self.cfg.setValue("lang", lang)
+        text = "Dil değişikliği panel yeniden başlatıldığında uygulanır."
+        self.result = EN[text] if lang == "en" else text
+        self.sync_hub()
 
     def branch(self):
         return (
@@ -598,21 +819,23 @@ class Panel(QWidget):
             fields = line.split()
             if len(fields) < 2:
                 continue
-            version = fields[2] if len(fields) > 2 else "Kurulu"
+            version = fields[2] if len(fields) > 2 else t("Kurulu")
             if fields[0] == APP:
                 self.packages["ayaz"] = version
             elif fields[0] == UPSTREAM and fields[1] == "stable":
                 self.packages["stable"] = version
         if code:
-            self.result = "Flatpak bilgileri alınamadı. Flatpak kurulumunu kontrol et."
+            self.result = t(
+                "Flatpak bilgileri alınamadı. Flatpak kurulumunu kontrol et."
+            )
         self.sync_hub()
 
     def sync_hub(self):
         if not self.busy:
             tip = (
-                "Kurulum ve güncelleme için önce oyunu kapat."
+                t("Kurulum ve güncelleme için önce oyunu kapat.")
                 if self.running
-                else "Ayaz ve Nightcap ayarlarını ve oturumlarını ayrı tutar."
+                else t("Ayaz ve Nightcap ayarlarını ve oturumlarını ayrı tutar.")
             )
             self.notice.setText(self.result or tip)
         ready = (
@@ -625,7 +848,7 @@ class Panel(QWidget):
         )
         current = self.branch()
         installed = current in self.packages
-        self.selection.setText(profiles[self.profile.currentIndex()][0])
+        self.selection.setText(t(profiles[self.profile.currentIndex()][0]))
         self.login.setEnabled(ready and installed)
         self.settings.setEnabled(
             self.known
@@ -636,20 +859,20 @@ class Panel(QWidget):
         self.reload.setEnabled(not self.busy)
         self.start.setEnabled(ready)
         self.start.setText(
-            "Oyun açık"
+            t("Oyun açık")
             if self.running
-            else "Başlatılıyor…"
+            else t("Başlatılıyor…")
             if self.pending
-            else "Kurulumu aç"
+            else t("Kurulumu aç")
             if self.known and not installed
-            else "▶    Oyunu başlat"
+            else t("▶    Oyunu başlat")
         )
         for key, b in self.actions.items():
             exists = key in self.packages
             self.versions[key].setText(
-                self.packages.get(key, "Kurulu değil") if self.known else "—"
+                self.packages.get(key, t("Kurulu değil")) if self.known else "—"
             )
-            b.setText("Kur" if not exists else "Güncelle")
+            b.setText(t("Kur") if not exists else t("Güncelle"))
             b.setEnabled(ready and (key == "stable" or BUNDLE.exists() or not exists))
         self.migrate.setVisible(OLD_DATA.is_dir())
         self.migrate.setEnabled(
@@ -664,7 +887,7 @@ class Panel(QWidget):
         )
         ok, _ = QProcess.startDetached("flatpak", args)
         if not ok:
-            self.notice.setText("Oyuncu ayarları açılamadı.")
+            self.notice.setText(t("Oyuncu ayarları açılamadı."))
 
     def manage(self, key):
         if not self.actions[key].isEnabled():
@@ -672,7 +895,7 @@ class Panel(QWidget):
         if key == "ayaz":
             if not bundle_ok():
                 self.notice.setText(
-                    "Yerel Ayaz paketi eksik veya SHA256SUMS ile doğrulanamadı."
+                    t("Yerel Ayaz paketi eksik veya SHA256SUMS ile doğrulanamadı.")
                 )
                 return
             args = ["install", "--reinstall", "--bundle", str(BUNDLE)]
@@ -686,7 +909,7 @@ class Panel(QWidget):
             ]
         self.busy = True
         self.sync_hub()
-        self.notice.setText("Flatpak işlemi sürüyor. Lütfen Ayaz’ı açık tut.")
+        self.notice.setText(t("Flatpak işlemi sürüyor. Lütfen Ayaz’ı açık tut."))
         self.run(
             "package",
             self.completed,
@@ -699,17 +922,19 @@ class Panel(QWidget):
         if (
             QMessageBox.question(
                 self,
-                "Nightcap verilerini aktar",
-                "Nightcap ayarları ve kurulu Roblox istemcisi Ayaz’a kopyalanacak. "
-                "Ayaz’da zaten olan dosyalar değiştirilmez, oturum bilgileri kopyalanmaz. "
-                "Devam edilsin mi?",
+                t("Nightcap verilerini aktar"),
+                t(
+                    "Nightcap ayarları ve kurulu Roblox istemcisi Ayaz’a kopyalanacak. "
+                    "Ayaz’da zaten olan dosyalar değiştirilmez, oturum bilgileri kopyalanmaz. "
+                    "Devam edilsin mi?"
+                ),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
             != QMessageBox.StandardButton.Yes
         ):
             return
-        self.notice.setText("Veriler kopyalanıyor…")
+        self.notice.setText(t("Veriler kopyalanıyor…"))
         self.run(
             "migrate",
             self.migrated,
@@ -719,9 +944,11 @@ class Panel(QWidget):
 
     def migrated(self, text, code):
         self.result = (
-            "Nightcap verileri aktarıldı. İlk açılışta Roblox’a yeniden giriş yapman gerekebilir."
+            t(
+                "Nightcap verileri aktarıldı. İlk açılışta Roblox’a yeniden giriş yapman gerekebilir."
+            )
             if code == 0
-            else "Aktarım başarısız. " + text[-220:]
+            else t("Aktarım başarısız. ") + text[-220:]
         )
         self.sync_hub()
 
@@ -752,7 +979,9 @@ class Panel(QWidget):
 
     def show_upstream(self, tag):
         self.upstream.setText(
-            f"Nightcap {tag.lstrip('v')} yayınlandı. Ayaz şu an Nightcap {BASE_VERSION} tabanlı."
+            t("Nightcap {tag} yayınlandı. Ayaz şu an Nightcap {base} tabanlı.").format(
+                tag=tag.lstrip("v"), base=BASE_VERSION
+            )
             if tag and newer(tag)
             else ""
         )
@@ -761,9 +990,9 @@ class Panel(QWidget):
         self.busy = False
         self.known = False
         self.result = (
-            "Flatpak işlemi tamamlandı."
+            t("Flatpak işlemi tamamlandı.")
             if code == 0
-            else "İşlem başarısız. " + (text[-220:] or "Flatpak kullanılamıyor.")
+            else t("İşlem başarısız. ") + (text[-220:] or t("Flatpak kullanılamıyor."))
         )
         self.sync_hub()
         self.inventory()
@@ -786,8 +1015,8 @@ class Panel(QWidget):
             if (
                 QMessageBox.question(
                     self,
-                    "Yeni kayıt",
-                    "Son kayıt değiştirilecek. Devam edilsin mi?",
+                    t("Yeni kayıt"),
+                    t("Son kayıt değiştirilecek. Devam edilsin mi?"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No,
                 )
@@ -798,10 +1027,10 @@ class Panel(QWidget):
             BIN, [("login-" if login else "") + self.mode()]
         )
         if not (started[0] if isinstance(started, tuple) else started):
-            return QMessageBox.warning(self, "Ayaz", "Başlatıcı çalıştırılamadı.")
+            return QMessageBox.warning(self, "Ayaz", t("Başlatıcı çalıştırılamadı."))
         self.pending = True
         self.sync_hub()
-        self.state.setText("●   Başlatılıyor")
+        self.state.setText(t("●   Başlatılıyor"))
         QTimer.singleShot(5000, self.released)
 
     def run(self, mode, callback, flatpak=None, program=None):
@@ -855,18 +1084,18 @@ class Panel(QWidget):
         self.checked = not code
         self.sync_hub()
         self.state.setText(
-            "●   Durum alınamadı"
+            t("●   Durum alınamadı")
             if code
-            else "●   Oyun açık"
+            else t("●   Oyun açık")
             if self.running
-            else "●   Hazır"
+            else t("●   Hazır")
         )
 
     def chart(self, text, code):
         if code:
             self.graph.points = []
             self.when.clear()
-            self.summary.setText("Henüz geçerli bir kayıt yok.")
+            self.summary.setText(t("Henüz geçerli bir kayıt yok."))
             for w in self.stats:
                 w.setText("—")
         else:
@@ -874,7 +1103,9 @@ class Panel(QWidget):
             if self.stamp is None:
                 return
             self.when.setText(
-                datetime.fromtimestamp(self.stamp / 1e9).strftime("%d.%m.%Y  ·  %H:%M")
+                datetime.fromtimestamp(self.stamp / 1e9).strftime(
+                    t("%d.%m.%Y") + "  ·  %H:%M"
+                )
             )
             for w, s in zip(
                 self.stats,
@@ -883,7 +1114,9 @@ class Panel(QWidget):
             ):
                 w.setText(s)
             self.summary.setText(
-                f"{int(n)} kare aralığı   •   P99 − medyan  {number(jitter, 2)} ms"
+                t("{n} kare aralığı   •   P99 − medyan  {jitter} ms").format(
+                    n=int(n), jitter=number(jitter, 2)
+                )
             )
             self.graph.points = points
             self.graph.seconds = seconds
@@ -912,7 +1145,7 @@ class Panel(QWidget):
         active = bool(self.flag_suffix())
         self.tabs[2].setText("FastFlag  •" if active else "FastFlag")
         self.flag_state.setText(
-            "Sonraki başlatmada uygulanacak" if active else "Ek ayar yok"
+            t("Sonraki başlatmada uygulanacak") if active else t("Ek ayar yok")
         )
         self.flag_reset.setEnabled(active)
         self.refresh()
@@ -931,12 +1164,14 @@ class Panel(QWidget):
         col = layout(head, space=12, margin=22)
         title = layout(h=True)
         col.addLayout(title)
-        title.addWidget(label("Grafik seçenekleri", 20, weight=700))
+        title.addWidget(label(t("Grafik seçenekleri"), 20, weight=700))
         title.addStretch()
-        self.flag_state = label("Ek ayar yok", 13, mint)
+        self.flag_state = label(t("Ek ayar yok"), 13, mint)
         title.addWidget(self.flag_state)
         explanation = label(
-            "Yalnızca bu panelden başlatılan oyunlara uygulanır. Ayaz kapanınca seçimler sıfırlanır. Çalışan oyun etkilenmez.",
+            t(
+                "Yalnızca bu panelden başlatılan oyunlara uygulanır. Ayaz kapanınca seçimler sıfırlanır. Çalışan oyun etkilenmez."
+            ),
             14,
             "#e1e8fc",
         )
@@ -963,31 +1198,33 @@ class Panel(QWidget):
             box = card()
             row.addWidget(box, 1)
             c = layout(box, space=14, margin=22)
-            c.addWidget(label(title, 17, weight=650))
-            widget.addItems(items)
+            c.addWidget(label(t(title), 17, weight=650))
+            widget.addItems([t(item) for item in items])
             c.addWidget(widget)
-            hint = label(helptext, 13, muted)
+            hint = label(t(helptext), 13, muted)
             hint.setWordWrap(True)
             c.addWidget(hint)
             widget.currentIndexChanged.connect(self.flag_changed)
         actions = layout(h=True)
         root.addLayout(actions)
-        self.flag_reset = button("Varsayılana dön", self.reset_flags)
+        self.flag_reset = button(t("Varsayılana dön"), self.reset_flags)
         self.flag_reset.setEnabled(False)
         actions.addWidget(self.flag_reset)
-        actions.addWidget(button("Profili dışa aktar", self.export_profile))
-        actions.addWidget(button("Profili içe aktar", self.import_profile))
+        actions.addWidget(button(t("Profili dışa aktar"), self.export_profile))
+        actions.addWidget(button(t("Profili içe aktar"), self.import_profile))
         actions.addStretch()
-        actions.addWidget(button("Başlatıcıya dön", lambda: self.tab(0), "start"))
+        actions.addWidget(button(t("Başlatıcıya dön"), lambda: self.tab(0), "start"))
         root.addStretch()
         foot = label(
-            "Roblox’un izin listesi değişebilir. Android istemcisi bazı ayarları yok sayabilir. Bu seçenekler ping ayarı değildir.",
+            t(
+                "Roblox’un izin listesi değişebilir. Android istemcisi bazı ayarları yok sayabilir. Bu seçenekler ping ayarı değildir."
+            ),
             13,
             muted,
         )
         foot.setWordWrap(True)
         root.addWidget(foot)
-        about = button("Ayaz hakkında  ↗", self.about, "tab")
+        about = button(t("Ayaz hakkında  ↗"), self.about, "tab")
         root.addWidget(about)
 
     def profile_data(self):
@@ -1002,17 +1239,17 @@ class Panel(QWidget):
 
     def apply_profile(self, data):
         if not isinstance(data, dict) or data.get("ayaz_profile") != 1:
-            raise ValueError("Bu dosya bir Ayaz profili değil.")
+            raise ValueError(t("Bu dosya bir Ayaz profili değil."))
         keys = [p[1] for p in profiles]
         if data.get("profile") not in keys or data.get("fps") not in targets:
-            raise ValueError("Profil veya FPS değeri tanınmıyor.")
+            raise ValueError(t("Profil veya FPS değeri tanınmıyor."))
         aa = ["auto", "0", "2", "4"]
         grass = ["auto", "still", "off"]
         if (
             data.get("antialiasing", "auto") not in aa
             or data.get("grass", "auto") not in grass
         ):
-            raise ValueError("FastFlag değeri tanınmıyor.")
+            raise ValueError(t("FastFlag değeri tanınmıyor."))
         self.profile.setCurrentIndex(keys.index(data["profile"]))
         self.fps.setCurrentIndex(targets.index(data["fps"]))
         self.aa.setCurrentIndex(aa.index(data.get("antialiasing", "auto")))
@@ -1026,39 +1263,45 @@ class Panel(QWidget):
         )
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Profili dışa aktar",
-            str(Path(docs) / "ayaz-profil.json"),
-            "Ayaz profili (*.json)",
+            t("Profili dışa aktar"),
+            str(Path(docs) / t("ayaz-profil.json")),
+            t("Ayaz profili (*.json)"),
         )
         if not path:
             return
         try:
             Path(path).write_text(json.dumps(self.profile_data(), indent=2) + "\n")
         except OSError as e:
-            QMessageBox.warning(self, "Ayaz", f"Profil kaydedilemedi.\n{e}")
+            QMessageBox.warning(
+                self, "Ayaz", t("Profil kaydedilemedi.\n{error}").format(error=e)
+            )
 
     def import_profile(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Profili içe aktar", "", "Ayaz profili (*.json)"
+            self, t("Profili içe aktar"), "", t("Ayaz profili (*.json)")
         )
         if not path:
             return
         try:
             self.apply_profile(json.loads(Path(path).read_text()))
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Ayaz", f"Profil yüklenemedi.\n{e}")
+            QMessageBox.warning(
+                self, "Ayaz", t("Profil yüklenemedi.\n{error}").format(error=e)
+            )
 
     def about(self):
         QMessageBox.information(
             self,
             "Ayaz",
-            f"Nightcap {BASE_VERSION} tabanlı bağımsız Linux başlatıcısı. Nightcap projesi, "
-            "CoderDayton veya Roblox ile resmî bağlantısı yoktur ve onlar tarafından onaylanmamıştır."
-            "\n\nApache License 2.0\nCopyright 2026 komaruworld\n"
-            "Copyright 2026 CoderDayton and Nightcap contributors\n\n"
-            "Ayaz: https://github.com/Orvii/ayaz\n"
-            "Kaynak proje: https://github.com/CoderDayton/nightcap\n"
-            "Lisans: ~/.local/share/ayaz/LICENSE",
+            t(
+                "Nightcap {base} tabanlı bağımsız Linux başlatıcısı. Nightcap projesi, "
+                "CoderDayton veya Roblox ile resmî bağlantısı yoktur ve onlar tarafından onaylanmamıştır."
+                "\n\nApache License 2.0\nCopyright 2026 komaruworld\n"
+                "Copyright 2026 CoderDayton and Nightcap contributors\n\n"
+                "Ayaz: https://github.com/Orvii/ayaz\n"
+                "Kaynak proje: https://github.com/CoderDayton/nightcap\n"
+                "Lisans: ~/.local/share/ayaz/LICENSE"
+            ).format(base=BASE_VERSION),
         )
 
     def measure_page(self):
@@ -1069,9 +1312,11 @@ class Panel(QWidget):
         setup.setObjectName("section")
         body.addWidget(setup)
         col = layout(setup, space=14, margin=23)
-        col.addWidget(label("Performans ölçümü", 22, weight=700))
+        col.addWidget(label(t("Performans ölçümü"), 22, weight=700))
         self.note = label(
-            "Oyunu aç ve aynı sahnede kal. Kare verisi için başlatırken kaydı etkinleştir.",
+            t(
+                "Oyunu aç ve aynı sahnede kal. Kare verisi için başlatırken kaydı etkinleştir."
+            ),
             14,
             "#e1e8fc",
         )
@@ -1079,11 +1324,11 @@ class Panel(QWidget):
         col.addWidget(self.note)
         buttons = layout(h=True)
         col.addLayout(buttons)
-        self.single = button("15 saniye ölç", lambda: self.begin(False), "start")
+        self.single = button(t("15 saniye ölç"), lambda: self.begin(False), "start")
         self.double = button(
-            "Discord paylaşımını karşılaştır", lambda: self.begin(True)
+            t("Discord paylaşımını karşılaştır"), lambda: self.begin(True)
         )
-        self.cancel = button("İptal", self.stop)
+        self.cancel = button(t("İptal"), self.stop)
         self.cancel.setEnabled(False)
         for b in [self.single, self.double, self.cancel]:
             buttons.addWidget(b)
@@ -1097,14 +1342,18 @@ class Panel(QWidget):
         result = card()
         body.addWidget(result, 1)
         r = layout(result, space=12, margin=22)
-        r.addWidget(label("Ölçüm sonuçları", 18, weight=700))
+        r.addWidget(label(t("Ölçüm sonuçları"), 18, weight=700))
         self.report = QPlainTextEdit()
         self.report.setReadOnly(True)
-        self.report.setPlaceholderText("CPU ve kare süresi sonuçları burada görünecek.")
+        self.report.setPlaceholderText(
+            t("CPU ve kare süresi sonuçları burada görünecek.")
+        )
         r.addWidget(self.report)
         r.addWidget(
             label(
-                "CPU kullanımında %100 bir mantıksal işlemciyi temsil eder.", 13, muted
+                t("CPU kullanımında %100 bir mantıksal işlemciyi temsil eder."),
+                13,
+                muted,
             )
         )
         past = card()
@@ -1112,10 +1361,10 @@ class Panel(QWidget):
         h = layout(past, space=10, margin=22)
         top = layout(h=True)
         h.addLayout(top)
-        top.addWidget(label("Ölçüm geçmişi", 18, weight=700))
+        top.addWidget(label(t("Ölçüm geçmişi"), 18, weight=700))
         top.addStretch()
         self.compare_button = button(
-            "Seçilen iki kaydı karşılaştır", self.compare_history
+            t("Seçilen iki kaydı karşılaştır"), self.compare_history
         )
         top.addWidget(self.compare_button)
         self.history = QListWidget()
@@ -1135,16 +1384,20 @@ class Panel(QWidget):
         self.history.clear()
         for entry in reversed(read_history()):
             when = datetime.fromtimestamp(entry.get("time", 0)).strftime(
-                "%d.%m.%Y %H:%M"
+                t("%d.%m.%Y") + " %H:%M"
             )
             if entry.get("kind") == "frames":
-                text = (
-                    f"{when}   •   {entry.get('profile', '')}   •   "
-                    f"{number(entry.get('fps', 0))} FPS   •   "
-                    f"%1 {number(entry.get('low', 0))}   •   P99 {number(entry.get('p99', 0), 2)} ms"
+                text = t(
+                    "{when}   •   {profile}   •   {fps} FPS   •   %1 {low}   •   P99 {p99} ms"
+                ).format(
+                    when=when,
+                    profile=t(entry.get("profile", "")),
+                    fps=number(entry.get("fps", 0)),
+                    low=number(entry.get("low", 0)),
+                    p99=number(entry.get("p99", 0), 2),
                 )
             else:
-                text = f"{when}   •   CPU   •   {entry.get('title', '')}"
+                text = f"{when}   •   CPU   •   {t(entry.get('title', ''))}"
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, entry)
             self.history.addItem(item)
@@ -1156,7 +1409,7 @@ class Panel(QWidget):
             entry = items[0].data(Qt.ItemDataRole.UserRole)
             if entry.get("kind") == "cpu":
                 self.report.setPlainText(
-                    entry.get("title", "") + "\n" + entry.get("text", "")
+                    t(entry.get("title", "")) + "\n" + entry.get("text", "")
                 )
         self.compare_button.setEnabled(
             len(items) == 2
@@ -1174,8 +1427,10 @@ class Panel(QWidget):
             key=lambda e: e.get("time", 0),
         )
         lines = [
-            "KAYIT KARŞILAŞTIRMASI",
-            f"Önce: {a.get('profile', '')}   Sonra: {b.get('profile', '')}",
+            t("KAYIT KARŞILAŞTIRMASI"),
+            t("Önce: {before}   Sonra: {after}").format(
+                before=t(a.get("profile", "")), after=t(b.get("profile", ""))
+            ),
         ]
         for key, name, digits, better in [
             ("fps", "Ortalama FPS", 1, 1),
@@ -1187,17 +1442,23 @@ class Panel(QWidget):
             pct = f" ({number(delta / before * 100)}%)" if before else ""
             sign = "+" if delta >= 0 else ""
             verdict = (
-                "daha iyi" if delta * better > 0 else "daha kötü" if delta else "aynı"
+                t("daha iyi")
+                if delta * better > 0
+                else t("daha kötü")
+                if delta
+                else t("aynı")
             )
             lines.append(
-                f"{name}: {number(before, digits)} → {number(after, digits)}   "
+                f"{t(name)}: {number(before, digits)} → {number(after, digits)}   "
                 f"{sign}{number(delta, digits)}{pct}   {verdict}"
             )
         self.report.setPlainText("\n".join(lines))
 
     def begin(self, pair):
         if not self.running:
-            self.note.setText("Önce oyunu başlat. Oyun açıldığında ölçümü tekrar dene.")
+            self.note.setText(
+                t("Önce oyunu başlat. Oyun açıldığında ölçümü tekrar dene.")
+            )
             self.poll()
             return
         self.pair = pair
@@ -1211,11 +1472,12 @@ class Panel(QWidget):
             self.go()
 
     def prompt(self):
-        action = ["kapat", "aç"][self.round]
-        self.note.setText(
-            f"{self.round + 1}. tur   •   Discord ekran paylaşımını {action}. Hazır olduğunda ölçümü başlat."
-        )
-        self.double.setText("Turu başlat")
+        text = [
+            "{n}. tur   •   Discord ekran paylaşımını kapat. Hazır olduğunda ölçümü başlat.",
+            "{n}. tur   •   Discord ekran paylaşımını aç. Hazır olduğunda ölçümü başlat.",
+        ][self.round]
+        self.note.setText(t(text).format(n=self.round + 1))
+        self.double.setText(t("Turu başlat"))
         self.double.setEnabled(True)
         self.double.clicked.disconnect()
         self.double.clicked.connect(self.go)
@@ -1225,7 +1487,7 @@ class Panel(QWidget):
         self.double.setEnabled(False)
         self.elapsed = 0
         self.bar.setValue(0)
-        self.note.setText("Oyuna dön. Ölçüm 5 saniye sonra başlayacak.")
+        self.note.setText(t("Oyuna dön. Ölçüm 5 saniye sonra başlayacak."))
         self.tick.start(1000)
 
     def step(self):
@@ -1234,10 +1496,14 @@ class Panel(QWidget):
         if self.elapsed == 5:
             self.run("measure", self.done)
         if self.elapsed < 5:
-            self.note.setText(f"Oyuna dön. Ölçüme {5 - self.elapsed} saniye kaldı.")
+            self.note.setText(
+                t("Oyuna dön. Ölçüme {n} saniye kaldı.").format(n=5 - self.elapsed)
+            )
         else:
             self.note.setText(
-                f"Ölçüm sürüyor   •   {max(0, 20 - self.elapsed)} saniye kaldı."
+                t("Ölçüm sürüyor   •   {n} saniye kaldı.").format(
+                    n=max(0, 20 - self.elapsed)
+                )
             )
 
     def done(self, text, code):
@@ -1251,7 +1517,7 @@ class Panel(QWidget):
             if self.pair
             else "TEK ÖLÇÜM"
         )
-        self.report.appendPlainText(title + "\n" + text + "\n")
+        self.report.appendPlainText(t(title) + "\n" + text + "\n")
         if not code:
             add_history(
                 {"kind": "cpu", "time": time.time(), "title": title, "text": text}
@@ -1263,9 +1529,9 @@ class Panel(QWidget):
         else:
             self.reset()
             self.note.setText(
-                "Ölçüm başarısız."
+                t("Ölçüm başarısız.")
                 if code
-                else "Ölçüm tamamlandı. Sonuçları aşağıda inceleyebilirsin."
+                else t("Ölçüm tamamlandı. Sonuçları aşağıda inceleyebilirsin.")
             )
 
     def reset(self):
@@ -1274,14 +1540,14 @@ class Panel(QWidget):
         self.cancel.setEnabled(False)
         self.single.setEnabled(True)
         self.double.setEnabled(True)
-        self.double.setText("Discord paylaşımını karşılaştır")
+        self.double.setText(t("Discord paylaşımını karşılaştır"))
         self.double.clicked.disconnect()
         self.double.clicked.connect(lambda: self.begin(True))
 
     def stop(self):
         self.reset()
         self.bar.setValue(0)
-        self.note.setText("Ölçüm iptal edildi.")
+        self.note.setText(t("Ölçüm iptal edildi."))
         if "measure" in self.jobs:
             self.jobs["measure"].kill()
 
