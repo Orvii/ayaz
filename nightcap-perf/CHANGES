@@ -11,3 +11,6 @@ Nightcap sekmesiyle Flatpak kurulumu, kararlı sürüm güncellemesi ve Nightcap
 Ayaz sürümünde yerel uygulama simgesi, ayarlar ve bildirim metinleri değiştirildi. Asıl proje https://github.com/CoderDayton/nightcap
 Oyuncu ayarlarında yeni gezinme menüsü, Türkçe grafik seçenekleri ve Ayaz teması eklendi.
 Arama, Ctrl+K, altı hızlı erişim kısayolu, değiştirilen ayarları filtreleme ve Türkçe performans seçenekleri eklendi.
+Ayaz kendi Flatpak kimliğini (io.github.Orvii.Ayaz) kullanır; upstream Nightcap ile yan yana kurulabilir. Nightcap verilerini (oturum hariç) aktarma eklendi.
+Başlatıcı GNOME'da Zenity, araç yoksa terminal kullanır. Ölçüm geçmişi, iki kaydı karşılaştırma, profil dışa/içe aktarma ve upstream sürüm bildirimi eklendi.
+Yerel paket SHA256SUMS dosyasıyla doğrulanır. Sürümler GitHub Actions ile derlenir ve isteğe bağlı olarak GPG ile imzalanır.

@@ -1,9 +1,13 @@
 mod cpu;
+mod dialog;
 mod frames;
 mod visual;
 use std::path::{Path, PathBuf};
 use std::{env, io, os::unix::process::CommandExt, process::Command, thread, time::Duration};
-const APP: &str = "io.github.CoderDayton.nightcap";
+/// The Ayaz build of Nightcap.
+const APP: &str = "io.github.Orvii.Ayaz";
+/// The upstream Nightcap package, used by the compatibility profile.
+const UPSTREAM: &str = "io.github.CoderDayton.nightcap";
 
 fn trace_path() -> io::Result<PathBuf> {
     let home = env::var_os("HOME").ok_or_else(|| io::Error::other("HOME bulunamadı"))?;
@@ -71,16 +75,7 @@ fn compare() -> io::Result<Option<String>> {
         let prompt = format!(
             "{instruction} Her iki turda aynı oyun sahnesini kullan.\nOnaydan sonra oyuna dönmek için 5 saniyen var. Ardından 15 saniye CPU ve varsa kare süreleri ölçülecek."
         );
-        if !Command::new("kdialog")
-            .args([
-                "--title",
-                "Ayaz • Performans karşılaştırması",
-                "--yesno",
-                &prompt,
-            ])
-            .status()?
-            .success()
-        {
+        if !dialog::confirm("Ayaz • Performans karşılaştırması", &prompt)? {
             return Ok(None);
         }
         thread::sleep(Duration::from_secs(5));
@@ -107,22 +102,20 @@ fn paced_mode(mode: &str) -> io::Result<(&str, Option<u32>)> {
     Ok((profile, Some(fps)))
 }
 fn pick_target(prefix: &str) -> io::Result<Option<String>> {
-    let mut cmd = Command::new("kdialog");
-    cmd.args([
-        "--title",
+    let items: Vec<(String, String)> = TARGETS
+        .iter()
+        .map(|fps| {
+            (
+                format!("{prefix}-{fps}"),
+                format!("{fps} FPS • {:.2} ms", 1000.0 / *fps as f64),
+            )
+        })
+        .collect();
+    dialog::menu(
         "Ayaz • Sabit FPS",
-        "--menu",
         "Oyunun yoğun sahnelerde koruyabildiği bir hedef seç. Bu ayar sadece bu oturumda geçerli.",
-    ]);
-    for fps in TARGETS {
-        cmd.arg(format!("{prefix}-{fps}"))
-            .arg(format!("{fps} FPS • {:.2} ms", 1000.0 / *fps as f64));
-    }
-    let choice = cmd.output()?;
-    Ok(choice
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&choice.stdout).trim().to_owned()))
+        &items,
+    )
 }
 fn launch(mode: &str) -> io::Result<Command> {
     let login = mode.starts_with("login-");
@@ -139,11 +132,10 @@ fn launch(mode: &str) -> io::Result<Command> {
         other => other,
     };
     let mut cmd = Command::new("flatpak");
-    cmd.arg("run").arg(if local {
-        "--branch=ayaz"
-    } else {
-        "--branch=stable"
-    });
+    cmd.arg("run");
+    if !local {
+        cmd.arg("--branch=stable");
+    }
     if login {
         cmd.arg("--env=MOCKTAIL_NATIVE_LOGIN=0");
     }
@@ -161,7 +153,7 @@ fn launch(mode: &str) -> io::Result<Command> {
             "--env=MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON={json}"
         ));
     }
-    cmd.arg(APP);
+    cmd.arg(if local { APP } else { UPSTREAM });
     if matches!(mode, "record" | "perf-record") {
         cmd.arg("--profile").arg(trace_path()?);
     }
@@ -204,42 +196,38 @@ fn run() -> io::Result<()> {
     let mode = if let Some(a) = arg {
         a
     } else {
-        let menu = Command::new("kdialog")
-            .args([
-                "--title",
-                "Ayaz • Performans",
-                "--menu",
-                "Oyun kapalıyken profil seç. CPU ölçümü için oyunu açık bırak.",
-                "cap",
-                "Sabit FPS • Hedef seç ve oyna",
-                "trace",
-                "Sabit FPS • Hedef seç ve kare sürelerini kaydet",
-                "perf",
-                "Yerel performans sürümü • Oyna",
+        let items: Vec<(String, String)> = [
+            ("cap", "Sabit FPS • Hedef seç ve oyna"),
+            ("trace", "Sabit FPS • Hedef seç ve kare sürelerini kaydet"),
+            ("perf", "Yerel performans sürümü • Oyna"),
+            (
                 "perf-record",
                 "Yerel performans sürümü • Yalnızca kare sürelerini kaydet",
-                "auto",
-                "Otomatik • CPU sayısı ve OpenH264 sürecine göre",
-                "record",
-                "Kayıt • Yayın profiliyle kare sürelerini kaydet",
-                "frames",
-                "Son kaydın FPS ve kare süresi özeti",
-                "base",
-                "Karşılaştırma • Mevcut grafik ayarları + FPS",
-                "share",
-                "Yayın • Vulkan, düşük CPU bekleme yükü",
+            ),
+            ("auto", "Otomatik • CPU sayısı ve OpenH264 sürecine göre"),
+            ("record", "Kayıt • Yayın profiliyle kare sürelerini kaydet"),
+            ("frames", "Son kaydın FPS ve kare süresi özeti"),
+            ("base", "Karşılaştırma • Mevcut grafik ayarları + FPS"),
+            ("share", "Yayın • Vulkan, düşük CPU bekleme yükü"),
+            (
                 "play",
                 "Rekabetçi • Vulkan, VSync kapalı (yırtılma olabilir)",
-                "measure",
-                "CPU ve varsa kare verisini ölç • 15 saniye",
-                "compare",
-                "Discord paylaşımını karşılaştır • İki tur ölçüm",
-            ])
-            .output()?;
-        if !menu.status.success() {
+            ),
+            ("measure", "CPU ve varsa kare verisini ölç • 15 saniye"),
+            ("compare", "Discord paylaşımını karşılaştır • İki tur ölçüm"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let Some(choice) = dialog::menu(
+            "Ayaz • Performans",
+            "Oyun kapalıyken profil seç. CPU ölçümü için oyunu açık bırak.",
+            &items,
+        )?
+        else {
             return Ok(());
-        }
-        String::from_utf8_lossy(&menu.stdout).trim().to_owned()
+        };
+        choice
     };
     let mode = if matches!(mode.as_str(), "cap" | "trace") {
         let Some(picked) = pick_target(&mode)? else {
@@ -271,12 +259,7 @@ fn run() -> io::Result<()> {
                     "record" | "perf-record"
                 ) {
                     let warning = "Bu mod önceki performans kaydının üzerine yazar. Kayıt oyun kapanana kadar büyür ve performansı etkileyebilir. Kısa bir ölçüm için başlatılsın mı?";
-                    if gui
-                        && !Command::new("kdialog")
-                            .args(["--yesno", warning])
-                            .status()?
-                            .success()
-                    {
+                    if gui && !dialog::confirm("Ayaz", warning)? {
                         return Ok(());
                     }
                     let path = trace_path()?;
@@ -289,7 +272,7 @@ fn run() -> io::Result<()> {
         }
     };
     if gui || mode == "compare" {
-        Command::new("kdialog").args(["--msgbox", &msg]).status()?;
+        dialog::message("Ayaz", &msg)?;
     } else {
         println!("{msg}")
     }
@@ -303,17 +286,15 @@ mod tests {
     use super::*;
     #[test]
     fn login_preserves_profile() {
-        for (mode, branch) in [
-            ("login-cap-120+0:off", "ayaz"),
-            ("login-fallback", "stable"),
-        ] {
+        for (mode, app) in [("login-cap-120+0:off", APP), ("login-fallback", UPSTREAM)] {
             let cmd = launch(mode).unwrap();
             assert!(cmd.get_args().any(|v| v == "--env=MOCKTAIL_NATIVE_LOGIN=0"));
-            assert!(
-                cmd.get_args()
-                    .any(|v| v.to_str() == Some(&format!("--branch={branch}")))
+            assert!(cmd.get_args().any(|v| v == app));
+            assert_eq!(
+                cmd.get_args().any(|v| v == "--branch=stable"),
+                app == UPSTREAM
             );
-            if branch == "ayaz" {
+            if app == APP {
                 assert!(cmd.get_args().any(|v| v == "--env=NIGHTCAP_HOST_FPS=120"));
             }
         }
@@ -329,8 +310,8 @@ mod tests {
         for mode in ["perf", "perf-record", "base", "share", "play", "record"] {
             let cmd = launch(mode).unwrap();
             let has = |key: &str| cmd.get_args().any(|v| v == key);
-            assert!(has("--branch=ayaz"));
-            assert!(!has("--branch=stable"));
+            assert!(has(APP));
+            assert!(!has(UPSTREAM) && !has("--branch=stable"));
             assert_eq!(has("--env=MOCKTAIL_FRAMES_ONLY=1"), mode == "perf-record");
             assert_eq!(has("--profile"), mode.ends_with("record"));
         }
@@ -342,7 +323,7 @@ mod tests {
             for prefix in ["cap", "trace"] {
                 let cmd = launch(&format!("{prefix}-{fps}")).unwrap();
                 let has = |key: &str| cmd.get_args().any(|v| v == key);
-                assert!(has("--branch=ayaz"));
+                assert!(has(APP));
                 assert!(has(&format!("--env=NIGHTCAP_HOST_FPS={fps}")));
                 assert!(has("--env=MOCKTAIL_FRAME_RATE_LIMIT=-1"));
                 assert_eq!(has("--profile"), prefix == "trace");

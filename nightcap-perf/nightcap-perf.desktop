@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Ayaz
+Name=Ayaz Başlatıcı
+Name[en]=Ayaz Launcher
 GenericName=Oyun başlatıcısı
 Keywords=Nightcap;Roblox;FPS;Discord;
 Comment=Ayaz profillerini seç ve Discord paylaşımının CPU yükünü karşılaştır
+Comment[en]=Pick Ayaz profiles and compare the CPU cost of Discord streaming
 Icon=ayaz
 Exec=nightcap-perf
 Categories=Game;
@@ -12,4 +14,5 @@ Actions=AyazSettings;
 
 [Desktop Action AyazSettings]
 Name=Ayaz Ayarları
-Exec=/usr/bin/flatpak run --user --branch=ayaz io.github.CoderDayton.nightcap --settings
+Name[en]=Ayaz Settings
+Exec=/usr/bin/flatpak run --user io.github.Orvii.Ayaz --settings

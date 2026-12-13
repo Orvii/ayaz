@@ -1,11 +1,22 @@
+import hashlib
+import json
 import math
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
 try:
-    from PySide6.QtCore import QPointF, QProcess, QRectF, QSettings, Qt, QTimer
+    from PySide6.QtCore import (
+        QPointF,
+        QProcess,
+        QRectF,
+        QSettings,
+        QStandardPaths,
+        Qt,
+        QTimer,
+    )
     from PySide6.QtGui import (
         QColor,
         QFont,
@@ -21,9 +32,12 @@ try:
         QApplication,
         QCheckBox,
         QComboBox,
+        QFileDialog,
         QFrame,
         QHBoxLayout,
         QLabel,
+        QListWidget,
+        QListWidgetItem,
         QMessageBox,
         QPlainTextEdit,
         QProgressBar,
@@ -38,10 +52,34 @@ except ImportError:
     os.execv(sys.argv[1], [sys.argv[1]])
 
 BIN = sys.argv[1]
-APP = "io.github.CoderDayton.nightcap"
-BUNDLE = Path.home() / ".local/share/ayaz/ayaz.flatpak"
-DIGEST = "30a59b4751af70ba6c9106f7268c15dd98e13c1a97aa08907305f509a476aa50"
-TRACE = Path.home() / ".var/app/io.github.CoderDayton.nightcap/cache/nightcap-perf.json"
+# The Ayaz build, and the upstream package the compatibility profile opens.
+APP = "io.github.Orvii.Ayaz"
+UPSTREAM = "io.github.CoderDayton.nightcap"
+BASE_VERSION = "0.6.1"
+SHARE = Path.home() / ".local/share/ayaz"
+BUNDLE = SHARE / "ayaz.flatpak"
+SUMS = SHARE / "SHA256SUMS"
+DATA = Path.home() / ".var/app" / APP
+OLD_DATA = Path.home() / ".var/app" / UPSTREAM
+TRACE = DATA / "cache/nightcap-perf.json"
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "ayaz"
+HISTORY = STATE / "history.jsonl"
+RELEASES = "https://api.github.com/repos/CoderDayton/nightcap/releases/latest"
+# Copied from Nightcap: settings and the installed Roblox client. Sign-in
+# data (auth, cookies, web view, Android app data) is never copied.
+MIGRATE = """
+set -eu
+old=$1 new=$2
+mkdir -p "$new/config/mocktail" "$new/data/mocktail"
+if [ -f "$old/config/mocktail/config.yaml" ] && [ ! -e "$new/config/mocktail/config.yaml" ]; then
+  cp -a "$old/config/mocktail/config.yaml" "$new/config/mocktail/"
+fi
+for item in payloads rbx_bin asset_overlay current.json update.json; do
+  if [ -e "$old/data/mocktail/$item" ] && [ ! -e "$new/data/mocktail/$item" ]; then
+    cp -a --reflink=auto "$old/data/mocktail/$item" "$new/data/mocktail/"
+  fi
+done
+"""
 C = QColor
 center = Qt.AlignmentFlag.AlignCenter
 AA = QPainter.RenderHint.Antialiasing
@@ -58,6 +96,55 @@ profiles = [
     ("Uyumluluk", "fallback", "Kararlı", "Orijinal kararlı sürümle açar."),
 ]
 targets = [30, 45, 50, 60, 75, 90, 100, 120, 144, 165, 240]
+
+
+def bundle_ok(bundle=BUNDLE, sums=SUMS):
+    """The bundle must match the checksum shipped next to it."""
+    try:
+        expected = {
+            name.lstrip("*"): digest.lower()
+            for digest, name in (
+                line.split(maxsplit=1)
+                for line in sums.read_text().splitlines()
+                if line.strip()
+            )
+        }.get(bundle.name)
+        with bundle.open("rb") as f:
+            return (
+                expected is not None
+                and hashlib.file_digest(f, "sha256").hexdigest() == expected
+            )
+    except (OSError, ValueError):
+        return False
+
+
+def newer(tag, base=BASE_VERSION):
+    """True when a release tag such as v0.6.2 is newer than the base version."""
+    try:
+        parse = lambda v: tuple(int(x) for x in v.lstrip("v").split("-")[0].split("."))  # noqa: E731
+        return parse(tag) > parse(base)
+    except ValueError:
+        return False
+
+
+def read_history(path=HISTORY, limit=50):
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines[-limit:]:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def add_history(entry, path=HISTORY):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def number(n, d=1):
@@ -444,7 +531,7 @@ class Panel(QWidget):
             (
                 "stable",
                 "Uyumluluk paketi",
-                "Orijinal kararlı sürüm  •  İsteğe bağlı",
+                "Orijinal Nightcap kararlı sürümü  •  İsteğe bağlı",
             ),
         ]:
             row = layout(h=True, space=14)
@@ -458,12 +545,31 @@ class Panel(QWidget):
             self.actions[key] = button("", lambda _, k=key: self.manage(k))
             self.actions[key].setMinimumWidth(150)
             row.addWidget(self.actions[key])
+        move = layout(h=True, space=14)
+        area.addLayout(move)
+        col = layout(space=4)
+        move.addLayout(col, 1)
+        col.addWidget(label("Nightcap verilerini aktar", 16, weight=650))
+        col.addWidget(
+            label(
+                "Ayarları ve kurulu Roblox istemcisini kopyalar. Oturum bilgileri kopyalanmaz.",
+                13,
+                muted,
+            )
+        )
+        self.migrate = button("Aktar", self.migrate_data)
+        self.migrate.setMinimumWidth(150)
+        move.addWidget(self.migrate)
+        self.upstream = label("", 13, mint)
+        self.upstream.setWordWrap(True)
+        area.addWidget(self.upstream)
         self.notice = label("Kurulumlar kontrol ediliyor…", 13, muted)
         self.notice.setWordWrap(True)
         body.addWidget(self.notice)
         body.addStretch()
         body.addWidget(button("Başlatıcıya dön", lambda: self.tab(0), "tab"))
         self.inventory()
+        self.check_upstream()
 
     def branch(self):
         return (
@@ -490,8 +596,13 @@ class Panel(QWidget):
         self.known = not code
         for line in text.splitlines():
             fields = line.split()
-            if len(fields) >= 2 and fields[0] == APP:
-                self.packages[fields[1]] = fields[2] if len(fields) > 2 else "Kurulu"
+            if len(fields) < 2:
+                continue
+            version = fields[2] if len(fields) > 2 else "Kurulu"
+            if fields[0] == APP:
+                self.packages["ayaz"] = version
+            elif fields[0] == UPSTREAM and fields[1] == "stable":
+                self.packages["stable"] = version
         if code:
             self.result = "Flatpak bilgileri alınamadı. Flatpak kurulumunu kontrol et."
         self.sync_hub()
@@ -501,7 +612,7 @@ class Panel(QWidget):
             tip = (
                 "Kurulum ve güncelleme için önce oyunu kapat."
                 if self.running
-                else "Her iki sürüm de oyun ayarlarını ve oturumunu paylaşır."
+                else "Ayaz ve Nightcap ayarlarını ve oturumlarını ayrı tutar."
             )
             self.notice.setText(self.result or tip)
         ready = (
@@ -538,16 +649,20 @@ class Panel(QWidget):
             self.versions[key].setText(
                 self.packages.get(key, "Kurulu değil") if self.known else "—"
             )
-            b.setText(
-                "Kur" if not exists else "Güncelle" if key == "stable" else "Kurulu"
-            )
-            b.setEnabled(ready and (not exists or key == "stable"))
+            b.setText("Kur" if not exists else "Güncelle")
+            b.setEnabled(ready and (key == "stable" or BUNDLE.exists() or not exists))
+        self.migrate.setVisible(OLD_DATA.is_dir())
+        self.migrate.setEnabled(
+            ready and "ayaz" in self.packages and "migrate" not in self.jobs
+        )
 
     def open_settings(self):
-        key = "ayaz" if "ayaz" in self.packages else "stable"
-        ok, _ = QProcess.startDetached(
-            "flatpak", ["run", "--user", "--branch=" + key, APP, "--settings"]
+        args = (
+            ["run", "--user", APP, "--settings"]
+            if "ayaz" in self.packages
+            else ["run", "--user", "--branch=stable", UPSTREAM, "--settings"]
         )
+        ok, _ = QProcess.startDetached("flatpak", args)
         if not ok:
             self.notice.setText("Oyuncu ayarları açılamadı.")
 
@@ -555,19 +670,14 @@ class Panel(QWidget):
         if not self.actions[key].isEnabled():
             return
         if key == "ayaz":
-            import hashlib
-
-            try:
-                with BUNDLE.open("rb") as f:
-                    valid = hashlib.file_digest(f, "sha256").hexdigest() == DIGEST
-            except OSError:
-                valid = False
-            if not valid:
-                self.notice.setText("Yerel Ayaz paketi eksik veya doğrulanamadı.")
+            if not bundle_ok():
+                self.notice.setText(
+                    "Yerel Ayaz paketi eksik veya SHA256SUMS ile doğrulanamadı."
+                )
                 return
-            args = ["install", "--bundle", str(BUNDLE)]
+            args = ["install", "--reinstall", "--bundle", str(BUNDLE)]
         elif "stable" in self.packages:
-            args = ["update", APP + "//stable"]
+            args = ["update", UPSTREAM + "//stable"]
         else:
             args = [
                 "install",
@@ -581,6 +691,70 @@ class Panel(QWidget):
             "package",
             self.completed,
             [args[0], "--user", "--noninteractive", "-y", *args[1:]],
+        )
+
+    def migrate_data(self):
+        if not self.migrate.isEnabled():
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Nightcap verilerini aktar",
+                "Nightcap ayarları ve kurulu Roblox istemcisi Ayaz’a kopyalanacak. "
+                "Ayaz’da zaten olan dosyalar değiştirilmez, oturum bilgileri kopyalanmaz. "
+                "Devam edilsin mi?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        self.notice.setText("Veriler kopyalanıyor…")
+        self.run(
+            "migrate",
+            self.migrated,
+            program=("/bin/sh", ["-c", MIGRATE, "sh", str(OLD_DATA), str(DATA)]),
+        )
+        self.sync_hub()
+
+    def migrated(self, text, code):
+        self.result = (
+            "Nightcap verileri aktarıldı. İlk açılışta Roblox’a yeniden giriş yapman gerekebilir."
+            if code == 0
+            else "Aktarım başarısız. " + text[-220:]
+        )
+        self.sync_hub()
+
+    def check_upstream(self):
+        if os.environ.get("AYAZ_NO_UPDATE_CHECK"):
+            return
+        last = float(self.cfg.value("upstream_checked", 0) or 0)
+        cached = self.cfg.value("upstream_tag", "")
+        if time.time() - last < 86400:
+            self.show_upstream(cached)
+            return
+        self.run(
+            "upstream",
+            self.upstream_checked,
+            program=("curl", ["-fsSL", "--max-time", "10", RELEASES]),
+        )
+
+    def upstream_checked(self, text, code):
+        if code:
+            return
+        try:
+            tag = json.loads(text).get("tag_name", "")
+        except ValueError:
+            return
+        self.cfg.setValue("upstream_checked", time.time())
+        self.cfg.setValue("upstream_tag", tag)
+        self.show_upstream(tag)
+
+    def show_upstream(self, tag):
+        self.upstream.setText(
+            f"Nightcap {tag.lstrip('v')} yayınlandı. Ayaz şu an Nightcap {BASE_VERSION} tabanlı."
+            if tag and newer(tag)
+            else ""
         )
 
     def completed(self, text, code):
@@ -630,7 +804,7 @@ class Panel(QWidget):
         self.state.setText("●   Başlatılıyor")
         QTimer.singleShot(5000, self.released)
 
-    def run(self, mode, callback, flatpak=None):
+    def run(self, mode, callback, flatpak=None, program=None):
         if mode in self.jobs:
             return
         p = QProcess(self)
@@ -655,7 +829,9 @@ class Panel(QWidget):
                 finish(-1) if err == QProcess.ProcessError.FailedToStart else None
             )
         )
-        if flatpak:
+        if program:
+            p.start(*program)
+        elif flatpak:
             p.start("flatpak", flatpak)
         else:
             p.start(BIN, [mode])
@@ -711,6 +887,20 @@ class Panel(QWidget):
             )
             self.graph.points = points
             self.graph.seconds = seconds
+            if str(self.stamp) != self.cfg.value("history_stamp", ""):
+                self.cfg.setValue("history_stamp", str(self.stamp))
+                add_history(
+                    {
+                        "kind": "frames",
+                        "time": self.stamp / 1e9,
+                        "profile": profiles[self.profile.currentIndex()][0],
+                        "fps": fps,
+                        "low": low,
+                        "p99": p99,
+                        "seconds": seconds,
+                    }
+                )
+                self.load_history()
         self.graph.update()
 
     def flag_suffix(self):
@@ -785,6 +975,8 @@ class Panel(QWidget):
         self.flag_reset = button("Varsayılana dön", self.reset_flags)
         self.flag_reset.setEnabled(False)
         actions.addWidget(self.flag_reset)
+        actions.addWidget(button("Profili dışa aktar", self.export_profile))
+        actions.addWidget(button("Profili içe aktar", self.import_profile))
         actions.addStretch()
         actions.addWidget(button("Başlatıcıya dön", lambda: self.tab(0), "start"))
         root.addStretch()
@@ -798,11 +990,75 @@ class Panel(QWidget):
         about = button("Ayaz hakkında  ↗", self.about, "tab")
         root.addWidget(about)
 
+    def profile_data(self):
+        return {
+            "ayaz_profile": 1,
+            "profile": profiles[self.profile.currentIndex()][1],
+            "fps": targets[self.fps.currentIndex()],
+            "record": self.record.isChecked(),
+            "antialiasing": ["auto", "0", "2", "4"][self.aa.currentIndex()],
+            "grass": ["auto", "still", "off"][self.grass.currentIndex()],
+        }
+
+    def apply_profile(self, data):
+        if not isinstance(data, dict) or data.get("ayaz_profile") != 1:
+            raise ValueError("Bu dosya bir Ayaz profili değil.")
+        keys = [p[1] for p in profiles]
+        if data.get("profile") not in keys or data.get("fps") not in targets:
+            raise ValueError("Profil veya FPS değeri tanınmıyor.")
+        aa = ["auto", "0", "2", "4"]
+        grass = ["auto", "still", "off"]
+        if (
+            data.get("antialiasing", "auto") not in aa
+            or data.get("grass", "auto") not in grass
+        ):
+            raise ValueError("FastFlag değeri tanınmıyor.")
+        self.profile.setCurrentIndex(keys.index(data["profile"]))
+        self.fps.setCurrentIndex(targets.index(data["fps"]))
+        self.aa.setCurrentIndex(aa.index(data.get("antialiasing", "auto")))
+        self.grass.setCurrentIndex(grass.index(data.get("grass", "auto")))
+        self.record.setChecked(bool(data.get("record")) and self.record.isEnabled())
+        self.refresh()
+
+    def export_profile(self):
+        docs = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Profili dışa aktar",
+            str(Path(docs) / "ayaz-profil.json"),
+            "Ayaz profili (*.json)",
+        )
+        if not path:
+            return
+        try:
+            Path(path).write_text(json.dumps(self.profile_data(), indent=2) + "\n")
+        except OSError as e:
+            QMessageBox.warning(self, "Ayaz", f"Profil kaydedilemedi.\n{e}")
+
+    def import_profile(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Profili içe aktar", "", "Ayaz profili (*.json)"
+        )
+        if not path:
+            return
+        try:
+            self.apply_profile(json.loads(Path(path).read_text()))
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Ayaz", f"Profil yüklenemedi.\n{e}")
+
     def about(self):
         QMessageBox.information(
             self,
             "Ayaz",
-            "Nightcap 0.6.1 tabanlı bağımsız Linux başlatıcısı. Roblox ile resmî bağlantısı yoktur.\n\nApache License 2.0\nCopyright 2026 komaruworld\nCopyright 2026 CoderDayton and Nightcap contributors\n\nKaynak: https://github.com/CoderDayton/nightcap\nLisans: ~/.local/share/ayaz/LICENSE",
+            f"Nightcap {BASE_VERSION} tabanlı bağımsız Linux başlatıcısı. Nightcap projesi, "
+            "CoderDayton veya Roblox ile resmî bağlantısı yoktur ve onlar tarafından onaylanmamıştır."
+            "\n\nApache License 2.0\nCopyright 2026 komaruworld\n"
+            "Copyright 2026 CoderDayton and Nightcap contributors\n\n"
+            "Ayaz: https://github.com/Orvii/ayaz\n"
+            "Kaynak proje: https://github.com/CoderDayton/nightcap\n"
+            "Lisans: ~/.local/share/ayaz/LICENSE",
         )
 
     def measure_page(self):
@@ -851,10 +1107,93 @@ class Panel(QWidget):
                 "CPU kullanımında %100 bir mantıksal işlemciyi temsil eder.", 13, muted
             )
         )
+        past = card()
+        body.addWidget(past)
+        h = layout(past, space=10, margin=22)
+        top = layout(h=True)
+        h.addLayout(top)
+        top.addWidget(label("Ölçüm geçmişi", 18, weight=700))
+        top.addStretch()
+        self.compare_button = button(
+            "Seçilen iki kaydı karşılaştır", self.compare_history
+        )
+        top.addWidget(self.compare_button)
+        self.history = QListWidget()
+        self.history.setSelectionMode(QListWidget.SelectionMode.MultiSelection)
+        self.history.setMaximumHeight(130)
+        self.history.itemSelectionChanged.connect(self.history_selected)
+        h.addWidget(self.history)
+        self.load_history()
         self.tick = QTimer(self)
         self.tick.timeout.connect(self.step)
         self.active = False
         self.round = 0
+
+    def load_history(self):
+        if not hasattr(self, "history"):
+            return
+        self.history.clear()
+        for entry in reversed(read_history()):
+            when = datetime.fromtimestamp(entry.get("time", 0)).strftime(
+                "%d.%m.%Y %H:%M"
+            )
+            if entry.get("kind") == "frames":
+                text = (
+                    f"{when}   •   {entry.get('profile', '')}   •   "
+                    f"{number(entry.get('fps', 0))} FPS   •   "
+                    f"%1 {number(entry.get('low', 0))}   •   P99 {number(entry.get('p99', 0), 2)} ms"
+                )
+            else:
+                text = f"{when}   •   CPU   •   {entry.get('title', '')}"
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, entry)
+            self.history.addItem(item)
+        self.history_selected()
+
+    def history_selected(self):
+        items = self.history.selectedItems()
+        if len(items) == 1:
+            entry = items[0].data(Qt.ItemDataRole.UserRole)
+            if entry.get("kind") == "cpu":
+                self.report.setPlainText(
+                    entry.get("title", "") + "\n" + entry.get("text", "")
+                )
+        self.compare_button.setEnabled(
+            len(items) == 2
+            and all(
+                i.data(Qt.ItemDataRole.UserRole).get("kind") == "frames" for i in items
+            )
+        )
+
+    def compare_history(self):
+        items = self.history.selectedItems()
+        if len(items) != 2:
+            return
+        a, b = sorted(
+            (i.data(Qt.ItemDataRole.UserRole) for i in items),
+            key=lambda e: e.get("time", 0),
+        )
+        lines = [
+            "KAYIT KARŞILAŞTIRMASI",
+            f"Önce: {a.get('profile', '')}   Sonra: {b.get('profile', '')}",
+        ]
+        for key, name, digits, better in [
+            ("fps", "Ortalama FPS", 1, 1),
+            ("low", "En düşük %1", 1, 1),
+            ("p99", "P99 kare süresi (ms)", 2, -1),
+        ]:
+            before, after = a.get(key, 0), b.get(key, 0)
+            delta = after - before
+            pct = f" ({number(delta / before * 100)}%)" if before else ""
+            sign = "+" if delta >= 0 else ""
+            verdict = (
+                "daha iyi" if delta * better > 0 else "daha kötü" if delta else "aynı"
+            )
+            lines.append(
+                f"{name}: {number(before, digits)} → {number(after, digits)}   "
+                f"{sign}{number(delta, digits)}{pct}   {verdict}"
+            )
+        self.report.setPlainText("\n".join(lines))
 
     def begin(self, pair):
         if not self.running:
@@ -913,6 +1252,11 @@ class Panel(QWidget):
             else "TEK ÖLÇÜM"
         )
         self.report.appendPlainText(title + "\n" + text + "\n")
+        if not code:
+            add_history(
+                {"kind": "cpu", "time": time.time(), "title": title, "text": text}
+            )
+            self.load_history()
         if self.pair and not code and not self.round:
             self.round = 1
             self.prompt()
@@ -973,6 +1317,9 @@ QCheckBox {spacing:10px;padding:4px 0;font-weight:550;}
 QCheckBox::indicator {width:30px;height:16px;border-radius:9px;border:1px solid #5a617a;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #c2cadf,stop:.45 #c2cadf,stop:.46 #3b415c,stop:1 #3b415c);}
 QCheckBox::indicator:checked {border-color:#79efd1;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #79efd1,stop:.53 #79efd1,stop:.54 #152b2b,stop:1 #152b2b);}
 QPlainTextEdit {padding:14px;border:1px solid #303449;border-radius:10px;background:#101420;color:#d9e2ff;}
+QListWidget {padding:6px;border:1px solid #303449;border-radius:10px;background:#101420;color:#d9e2ff;}
+QListWidget::item {padding:3px 6px;border-radius:6px;}
+QListWidget::item:selected {background:#2c3550;color:#ffffff;}
 QProgressBar {border:0;background:#31374f;border-radius:3px;}
 QProgressBar::chunk {background:#79efd1;border-radius:3px;}
 QToolTip {padding:6px;background:#232a41;color:white;border:1px solid #444b65;}
