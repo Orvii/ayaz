@@ -182,3 +182,9 @@ lsan.log*
 
 # Working plans, not part of the shipped documentation
 /docs/plans/
+
+# Ayaz
+/build-perf/
+/nightcap-perf/target/
+/nightcap-perf/__pycache__/
+/nightcap-perf/.ruff_cache/
