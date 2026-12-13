@@ -1,3 +1,64 @@
+<!-- Modified for Ayaz. The upstream Nightcap README follows the Ayaz section. -->
+<div align="center">
+  <img src="nightcap-perf/art/ayaz.png" alt="Ayaz" width="128">
+  <h1 style="margin-top: 5px;">Ayaz</h1>
+  <p>Nightcap tabanlı bağımsız Linux Roblox başlatıcısı</p>
+</div>
+
+Ayaz, [Nightcap](https://github.com/CoderDayton/nightcap) 0.6.1 üzerine kurulu
+bağımsız bir derlemedir. Nightcap projesi, CoderDayton veya Roblox Corporation
+ile resmî bağlantısı yoktur ve onlar tarafından onaylanmamıştır. Roblox
+istemcisi pakete dahil değildir.
+
+## Ayaz'da neler farklı
+
+- **Kendi Flatpak kimliği:** `io.github.Orvii.Ayaz`. Upstream Nightcap ile yan
+  yana kurulabilir, ayarlar ve oturum ayrı tutulur.
+- **Türkçe arayüz:** ayarlar sayfaları, arama (Ctrl+K), hızlı erişim
+  kısayolları ve değiştirilen ayarlar filtresi.
+- **Performans:** isteğe bağlı kare hızı sınırlama (`NIGHTCAP_HOST_FPS`),
+  yalnızca kare sürelerini yazan hafif kayıt modu, ETC2 dokularının çekirdeklere
+  daha iyi bölünmesi, fare ve metin girişinde daha az iş.
+- **Ayaz başlatıcısı** ([nightcap-perf/](nightcap-perf/README.md)): FPS
+  profilleri, kare süresi raporları, Discord paylaşımı ölçümü, ölçüm geçmişi,
+  FastFlag seçenekleri, profil dışa/içe aktarma ve Flatpak kurulumu.
+
+![Ayaz başlatıcısı](nightcap-perf/preview.png)
+
+## Kurulum
+
+1. [Sürümler](https://github.com/Orvii/ayaz/releases) sayfasından
+   `ayaz-<sürüm>-x86_64.tar.gz` dosyasını indir ve aç.
+2. `./install.sh` çalıştır. Betik dosyaları `SHA256SUMS` ile doğrular ve
+   başlatıcıyı `~/.local` altına kurar.
+3. Uygulama menüsünden **Ayaz Başlatıcı**'yı aç, **Hesap ve kurulum**
+   sekmesinden **Ayaz Player**'ı kur.
+
+Daha önce upstream Nightcap kullandıysan aynı sekmedeki **Nightcap verilerini
+aktar** ayarlarını ve kurulu Roblox istemcisini kopyalar (oturum bilgileri
+hariç).
+
+## Derleme ve geliştirme
+
+- C++ istemcisi: aşağıdaki upstream belgeleri geçerlidir. Flatpak manifesti
+  `packaging/flatpak/io.github.Orvii.Ayaz.json`.
+- Başlatıcı: `cd nightcap-perf && cargo build --release`.
+- CI yalnızca `Orvii/ayaz` deposunda çalışır. `v*` etiketi sürüm iş akışını
+  başlatır.
+- Upstream değişikliklerini almak için:
+  `git fetch upstream && git merge upstream/main` (upstream =
+  `https://github.com/CoderDayton/nightcap`).
+
+## Lisans
+
+Apache License 2.0. Değiştirilen dosyalar özgün bildirimlerini korur ve
+değişiklik notu taşır. Ayrıntılar: [LICENSE](LICENSE),
+[nightcap-perf/CHANGES](nightcap-perf/CHANGES).
+
+---
+
+# Upstream Nightcap README
+
 <!-- Modified by vii from komaruworld/mocktail. See "About this fork" below. -->
 <div align="center">
   <img src="https://raw.githubusercontent.com/CoderDayton/nightcap/main/packaging/io.github.CoderDayton.nightcap.svg" alt="Nightcap logo" width="128">
