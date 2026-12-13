@@ -1,3 +1,4 @@
+// Modified for Ayaz branding. Original notices retained.
 // Modified by vii from komaruworld/mocktail. See README "About this fork".
 #ifndef MOCKTAIL_PLATFORM_SDL_APPLICATION_METADATA_H_
 #define MOCKTAIL_PLATFORM_SDL_APPLICATION_METADATA_H_
@@ -8,7 +9,7 @@
 namespace mocktail {
 namespace platform {
 
-inline constexpr char kMocktailApplicationName[] = "Nightcap";
+inline constexpr char kMocktailApplicationName[] = "Ayaz";
 inline constexpr const char* kMocktailApplicationIdentifier = kApplicationId;
 
 // Configures the stable compositor identity before SDL initializes. The

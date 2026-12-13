@@ -1,3 +1,4 @@
+// Modified for Ayaz branding. Original notices retained.
 #include "plugins_page.h"
 
 #include <adwaita.h>
@@ -262,7 +263,7 @@ void OnNewResponse(AdwAlertDialog* dialog, const char* response, gpointer) {
 void OnNewPlugin(GtkButton*, gpointer data) {
   auto* page = static_cast<Page*>(data);
   AdwDialog* dialog = adw_alert_dialog_new(
-      "New plugin", "Nightcap writes the TypeScript starter into its own folder.");
+      "New plugin", "Ayaz writes the TypeScript starter into its own folder.");
   auto* form = new NewPlugin{page, adw_entry_row_new(), adw_entry_row_new()};
   g_object_set_data_full(G_OBJECT(dialog), "form", form,
                          [](gpointer p) { delete static_cast<NewPlugin*>(p); });
@@ -488,7 +489,7 @@ void OnInstallResponse(AdwAlertDialog* dialog, const char* response, gpointer) {
   std::string error;
   prompt->installed = prompt->page->document.Install(prompt->staged, &error);
   Report(prompt->page, prompt->installed, error);
-  if (prompt->installed) prompt->page->host.toast("Installed. It starts with Nightcap.");
+  if (prompt->installed) prompt->page->host.toast("Installed. It starts with Ayaz.");
   RefreshSoon(prompt->page);
 }
 
@@ -954,7 +955,7 @@ GtkWidget* BuildPluginsPage(PluginsPageHost host) {
 
   GtkWidget* content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   GtkWidget* banner = adw_banner_new(
-      "Changes here apply the next time Nightcap starts. Preferences apply right away.");
+      "Changes here apply the next time Ayaz starts. Preferences apply right away.");
   adw_banner_set_revealed(ADW_BANNER(banner), TRUE);
   gtk_box_append(GTK_BOX(content), banner);
   page->list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 24);

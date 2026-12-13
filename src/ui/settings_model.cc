@@ -1,3 +1,4 @@
+// Modified for Ayaz branding. Original notices retained.
 #include "ui/settings_model.h"
 
 #define JSON_NOEXCEPTION 1
@@ -494,15 +495,15 @@ bool IsUtf8Text(std::string_view text) {
 const std::vector<SettingsPage>& SettingsPages() {
   static std::vector<SettingsPage> built = {
       {"graphics",
-       "Graphics",
+       "Grafikler",
        "video-display-symbolic",
-       "Display & input",
+       "EKRAN VE GİRİŞ",
        {
-           {"Rendering",
+           {"Görüntü işleme",
             {
                 {"graphics.backend",
-                 "Graphics backend",
-                 "Use OpenGL if your GPU has no working Vulkan driver.",
+                 "Grafik API’si",
+                 "Vulkan çalışmıyorsa OpenGL seç.",
                  SettingKind::kChoice,
                  {
                      {"direct-vulkan", "Vulkan"},
@@ -517,37 +518,35 @@ const std::vector<SettingsPage>& SettingsPages() {
                      {"gles", "opengl"},
                  }},
                 {"graphics.frame_rate_limit",
-                 "Frame rate limit",
-                 "Roblox setting leaves the cap to the in-game menu.",
+                 "FPS sınırı",
+                 "Oyun içi menüden yönetmek için Roblox seç.",
                  SettingKind::kFrameRate,
                  {
-                     {"", "Roblox setting"},
-                     {"display", "Match display"},
-                     {"unlimited", "Unlimited"},
-                     {"custom", "Custom"},
+                     {"", "Roblox"},
+                     {"display", "Ekrana uydur"},
+                     {"unlimited", "Sınırsız"},
+                     {"custom", "Özel"},
                  },
                  "",
                  {}},
                 {"graphics.vsync",
                  "VSync",
-                 "Lines frames up with the display to stop tearing.",
+                 "Görüntü yırtılmasını azaltmak için kareleri ekranla eşitler.",
                  SettingKind::kChoice,
                  {
-                     {"", "Default"},
-                     {"auto", "Automatic"},
-                     {"on", "On"},
-                     {"off", "Off"},
+                     {"", "Varsayılan"},
+                     {"auto", "Otomatik"},
+                     {"on", "Açık"},
+                     {"off", "Kapalı"},
                  },
                  "",
                  {}},
                 {"graphics.present_mode",
-                 "Present mode",
-                 "Overrides VSync when set. Mailbox stops tearing and, where "
-                 "the driver allows it, does not cap the frame rate. Requires "
-                 "a restart.",
+                 "Kare sunumu",
+                 "VSync ayarının yerine geçer. Mailbox destekleniyorsa FPS’i sınırlamadan yırtılmayı önler. Yeniden başlatma gerekir.",
                  SettingKind::kChoice,
                  {
-                     {"", "Default"},
+                     {"", "Varsayılan"},
                      {"fifo", "FIFO"},
                      {"mailbox", "Mailbox"},
                      {"immediate", "Immediate"},
@@ -558,11 +557,8 @@ const std::vector<SettingsPage>& SettingsPages() {
                  }},
                 ConfirmOff(
                   {"graphics.texture_compression",
-                  "Compress Textures",
-                  "Keeps textures compressed on the GPU to conserve video memory. "
-                  "Disable if you experience texture glitches. When off, "
-                  "new textures are still compressed while video memory is "
-                  "low. Requires a restart.",
+                  "Doku sıkıştırma",
+                  "Video belleği kullanımını azaltır. Bellek azalırsa yeni dokular yine sıkıştırılır. Yeniden başlatma gerekir.",
                   SettingKind::kToggle,
                   {},
                   "true",
@@ -575,51 +571,47 @@ const std::vector<SettingsPage>& SettingsPages() {
                   "New textures are still compressed while video memory is low.\n\n"
                   "Requires a restart to take effect."),
                 {"graphics.smooth_texture_loading",
-                 "Smooth Texture Loading",
-                 "If textures turn black on a low-memory GPU, turn this off. "
-                 "Uses a faster encoder while many textures load, to avoid "
-                 "stutter. Only applies with Compress Textures on. "
-                 "Requires a restart.",
+                 "Akıcı doku yükleme",
+                 "Sıkıştırma açıkken yükleme takılmalarını azaltır. Dokular kararırsa kapat. Yeniden başlatma gerekir.",
                  SettingKind::kToggle,
                  {},
                  "true",
                  {}},
             }},
-           {"Display",
+           {"Ekran",
             {
                 {"window.high_dpi",
-                 "High-DPI rendering",
-                 "Render at the display's full pixel density. Sharper, but "
-                 "slower.",
+                 "Yüksek piksel yoğunluğu",
+                 "Görüntüyü netleştirir. FPS düşebilir.",
                  SettingKind::kToggle,
                  {},
                  "false",
                  {}},
                 {"appearance.theme",
-                 "Theme",
-                 "Roblox account uses the theme saved on your account.",
+                 "Tema",
+                 "Roblox seçilirse hesabında kayıtlı tema kullanılır.",
                  SettingKind::kChoice,
                  {
-                     {"roblox", "Roblox account"},
-                     {"system", "Follow system"},
-                     {"light", "Light"},
-                     {"dark", "Dark"},
+                     {"roblox", "Roblox"},
+                     {"system", "Sistem"},
+                     {"light", "Açık"},
+                     {"dark", "Koyu"},
                  },
                  "roblox",
                  {}},
             }},
-           {"Server location",
+           {"Sunucu konumu",
             {
                 Live({"overlay.location",
-                      "Show after joining",
-                      "A popup at the top center.",
+                      "Oyuna girince göster",
+                      "Konum ekranın üst kısmında görünür.",
                       SettingKind::kToggle,
                       {},
                       "false",
                       {}}),
                 Live({"overlay.location_offset",
-                      "Distance from top",
-                      "In pixels. 12 lines it up with the top bar.",
+                      "Üst kenar boşluğu",
+                      "Üst çubukla hizalamak için 12 piksel seç.",
                       SettingKind::kNumber,
                       {},
                       "12",
@@ -628,10 +620,10 @@ const std::vector<SettingsPage>& SettingsPages() {
                       runtime::kMaximumOverlayLocationOffset,
                       1}),
             }},
-           {"Performance overlay",
+           {"Oyun içi göstergeler",
             {
                 Live({"overlay.fps",
-                      "Frame rate",
+                      "FPS",
                       "",
                       SettingKind::kToggle,
                       {},
@@ -645,35 +637,35 @@ const std::vector<SettingsPage>& SettingsPages() {
                       "false",
                       {}}),
                 Live({"overlay.position",
-                      "Position",
+                      "Konum",
                       "",
                       SettingKind::kChoice,
                       {
-                          {"top_center", "Top center"},
-                          {"top_right", "Top right"},
-                          {"bottom_left", "Bottom left"},
-                          {"bottom_center", "Bottom center"},
-                          {"bottom_right", "Bottom right"},
+                          {"top_center", "Üst orta"},
+                          {"top_right", "Sağ üst"},
+                          {"bottom_left", "Sol alt"},
+                          {"bottom_center", "Alt orta"},
+                          {"bottom_right", "Sağ alt"},
                       },
                       "bottom_left",
                       {}}),
             }},
-           {"Window",
+           {"Pencere",
             {
-                {"window.width", "Width",
-                 "Starting width, in desktop units.", SettingKind::kNumber,
+                {"window.width", "Genişlik",
+                 "Başlangıç genişliği, masaüstü birimiyle.", SettingKind::kNumber,
                  {}, "1280", {}, 1, 16384, 1},
-                {"window.height", "Height",
-                 "Starting height, in desktop units.", SettingKind::kNumber,
+                {"window.height", "Yükseklik",
+                 "Başlangıç yüksekliği, masaüstü birimiyle.", SettingKind::kNumber,
                  {}, "720", {}, 1, 16384, 1},
-                {"window.title", "Title", "", SettingKind::kText, {},
+                {"window.title", "Başlık", "", SettingKind::kText, {},
                  "Roblox", {}},
             }},
        }},
       {"input",
-       "Input",
+       "Kontroller",
        "input-mouse-symbolic",
-       "Display & input",
+       "EKRAN VE GİRİŞ",
        {
            {"Mouse and touch",
             {
@@ -756,9 +748,9 @@ const std::vector<SettingsPage>& SettingsPages() {
             }},
        }},
       {"appearance",
-       "Appearance",
+       "Görünüm",
        "applications-graphics-symbolic",
-       "Customize",
+       "KİŞİSELLEŞTİRME",
        {
            {"Font",
             {
@@ -774,7 +766,7 @@ const std::vector<SettingsPage>& SettingsPages() {
             {},
             false,
             "One font for Roblox's menus and games. Emoji and other scripts "
-            "keep Roblox's fonts. A new pick shows the next time Nightcap "
+            "keep Roblox's fonts. A new pick shows the next time Ayaz "
             "starts."},
            {"Cursors",
             {
@@ -790,7 +782,7 @@ const std::vector<SettingsPage>& SettingsPages() {
             {},
             false,
             "Click one to pick a PNG, right-click it for Roblox's. A new pick "
-            "shows the next time Nightcap starts."},
+            "shows the next time Ayaz starts."},
            {"Sky",
             {
                 {"sky",
@@ -811,13 +803,13 @@ const std::vector<SettingsPage>& SettingsPages() {
             {},
             {},
             false,
-            "The sky in games. A new pick shows the next time Nightcap "
+            "The sky in games. A new pick shows the next time Ayaz "
             "starts. Right-click a sky to remove it."},
        }},
       {"sounds",
-       "Sounds",
+       "Ses efektleri",
        "audio-volume-high-symbolic",
-       "Customize",
+       "KİŞİSELLEŞTİRME",
        {
            {"Character sounds",
             {
@@ -834,13 +826,13 @@ const std::vector<SettingsPage>& SettingsPages() {
             {},
             false,
             "Pick an OGG, MP3 or WAV for any of these. A new pick plays the "
-            "next time Nightcap starts. Games that bring their own sounds "
+            "next time Ayaz starts. Games that bring their own sounds "
             "keep them."},
        }},
       {"files",
-       "Files",
+       "Dosyalar",
        "folder-symbolic",
-       "Customize",
+       "KİŞİSELLEŞTİRME",
        {
            {"Custom files",
             {
@@ -876,56 +868,54 @@ const std::vector<SettingsPage>& SettingsPages() {
             }},
        }},
       {"performance",
-       "Performance",
+       "Performans",
        "power-profile-performance-symbolic",
-       "System",
+       "SİSTEM",
        {
-           {"Processor",
+           {"İşlemci",
             {
                 {"performance.multithreaded_rendering",
-                 "Multithreaded rendering",
-                 "Size Roblox's render queues from every CPU core.",
+                 "Çok iş parçacıklı görüntü işleme",
+                 "Roblox görüntü işleme kuyruklarını tüm işlemci çekirdeklerine göre boyutlandırır.",
                  SettingKind::kToggle,
                  {},
                  "false",
                  {}},
                 {"performance.physics_worker_mode",
-                 "Physics workers",
-                 "Throughput gives Roblox every core. Latency keeps Roblox's "
-                 "own pool sizes.",
+                 "Fizik iş parçacıkları",
+                 "Kapasite modu tüm çekirdekleri kullanır. Gecikme modu Roblox’un kendi iş parçacığı sayısını korur.",
                  SettingKind::kChoice,
                  {
-                     {"throughput", "Throughput"},
-                     {"latency", "Latency"},
-                     {"auto", "Automatic"},
+                     {"throughput", "Kapasite"},
+                     {"latency", "Gecikme"},
+                     {"auto", "Otomatik"},
                  },
                  "throughput",
                  {}},
                 {"performance.gamemode",
                  "GameMode",
-                 "Ask Feral GameMode to tune the system while you play.",
+                 "Oyun sırasında Feral GameMode ile sistem ayarlarını düzenler.",
                  SettingKind::kChoice,
                  {
-                     {"auto", "Automatic"},
-                     {"on", "On"},
-                     {"off", "Off"},
+                     {"auto", "Otomatik"},
+                     {"on", "Açık"},
+                     {"off", "Kapalı"},
                  },
                  "auto",
                  {}},
                 {"performance.mangohud",
                  "MangoHud",
-                 "Show the MangoHud overlay on Vulkan backends. MangoHud "
-                 "must be installed.",
+                 "Vulkan kullanırken MangoHud göstergelerini açar. MangoHud kurulu olmalıdır.",
                  SettingKind::kToggle,
                  {},
                  "false",
                  {}},
             }},
-           {"Memory",
+           {"Bellek",
             {
                 {"performance.memory_limit_mb",
-                 "Memory limit",
-                 "Hard cap in MiB for Nightcap and Roblox.",
+                 "Bellek sınırı",
+                 "Ayaz ve Roblox için toplam bellek sınırı (MiB).",
                  SettingKind::kNumber,
                  {},
                  "0",
@@ -933,13 +923,13 @@ const std::vector<SettingsPage>& SettingsPages() {
                  0,
                  1048576,
                  256,
-                 "Off"},
+                 "Kapalı"},
             }},
        }},
       {"audio",
-       "Audio",
+       "Ses",
        "audio-speakers-symbolic",
-       "System",
+       "SİSTEM",
        {
            {"Devices",
             {
@@ -960,9 +950,9 @@ const std::vector<SettingsPage>& SettingsPages() {
             }},
        }},
       {"network",
-       "Network",
+       "Ağ",
        "network-wired-symbolic",
-       "System",
+       "SİSTEM",
        {
            {"Proxy",
             {
@@ -1004,7 +994,7 @@ const std::vector<SettingsPage>& SettingsPages() {
       {"discord",
        "Discord",
        "user-available-symbolic",
-       "Integrations",
+       "BAĞLANTILAR",
        {
            {"Rich Presence",
             {
@@ -1025,7 +1015,7 @@ const std::vector<SettingsPage>& SettingsPages() {
                  "Discord app",
                  "Roblox shows your activity as Roblox itself.",
                  SettingKind::kChoice,
-                 {{"nightcap", "Nightcap"}, {"roblox", "Roblox"}},
+                 {{"nightcap", "Ayaz"}, {"roblox", "Roblox"}},
                  "nightcap",
                  {}},
                 {"integrations.discord_rpc.application_id",
@@ -1100,7 +1090,7 @@ const std::vector<SettingsPage>& SettingsPages() {
       {"fleasion",
        "Fleasion",
        "application-x-addon-symbolic",
-       "Integrations",
+       "BAĞLANTILAR",
        {
            {"Connection",
             {
@@ -1133,11 +1123,11 @@ const std::vector<SettingsPage>& SettingsPages() {
             "~/.config/Fleasion/proxy_ca."},
        }},
       // Built by plugins_page.cc from plugins/, not from config.yaml.
-      {"plugins", "Plugins", "view-app-grid-symbolic", "Integrations", {}},
+      {"plugins", "Eklentiler", "view-app-grid-symbolic", "BAĞLANTILAR", {}},
       {"advanced",
-       "Advanced",
+       "Gelişmiş",
        "applications-engineering-symbolic",
-       "Other",
+       "DİĞER",
        {
            {"Fast flags",
             {
@@ -1198,7 +1188,7 @@ const std::vector<SettingsPage>& SettingsPages() {
                  "Keep the sign-in in the keyring",
                  "Saves the Roblox sign-in with libsecret, such as GNOME "
                  "Keyring or KWallet, instead of a private file. Applies the "
-                 "next time Nightcap starts. Turning it off signs you out.",
+                 "next time Ayaz starts. Turning it off signs you out.",
                  SettingKind::kToggle,
                  {},
                  "false",
@@ -1221,7 +1211,7 @@ const std::vector<SettingsPage>& SettingsPages() {
             {},
             false,
             "Leave the Roblox library empty to run the verified build "
-            "Nightcap downloads."},
+            "Ayaz downloads."},
            {"Files",
             {
                 {"roblox_cache",
@@ -1241,9 +1231,9 @@ const std::vector<SettingsPage>& SettingsPages() {
             }},
        }},
       {"about",
-       "About",
+       "Hakkında",
        "help-about-symbolic",
-       "Other",
+       "DİĞER",
        {
            {"Updates",
             {
@@ -1393,8 +1383,8 @@ std::string PresentModeDefaultLabel(std::string_view vsync,
                                     std::string_view frame_rate_limit) {
   return graphics::ResolvePresentModePolicy(vsync, frame_rate_limit) ==
                  graphics::PresentModePolicy::kUnthrottled
-             ? "Default (Immediate)"
-             : "Default (VSync)";
+             ? "Varsayılan (Immediate)"
+             : "Varsayılan (VSync)";
 }
 
 FrameRate ParseFrameRate(std::string_view value) {

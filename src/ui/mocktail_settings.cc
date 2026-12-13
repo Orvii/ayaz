@@ -1,3 +1,4 @@
+// Modified for Ayaz branding. Original notices retained.
 #include <SDL3/SDL.h>
 #include <adwaita.h>
 #include <fontconfig/fontconfig.h>
@@ -64,24 +65,56 @@ using mocktail::platform::kApplicationId;
 // read the same variables, so they match.
 constexpr char kWindowStyle[] = R"(
 :root {
-  --accent-bg-color: #5b4a9c; --accent-color: #a594e0; --accent-fg-color: #ffffff;
-  --window-bg-color: #1f1f23; --window-fg-color: #e6e6ea;
-  --view-bg-color: #1f1f23; --view-fg-color: #e6e6ea;
-  --headerbar-bg-color: #1f1f23; --headerbar-backdrop-color: #1f1f23;
-  --headerbar-fg-color: #e6e6ea;
-  --sidebar-bg-color: #242429; --sidebar-backdrop-color: #242429;
-  --sidebar-fg-color: #e6e6ea;
-  --card-bg-color: #26262b; --card-fg-color: #e6e6ea;
-  --popover-bg-color: #2a2a30; --popover-fg-color: #e6e6ea;
-  --dialog-bg-color: #26262b; --dialog-fg-color: #e6e6ea;
+  --accent-bg-color: #12645e; --accent-color: #79efd1; --accent-fg-color: #ffffff;
+  --window-bg-color: #0c1320; --window-fg-color: #eff0fb;
+  --view-bg-color: #0c1320; --view-fg-color: #eff0fb;
+  --headerbar-bg-color: #0c1320; --headerbar-backdrop-color: #0c1320;
+  --headerbar-fg-color: #eff0fb;
+  --sidebar-bg-color: #111a29; --sidebar-backdrop-color: #111a29;
+  --sidebar-fg-color: #eff0fb;
+  --card-bg-color: #192234; --card-fg-color: #eff0fb;
+  --popover-bg-color: #24293d; --popover-fg-color: #eff0fb;
+  --dialog-bg-color: #192234; --dialog-fg-color: #eff0fb;
 }
-.navigation-sidebar > row { min-height: 44px; margin: 1px 6px; padding: 0 14px; }
+.ayaz-hero {
+  min-height: 104px;
+  background-color: #102039;
+  background-image: linear-gradient(to right, #0d1527, rgba(9,16,34,.40) 43%, rgba(9,16,34,.06) 75%, rgba(9,16,34,.38)),
+                    url("file:///app/share/ayaz/aurora.png");
+  background-position: center, center 20%;
+  background-size: cover;
+  color: white;
+}
+.ayaz-page { font-size: 1.85em; font-weight: 750; letter-spacing: -0.6px; }
+.ayaz-section { font-size: .79em; font-weight: 700; color: #88ebd7; letter-spacing: 1.2px; }
+.ayaz-hero windowcontrols button { color: white; text-shadow: 0 1px 3px black; }
+.ayaz-match { background-color: #18413e; box-shadow: inset 3px 0 #79efd1; }
+.ayaz-brand { min-height: 104px; }
+.navigation-sidebar > row {
+  border-radius: 11px; min-height: 41px; margin: 2px 10px;
+  padding: 0 14px; color: #c5cfe2; font-weight: 500;
+}
+.navigation-sidebar > .caption-heading {
+  color: #8a9bb5; opacity: 1; font-size: .76em; letter-spacing: 1.1px;
+}
+.navigation-sidebar > row image { color: #97abc7; }
+.navigation-sidebar > row:hover { background-color: #202e42; }
 .navigation-sidebar > row:selected {
-  background-color: var(--accent-bg-color); color: #ffffff;
+  background-color: #18363c; color: #a3f5e5; font-weight: 700;
+  box-shadow: inset 3px 0 #71e5ce;
 }
+.navigation-sidebar > row:selected image { color: #85f4dd; }
 list.boxed-list, .card {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  border-radius: 16px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.13), inset 0 0 0 1px rgba(178,201,235,.10);
 }
+list.boxed-list > row { padding: 5px 4px; }
+list.boxed-list > row .subtitle { color: #afbdd1; opacity: 1; font-weight: 400; font-size: .9em; }
+list.boxed-list > row label.title { font-weight: 600; }
+list.boxed-list > row.combo .subtitle { color: #afbdd1; }
+list.boxed-list > row.combo .dim-label, list.boxed-list > row.combo .suffixes label { color: #86e8d9; opacity: 1; }
+switch:checked { background-color: #65dcc4; }
+switch:checked slider { background: #0d2933; }
 .version-pill {
   border-radius: 99px; padding: 2px 10px; min-height: 0;
   background-color: rgba(255, 255, 255, 0.07); font-size: smaller;
@@ -99,7 +132,7 @@ list.boxed-list, .card {
   background-color: rgba(255, 255, 255, 0.07);
 }
 .sidebar-title {
-  font-size: 1.15em; text-shadow: 0 1px 2px alpha(black, 0.35); padding-left: 0;
+  font-size: 1.38em; text-shadow: 0 1px 2px alpha(black, 0.35); padding-left: 0;
 }
 .sidebar-logo { -gtk-icon-shadow: 0 1px 2px alpha(black, 0.35); }
 .notice-bar {
@@ -170,6 +203,13 @@ struct SettingsWindow {
   std::deque<Row> rows;
   AdwNavigationSplitView* split = nullptr;
   AdwNavigationPage* content_page = nullptr;
+  GtkSearchEntry* search = nullptr;
+  GtkPopover* search_popup = nullptr;
+  GtkListBox* matches = nullptr;
+  GtkCheckButton* changed_only = nullptr;
+  GtkLabel* result_count = nullptr;
+  GtkLabel* page_title = nullptr;
+  GtkLabel* section_title = nullptr;
   GtkStack* stack = nullptr;
   AdwToastOverlay* toasts = nullptr;
   std::vector<std::string> output_devices;
@@ -968,9 +1008,9 @@ void ShowError(SettingsWindow* window, const std::string& error) {
 }
 
 constexpr char kSavedText[] =
-    "Saved. Changes apply the next time Nightcap starts.";
+    "Saved. Changes apply the next time Ayaz starts.";
 constexpr char kRestartToApplyText[] =
-    "Saved. Restart Nightcap to apply the changes.";
+    "Saved. Restart Ayaz to apply the changes.";
 constexpr char kAppliedText[] = "Saved and applied.";
 
 struct RestartJob {
@@ -1003,7 +1043,7 @@ void OnRestartDone(GObject*, GAsyncResult* result, gpointer user_data) {
   }
   if (restarted && !window->saved_while_restarting) {
     window->needs_restart = false;
-    gtk_label_set_text(window->notice_label, "Saved. Nightcap restarted.");
+    gtk_label_set_text(window->notice_label, "Saved. Ayaz restarted.");
     gtk_widget_set_visible(window->restart, FALSE);
     return;
   }
@@ -1024,7 +1064,7 @@ void StartRestart(SettingsWindow* window) {
   window->restarting = true;
   window->saved_while_restarting = false;
   gtk_widget_set_sensitive(window->restart, FALSE);
-  gtk_label_set_text(window->notice_label, "Restarting Nightcap…");
+  gtk_label_set_text(window->notice_label, "Restarting Ayaz…");
   g_application_hold(g_application_get_default());
   auto* job = new RestartJob{window->instance_lock, window->restart_program,
                              std::string()};
@@ -1049,8 +1089,8 @@ void OnRestartResponse(AdwAlertDialog*, const char* response,
 
 void AskRestart(SettingsWindow* window) {
   AdwDialog* question = adw_alert_dialog_new(
-      "Restart Nightcap?",
-      "Nightcap is running, so the changes apply after it restarts. "
+      "Restart Ayaz?",
+      "Ayaz is running, so the changes apply after it restarts. "
       "Restarting leaves the game you are in.");
   adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(question), "later",
                                  "Later", "restart", "Restart Now", nullptr);
@@ -1651,7 +1691,7 @@ void OnFontPicked(GObject* source, GAsyncResult* result, gpointer user_data) {
   if (font.empty()) return;
   if (FontFamily(font).empty()) {
     ShowError(window,
-              font.filename().string() + " is not a font Nightcap can read.");
+              font.filename().string() + " is not a font Ayaz can read.");
     return;
   }
   std::string failure;
@@ -2281,7 +2321,7 @@ void RunCacheJob(GTask* task, gpointer, gpointer task_data, GCancellable*) {
       mocktail::runtime::SingleInstanceLock::Acquire(job->lock);
   if (lock.already_running()) {
     job->error =
-        "Close Nightcap, or wait for the other clear to finish, then try "
+        "Close Ayaz, or wait for the other clear to finish, then try "
         "again.";
   } else if (!lock.acquired()) {
     job->error = "Cannot clear the Roblox cache: " + lock.error();
@@ -2380,7 +2420,7 @@ std::string NightcapSubtitle(const mocktail::runtime::NightcapUpdaterStatus& sta
   if (!status.error.empty()) return "Can't check for updates: " + status.error;
   if (!status.installed_pending.empty()) {
     return status.installed_pending +
-           " is installed. Restart Nightcap to use it.";
+           " is installed. Restart Ayaz to use it.";
   }
   if (status.newer) {
     std::string text = status.latest + " is out.";
@@ -2402,14 +2442,14 @@ void ShowVersionPill(SettingsWindow* window,
                        status.installed_pending.empty();
   // Beside the name there is room for a word or a version, no more.
   std::string text = mocktail::runtime::CurrentSessionBuildInformation().version;
-  std::string tooltip = "About Nightcap and its updates";
+  std::string tooltip = "About Ayaz and its updates";
   if (!status.installed_pending.empty()) {
     text = "Restart";
-    tooltip = "Nightcap " + status.installed_pending +
-              " is installed. Restart Nightcap to use it.";
+    tooltip = "Ayaz " + status.installed_pending +
+              " is installed. Restart Ayaz to use it.";
   } else if (waiting) {
     text = "Update";
-    tooltip = "Nightcap " + status.latest + " is out";
+    tooltip = "Ayaz " + status.latest + " is out";
   }
   gtk_label_set_text(window->version_pill_label, text.c_str());
   gtk_widget_set_tooltip_text(window->version_pill, tooltip.c_str());
@@ -2451,9 +2491,9 @@ void OnNightcapJobDone(GObject*, GAsyncResult* result, gpointer user_data) {
                               status.command.c_str());
   gtk_widget_set_visible(window->nightcap_command, show_command);
   if (!job->install_error.empty()) {
-    ShowError(window, "Nightcap could not update itself: " + job->install_error);
+    ShowError(window, "Ayaz could not update itself: " + job->install_error);
   } else if (job->action == NightcapJob::kInstall) {
-    AdwToast* toast = adw_toast_new("Nightcap is updated. Restart Nightcap to use it.");
+    AdwToast* toast = adw_toast_new("Ayaz is updated. Restart Ayaz to use it.");
     adw_toast_set_use_markup(toast, FALSE);
     adw_toast_overlay_add_toast(window->toasts, toast);
   }
@@ -2858,7 +2898,7 @@ void SetSidebarHeader(GtkListBoxRow* row, GtkListBoxRow* before, gpointer) {
   gtk_label_set_xalign(GTK_LABEL(label), 0);
   gtk_widget_add_css_class(label, "caption-heading");
   gtk_widget_add_css_class(label, "dim-label");
-  gtk_widget_set_margin_start(label, 14);
+  gtk_widget_set_margin_start(label, 24);
   gtk_widget_set_margin_top(label, before == nullptr ? 6 : 18);
   gtk_widget_set_margin_bottom(label, 6);
   gtk_list_box_row_set_header(row, label);
@@ -2870,6 +2910,8 @@ void OnPageSelected(GtkListBox*, GtkListBoxRow* row, gpointer user_data) {
     return;
   }
   const SettingsPage& page = PageOf(row);
+  gtk_label_set_text(window->page_title, Text(page.title).c_str());
+  gtk_label_set_text(window->section_title, Text(page.section).c_str());
   gtk_stack_set_visible_child_name(window->stack, Text(page.name).c_str());
   adw_navigation_page_set_title(window->content_page,
                                 Text(page.title).c_str());
@@ -2917,15 +2959,15 @@ GtkWidget* NewLogo(int size, const char* css_class) {
 GtkWidget* BuildSidebarTitle() {
   // The artwork has clear space around it, so the gap to the name is small.
   GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-  if (GtkWidget* image = NewLogo(28, "sidebar-logo")) {
+  if (GtkWidget* image = NewLogo(44, "sidebar-logo")) {
     gtk_box_append(GTK_BOX(box), image);
   }
-  GtkWidget* label = gtk_label_new("Nightcap");
+  GtkWidget* label = gtk_label_new("Ayaz");
   gtk_widget_add_css_class(label, "title");
   gtk_widget_add_css_class(label, "sidebar-title");
   gtk_label_set_xalign(GTK_LABEL(label), 0);
   // Tells this app apart from the Mac edition.
-  GtkWidget* edition = gtk_label_new("Android edition");
+  GtkWidget* edition = gtk_label_new("Player");
   gtk_widget_add_css_class(edition, "caption");
   gtk_widget_add_css_class(edition, "dim-label");
   gtk_label_set_xalign(GTK_LABEL(edition), 0);
@@ -2962,8 +3004,8 @@ GtkWidget* BuildVersionPill(SettingsWindow* window) {
   gtk_button_set_child(GTK_BUTTON(pill), box);
   gtk_widget_add_css_class(pill, "flat");
   gtk_widget_add_css_class(pill, "version-pill");
-  gtk_widget_set_tooltip_text(pill, "About Nightcap and its updates");
-  SetAccessibleLabel(pill, "About Nightcap");
+  gtk_widget_set_tooltip_text(pill, "About Ayaz and its updates");
+  SetAccessibleLabel(pill, "About Ayaz");
   g_signal_connect(pill, "clicked", G_CALLBACK(OnVersionPillClicked), window);
   gtk_widget_set_focus_on_click(pill, FALSE);
   window->version_pill = pill;
@@ -3001,6 +3043,7 @@ GtkWidget* BuildSidebar(SettingsWindow* window) {
 
   // The artwork and name sit at the left, in line with the rows below.
   GtkWidget* header = adw_header_bar_new();
+  gtk_widget_add_css_class(header, "ayaz-brand");
   adw_header_bar_set_show_title(ADW_HEADER_BAR(header), FALSE);
   const std::string layout = DecorationLayoutWithoutIcon();
   if (!layout.empty()) {
@@ -3070,7 +3113,7 @@ std::string BuildVersionText() {
 
 void OnCopyVersion(GtkButton* button, gpointer user_data) {
   gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button)),
-                         ("Nightcap " + BuildVersionText()).c_str());
+                         ("Ayaz " + BuildVersionText()).c_str());
   AdwToast* toast = adw_toast_new("Copied the version");
   adw_toast_set_timeout(toast, 2);
   adw_toast_overlay_add_toast(
@@ -3102,7 +3145,7 @@ GtkWidget* BuildAboutHero(const SettingsWindow& window) {
   if (GtkWidget* logo = NewLogo(112, "about-logo")) {
     gtk_box_append(GTK_BOX(hero), logo);
   }
-  GtkWidget* name = gtk_label_new("Nightcap");
+  GtkWidget* name = gtk_label_new("Ayaz");
   gtk_widget_add_css_class(name, "about-name");
   gtk_box_append(GTK_BOX(hero), name);
   GtkWidget* version = gtk_label_new(BuildVersionText().c_str());
@@ -3186,7 +3229,7 @@ GtkWidget* BuildAboutGroup(SettingsWindow* window) {
   GtkWidget* log_row = adw_action_row_new();
   adw_preferences_row_set_title(ADW_PREFERENCES_ROW(log_row), "Log");
   adw_action_row_set_subtitle(ADW_ACTION_ROW(log_row),
-                              "The log from the last time Nightcap ran");
+                              "The log from the last time Ayaz ran");
   GtkWidget* copy_log = gtk_button_new_with_label("Copy Log");
   gtk_widget_set_valign(copy_log, GTK_ALIGN_CENTER);
   gtk_widget_set_tooltip_text(copy_log, "Copy for a bug report");
@@ -3218,8 +3261,8 @@ GtkWidget* BuildPages(SettingsWindow* window) {
     gtk_widget_set_margin_start(groups, 14);
     gtk_widget_set_margin_end(groups, 14);
     GtkWidget* clamp = adw_clamp_new();
-    adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 720);
-    adw_clamp_set_tightening_threshold(ADW_CLAMP(clamp), 720);
+    adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 792);
+    adw_clamp_set_tightening_threshold(ADW_CLAMP(clamp), 792);
     adw_clamp_set_child(ADW_CLAMP(clamp), groups);
     GtkWidget* page_widget = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(page_widget),
@@ -3292,6 +3335,159 @@ GtkWidget* BuildPages(SettingsWindow* window) {
   return stack;
 }
 
+// Search metadata only. Never include user text or credentials in the index.
+std::string SearchKey(const std::string& text) {
+  gchar* folded = g_utf8_casefold(text.c_str(), -1);
+  gchar* plain = g_utf8_normalize(folded, -1, G_NORMALIZE_NFD);
+  std::string key;
+  for (const char* c = plain; *c; c = g_utf8_next_char(c)) {
+    const auto ch = g_utf8_get_char(c);
+    if (ch == 0x131) key += "i";
+    else if (!g_unichar_ismark(ch)) key.append(c, g_utf8_next_char(c) - c);
+  }
+  g_free(plain);
+  g_free(folded);
+  return key;
+}
+
+void JumpToSetting(GtkListBox*, GtkListBoxRow* hit, gpointer data) {
+  auto* w = static_cast<SettingsWindow*>(data);
+  auto* target = GTK_WIDGET(g_object_get_data(G_OBJECT(hit), "target"));
+  int page = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(hit), "page"));
+  gtk_popover_popdown(w->search_popup);
+  gtk_list_box_select_row(w->sidebar, gtk_list_box_get_row_at_index(w->sidebar, page));
+  adw_navigation_split_view_set_show_content(w->split, TRUE);
+  if (!target) return;
+  for (auto* parent = gtk_widget_get_parent(target); parent;
+       parent = gtk_widget_get_parent(parent)) {
+    if (ADW_IS_EXPANDER_ROW(parent))
+      adw_expander_row_set_expanded(ADW_EXPANDER_ROW(parent), TRUE);
+  }
+  g_timeout_add_full(G_PRIORITY_DEFAULT, 320, [](gpointer ptr) -> gboolean {
+    GtkWidget* item = GTK_WIDGET(ptr);
+    if (!gtk_widget_get_mapped(item)) return G_SOURCE_REMOVE;
+    gtk_widget_grab_focus(item);
+    auto* view = gtk_widget_get_ancestor(item, GTK_TYPE_SCROLLED_WINDOW);
+    graphene_rect_t rect;
+    if (view && gtk_widget_compute_bounds(item, view, &rect)) {
+      auto* adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view));
+      gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + rect.origin.y -
+          (gtk_adjustment_get_page_size(adj) - rect.size.height) / 2);
+    }
+    gtk_widget_add_css_class(item, "ayaz-match");
+    g_timeout_add_full(G_PRIORITY_DEFAULT, 2100, [](gpointer widget) -> gboolean {
+      gtk_widget_remove_css_class(GTK_WIDGET(widget), "ayaz-match");
+      return G_SOURCE_REMOVE;
+    }, g_object_ref(item), g_object_unref);
+    return G_SOURCE_REMOVE;
+  }, g_object_ref(target), g_object_unref);
+}
+
+void SearchSettings(SettingsWindow* w) {
+  const auto query = SearchKey(gtk_editable_get_text(GTK_EDITABLE(w->search)));
+  const bool changed = gtk_check_button_get_active(w->changed_only);
+  gtk_list_box_remove_all(w->matches);
+  int count = 0;
+  auto add = [&](int page, GtkWidget* target, const std::string& title,
+                 const std::string& context) {
+    auto* hit = adw_action_row_new();
+    SetRowText(hit, title, context);
+    adw_action_row_set_title_lines(ADW_ACTION_ROW(hit), 1);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(hit), TRUE);
+    g_object_set_data(G_OBJECT(hit), "page", GINT_TO_POINTER(page));
+    g_object_set_data(G_OBJECT(hit), "target", target);
+    gtk_list_box_append(w->matches, hit);
+    ++count;
+  };
+  int page_index = -1;
+  for (const auto& page : mocktail::ui::SettingsPages()) {
+    ++page_index;
+    auto title = Text(page.title);
+    if (!changed && !query.empty() &&
+        SearchKey(title + " " + Text(page.name)).find(query) != std::string::npos)
+      add(page_index, nullptr, title, "Bölümü aç");
+    for (const auto& group : page.groups) {
+      for (const auto& s : group.settings) {
+        if (changed && !w->document.IsChanged(s)) continue;
+        const auto key = s.key;
+        const bool quick = key == "graphics.frame_rate_limit" || key == "graphics.vsync" ||
+            key == "overlay.fps" || key == "overlay.ping" ||
+            key == "performance.multithreaded_rendering" || key == "performance.gamemode";
+        if (query.empty() && !changed && !quick) continue;
+        std::string index = Text(key) + " " + Text(s.title) + " " + Text(s.subtitle) +
+                            " " + title + " " + Text(group.title);
+        for (auto& choice : s.choices) index += " " + Text(choice.label);
+        if (SearchKey(index).find(query) == std::string::npos) continue;
+        for (auto& row : w->rows) {
+          if (row.setting != &s || !row.widget || !gtk_widget_get_visible(row.widget)) continue;
+          add(page_index, row.widget, Text(s.title), title);
+          break;
+        }
+      }
+    }
+  }
+  const std::string heading = count == 0 ? "Eşleşen ayar yok" :
+      query.empty() && !changed ? "Hızlı erişim" : std::to_string(count) + " sonuç";
+  gtk_label_set_text(w->result_count, heading.c_str());
+}
+
+GtkWidget* BuildSearch(SettingsWindow* w) {
+  auto* button = gtk_menu_button_new();
+  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(button), "system-search-symbolic");
+  gtk_widget_set_tooltip_text(button, "Ayarlarda ara  ·  Ctrl+K");
+  SetAccessibleLabel(button, "Ayarlarda ara");
+  w->search_popup = GTK_POPOVER(gtk_popover_new());
+  gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), GTK_WIDGET(w->search_popup));
+  auto* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+  gtk_popover_set_child(w->search_popup, box);
+  w->search = GTK_SEARCH_ENTRY(gtk_search_entry_new());
+  gtk_search_entry_set_placeholder_text(w->search, "FPS, ping, Vulkan…");
+  gtk_box_append(GTK_BOX(box), GTK_WIDGET(w->search));
+  w->changed_only = GTK_CHECK_BUTTON(gtk_check_button_new_with_label("Yalnızca varsayılandan farklı ayarlar"));
+  gtk_box_append(GTK_BOX(box), GTK_WIDGET(w->changed_only));
+  w->result_count = GTK_LABEL(gtk_label_new(""));
+  gtk_label_set_xalign(w->result_count, 0);
+  gtk_widget_add_css_class(GTK_WIDGET(w->result_count), "ayaz-section");
+  gtk_box_append(GTK_BOX(box), GTK_WIDGET(w->result_count));
+  auto* scroll = GTK_SCROLLED_WINDOW(gtk_scrolled_window_new());
+  gtk_scrolled_window_set_policy(scroll, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_min_content_width(scroll, 278);
+  gtk_scrolled_window_set_max_content_height(scroll, 340);
+  gtk_scrolled_window_set_propagate_natural_height(scroll, TRUE);
+  w->matches = GTK_LIST_BOX(gtk_list_box_new());
+  gtk_list_box_set_selection_mode(w->matches, GTK_SELECTION_NONE);
+  gtk_widget_add_css_class(GTK_WIDGET(w->matches), "boxed-list");
+  gtk_scrolled_window_set_child(scroll, GTK_WIDGET(w->matches));
+  gtk_box_append(GTK_BOX(box), GTK_WIDGET(scroll));
+  g_signal_connect(w->matches, "row-activated", G_CALLBACK(JumpToSetting), w);
+  g_signal_connect_swapped(w->search, "changed", G_CALLBACK(SearchSettings), w);
+  g_signal_connect_swapped(w->changed_only, "toggled", G_CALLBACK(SearchSettings), w);
+  g_signal_connect(w->search, "activate", G_CALLBACK(+[](GtkSearchEntry*, gpointer data) {
+    auto* state = static_cast<SettingsWindow*>(data);
+    if (auto* first = gtk_list_box_get_row_at_index(state->matches, 0))
+      JumpToSetting(state->matches, first, state);
+  }), w);
+  g_signal_connect(w->search, "stop-search", G_CALLBACK(+[](GtkSearchEntry*, gpointer data) {
+    gtk_popover_popdown(static_cast<SettingsWindow*>(data)->search_popup);
+  }), w);
+  g_signal_connect(w->search_popup, "show", G_CALLBACK(+[](GtkPopover*, gpointer data) {
+    auto* state = static_cast<SettingsWindow*>(data);
+    SearchSettings(state);
+    gtk_widget_grab_focus(GTK_WIDGET(state->search));
+    gtk_editable_select_region(GTK_EDITABLE(state->search), 0, -1);
+  }), w);
+  auto* keys = gtk_event_controller_key_new();
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key,
+      guint, GdkModifierType mods, gpointer data) -> gboolean {
+    if ((mods & gtk_accelerator_get_default_mod_mask()) != GDK_CONTROL_MASK ||
+        gdk_keyval_to_lower(key) != GDK_KEY_k) return FALSE;
+    gtk_menu_button_popup(GTK_MENU_BUTTON(data));
+    return TRUE;
+  }), button);
+  gtk_widget_add_controller(w->widget, keys);
+  return button;
+}
+
 // The sidebar of pages beside the settings of the chosen one.
 GtkWidget* BuildSplitView(SettingsWindow* window,
                           AdwApplicationWindow* window_widget) {
@@ -3304,8 +3500,24 @@ GtkWidget* BuildSplitView(SettingsWindow* window,
   window->toasts = ADW_TOAST_OVERLAY(toasts);
   adw_toast_overlay_set_child(window->toasts, BuildPages(window));
   GtkWidget* toolbar = adw_toolbar_view_new();
-  adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar),
-                               adw_header_bar_new());
+  GtkWidget* hero = adw_header_bar_new();
+  gtk_widget_add_css_class(hero, "ayaz-hero");
+  adw_header_bar_set_show_title(ADW_HEADER_BAR(hero), FALSE);
+  GtkWidget* heading = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_margin_start(heading, 18);
+  gtk_widget_set_valign(heading, GTK_ALIGN_CENTER);
+  window->section_title = GTK_LABEL(gtk_label_new(nullptr));
+  window->page_title = GTK_LABEL(gtk_label_new(nullptr));
+  gtk_widget_add_css_class(GTK_WIDGET(window->section_title), "ayaz-section");
+  gtk_widget_add_css_class(GTK_WIDGET(window->page_title), "ayaz-page");
+  for (auto* label : {window->section_title, window->page_title}) {
+    gtk_label_set_xalign(label, 0);
+    gtk_label_set_ellipsize(label, PANGO_ELLIPSIZE_END);
+    gtk_box_append(GTK_BOX(heading), GTK_WIDGET(label));
+  }
+  adw_header_bar_pack_start(ADW_HEADER_BAR(hero), heading);
+  adw_header_bar_pack_end(ADW_HEADER_BAR(hero), BuildSearch(window));
+  adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), hero);
   adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(toolbar),
                                   BuildNotice(window));
   adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), toasts);
@@ -3315,7 +3527,7 @@ GtkWidget* BuildSplitView(SettingsWindow* window,
   // The sidebar selects its first row, which needs the pages above.
   adw_navigation_split_view_set_sidebar(
       window->split,
-      adw_navigation_page_new(BuildSidebar(window), "Nightcap"));
+      adw_navigation_page_new(BuildSidebar(window), "Ayaz"));
 
   AdwBreakpoint* narrow =
       adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 620sp"));
@@ -3419,9 +3631,9 @@ void OnActivate(GtkApplication* application, gpointer user_data) {
 
   GtkWidget* window_widget = adw_application_window_new(application);
   window->widget = window_widget;
-  gtk_window_set_title(GTK_WINDOW(window_widget), "Nightcap Settings");
+  gtk_window_set_title(GTK_WINDOW(window_widget), "Ayaz Ayarları");
   // Taller than a 1366x768 screen; window managers shrink it to fit there.
-  gtk_window_set_default_size(GTK_WINDOW(window_widget), 1040, 800);
+  gtk_window_set_default_size(GTK_WINDOW(window_widget), 1090, 790);
   gtk_widget_set_size_request(window_widget, 360, 420);
   gtk_window_set_icon_name(GTK_WINDOW(window_widget), kApplicationId);
   g_signal_connect(window_widget, "close-request",
@@ -3452,7 +3664,7 @@ void OnActivate(GtkApplication* application, gpointer user_data) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-  g_set_application_name("Nightcap Settings");
+  g_set_application_name("Ayaz Ayarları");
   const mocktail::runtime::RuntimePaths paths =
       mocktail::runtime::RuntimePaths::FromEnvironment(
           mocktail::runtime::ProcessEnvironment());

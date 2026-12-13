@@ -1,3 +1,4 @@
+// Modified for Ayaz branding. Original notices retained.
 #include "runtime/discord_rpc.h"
 
 #include <curl/curl.h>
@@ -621,7 +622,7 @@ class DiscordRpcSession::Impl final {
   bool SetPluginActivity(std::optional<DiscordRpcActivity> activity,
                          std::string* error) {
     if (config_.enabled) {
-      *error = "Nightcap's own Discord status is on; turn it off in Settings "
+      *error = "Ayaz's own Discord status is on; turn it off in Settings "
                "to let plugins set it";
       return false;
     }
