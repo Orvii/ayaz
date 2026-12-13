@@ -1914,11 +1914,8 @@ add_test(
           ${CMAKE_SOURCE_DIR}
 )
 
-add_test(
-  NAME NativePackagingTest.DistributionArtifacts
-  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/native_packaging_test.sh
-          ${CMAKE_SOURCE_DIR}
-)
+# Ayaz ships only its Flatpak and launcher archive, so the upstream
+# AppImage/deb/rpm/AUR contract (native_packaging_test.sh) is not run.
 
 if(MOCKTAIL_BUILD_FREEBSD_SOCKET_HELPER)
 add_test(
