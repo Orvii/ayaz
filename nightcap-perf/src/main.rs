@@ -1,6 +1,7 @@
 mod cpu;
 mod dialog;
 mod frames;
+mod gpu;
 mod visual;
 use std::path::{Path, PathBuf};
 use std::{env, io, os::unix::process::CommandExt, process::Command, thread, time::Duration};
@@ -9,12 +10,51 @@ const APP: &str = "io.github.Orvii.Ayaz";
 /// The upstream Nightcap package, used by the compatibility profile.
 const UPSTREAM: &str = "io.github.CoderDayton.nightcap";
 
-fn trace_path() -> io::Result<PathBuf> {
+/// Which Flatpak runs the Ayaz profiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Target {
+    app: &'static str,
+    branch: Option<&'static str>,
+}
+const AYAZ: Target = Target {
+    app: APP,
+    branch: None,
+};
+/// Ayaz builds before the io.github.Orvii.Ayaz ID were installed as a
+/// branch of the upstream ID. Use that install until the new one is there.
+const LEGACY: Target = Target {
+    app: UPSTREAM,
+    branch: Some("ayaz"),
+};
+fn installed(reference: &str) -> bool {
+    Command::new("flatpak")
+        .args(["info", "--user", reference])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+fn target() -> Target {
+    match env::var("AYAZ_TARGET").as_deref() {
+        Ok("legacy") => return LEGACY,
+        Ok("ayaz") => return AYAZ,
+        _ => {}
+    }
+    if !installed(APP) && installed(&format!("{UPSTREAM}//ayaz")) {
+        LEGACY
+    } else {
+        AYAZ
+    }
+}
+fn trace_path_for(target: Target) -> io::Result<PathBuf> {
     let home = env::var_os("HOME").ok_or_else(|| io::Error::other("HOME bulunamadı"))?;
     Ok(PathBuf::from(home)
         .join(".var/app")
-        .join(APP)
+        .join(target.app)
         .join("cache/nightcap-perf.json"))
+}
+fn trace_path() -> io::Result<PathBuf> {
+    trace_path_for(target())
 }
 fn auto_profile(cores: usize, helper: bool) -> &'static str {
     if helper || cores <= 4 {
@@ -23,20 +63,65 @@ fn auto_profile(cores: usize, helper: bool) -> &'static str {
         "base"
     }
 }
-fn measured() -> io::Result<(cpu::Scores, String)> {
+struct Measurement {
+    scores: cpu::Scores,
+    threads: cpu::Threads,
+    frames: Option<frames::Stats>,
+    gpu: Option<gpu::Load>,
+    details: String,
+}
+fn measured() -> io::Result<Measurement> {
     let window = frames::Window::begin(&trace_path()?);
-    let (scores, threads) = cpu::measure()?;
-    let details = window
-        .and_then(|w| w.finish().ok())
-        .unwrap_or_else(|| "Kare verisi yok. Kayıt profiliyle başlat.".into());
-    Ok((
+    let sampler = gpu::Sampler::start();
+    let measure = cpu::measure();
+    let gpu = sampler.finish();
+    let (scores, threads) = measure?;
+    let (frame_line, frames) = match window.and_then(|w| w.finish().ok()) {
+        Some((line, stats)) => (line, Some(stats)),
+        None => ("Kare verisi yok. Kayıt profiliyle başlat.".into(), None),
+    };
+    let mut details = frame_line;
+    if let Some(load) = gpu {
+        details.push_str(&format!(
+            "\nEkran kartı • Ortalama %{:.0} • En yüksek %{:.0}",
+            load.average, load.peak
+        ));
+    }
+    let line = cpu::threads_line(threads);
+    if !line.is_empty() {
+        details.push_str(&format!("\n{line}"));
+    }
+    Ok(Measurement {
         scores,
-        if threads.is_empty() {
-            details
-        } else {
-            format!("{details}\n{threads}")
-        },
-    ))
+        threads,
+        frames,
+        gpu,
+        details,
+    })
+}
+/// One machine-readable line for the panel's measurement log.
+fn record_json(m: &Measurement) -> String {
+    let num = |v: Option<f64>| v.map_or_else(|| "null".to_string(), |x| format!("{x:.2}"));
+    let f = m.frames;
+    format!(
+        concat!(
+            r#"{{"ayaz_cpu":{},"discord_cpu":{},"openh264_cpu":{},"#,
+            r#""top_thread":{},"busy_threads":{},"gpu_avg":{},"gpu_peak":{},"#,
+            r#""fps":{},"low":{},"p99":{},"jitter":{},"frames":{}}}"#
+        ),
+        num(m.scores[0]),
+        num(m.scores[1]),
+        num(m.scores[2]),
+        num(m.threads.map(|t| t.0)),
+        m.threads.map_or_else(|| "null".into(), |t| t.1.to_string()),
+        num(m.gpu.map(|g| g.average)),
+        num(m.gpu.map(|g| g.peak)),
+        num(f.map(|s| s.fps)),
+        num(f.and_then(|s| s.low)),
+        num(f.map(|s| s.p99)),
+        num(f.map(|s| s.jitter)),
+        f.map_or_else(|| "null".into(), |s| s.count.to_string()),
+    )
 }
 fn options(profile: &str) -> io::Result<Vec<&'static str>> {
     let mut v = vec!["MOCKTAIL_FRAME_RATE_LIMIT=-1", "MOCKTAIL_OVERLAY_FPS=1"];
@@ -79,9 +164,9 @@ fn compare() -> io::Result<Option<String>> {
             return Ok(None);
         }
         thread::sleep(Duration::from_secs(5));
-        let (sample, frames) = measured()?;
-        scores[i] = sample;
-        details.push_str(&format!("\n{}   {frames}", ["Kapalı", "Açık"][i]));
+        let m = measured()?;
+        scores[i] = m.scores;
+        details.push_str(&format!("\n{}   {}", ["Kapalı", "Açık"][i], m.details));
     }
     Ok(Some(cpu::report(scores[0], Some(scores[1])) + &details))
 }
@@ -118,6 +203,9 @@ fn pick_target(prefix: &str) -> io::Result<Option<String>> {
     )
 }
 fn launch(mode: &str) -> io::Result<Command> {
+    launch_with(mode, target())
+}
+fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
     let login = mode.starts_with("login-");
     let (mode, flags) = visual::split(mode.strip_prefix("login-").unwrap_or(mode))?;
     let (mode, target) = paced_mode(mode)?;
@@ -133,9 +221,18 @@ fn launch(mode: &str) -> io::Result<Command> {
     };
     let mut cmd = Command::new("flatpak");
     cmd.arg("run");
-    if !local {
+    let app = if local {
+        if let Some(branch) = ayaz.branch {
+            cmd.arg(format!("--branch={branch}"));
+        }
+        ayaz
+    } else {
         cmd.arg("--branch=stable");
-    }
+        Target {
+            app: UPSTREAM,
+            branch: Some("stable"),
+        }
+    };
     if login {
         cmd.arg("--env=MOCKTAIL_NATIVE_LOGIN=0");
     }
@@ -153,9 +250,9 @@ fn launch(mode: &str) -> io::Result<Command> {
             "--env=MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON={json}"
         ));
     }
-    cmd.arg(if local { APP } else { UPSTREAM });
+    cmd.arg(app.app);
     if matches!(mode, "record" | "perf-record") {
-        cmd.arg("--profile").arg(trace_path()?);
+        cmd.arg("--profile").arg(trace_path_for(app)?);
     }
     Ok(cmd)
 }
@@ -242,8 +339,15 @@ fn run() -> io::Result<()> {
             frames::analyze(&trace_path()?).unwrap_or_else(|e| format!("Kayıt okunamadı. {e}"))
         }
         "measure" => {
-            let (scores, details) = measured()?;
-            cpu::report(scores, None) + "\n" + &details
+            let m = measured()?;
+            let text = cpu::report(m.scores, None) + "\n" + &m.details;
+            if gui {
+                text
+            } else {
+                // The panel strips this line from the text and logs it.
+                println!("{text}\nAYAZ_JSON {}", record_json(&m));
+                return Ok(());
+            }
         }
         "compare" => match compare()? {
             Some(msg) => msg,
@@ -287,7 +391,7 @@ mod tests {
     #[test]
     fn login_preserves_profile() {
         for (mode, app) in [("login-cap-120+0:off", APP), ("login-fallback", UPSTREAM)] {
-            let cmd = launch(mode).unwrap();
+            let cmd = launch_with(mode, AYAZ).unwrap();
             assert!(cmd.get_args().any(|v| v == "--env=MOCKTAIL_NATIVE_LOGIN=0"));
             assert!(cmd.get_args().any(|v| v == app));
             assert_eq!(
@@ -299,7 +403,7 @@ mod tests {
             }
         }
         assert!(
-            !launch("cap-120")
+            !launch_with("cap-120", AYAZ)
                 .unwrap()
                 .get_args()
                 .any(|v| v == "--env=MOCKTAIL_NATIVE_LOGIN=0")
@@ -308,20 +412,20 @@ mod tests {
     #[test]
     fn branches_and_recording() {
         for mode in ["perf", "perf-record", "base", "share", "play", "record"] {
-            let cmd = launch(mode).unwrap();
+            let cmd = launch_with(mode, AYAZ).unwrap();
             let has = |key: &str| cmd.get_args().any(|v| v == key);
             assert!(has(APP));
             assert!(!has(UPSTREAM) && !has("--branch=stable"));
             assert_eq!(has("--env=MOCKTAIL_FRAMES_ONLY=1"), mode == "perf-record");
             assert_eq!(has("--profile"), mode.ends_with("record"));
         }
-        assert!(launch("invalid").is_err());
+        assert!(launch_with("invalid", AYAZ).is_err());
     }
     #[test]
     fn pacing_options() {
         for fps in TARGETS {
             for prefix in ["cap", "trace"] {
-                let cmd = launch(&format!("{prefix}-{fps}")).unwrap();
+                let cmd = launch_with(&format!("{prefix}-{fps}"), AYAZ).unwrap();
                 let has = |key: &str| cmd.get_args().any(|v| v == key);
                 assert!(has(APP));
                 assert!(has(&format!("--env=NIGHTCAP_HOST_FPS={fps}")));
@@ -329,8 +433,35 @@ mod tests {
                 assert_eq!(has("--profile"), prefix == "trace");
             }
         }
-        assert!(launch("cap-0").is_err());
-        assert!(launch("trace-999").is_err());
+        assert!(launch_with("cap-0", AYAZ).is_err());
+        assert!(launch_with("trace-999", AYAZ).is_err());
+    }
+    #[test]
+    fn legacy_install() {
+        let cmd = launch_with("perf-record", LEGACY).unwrap();
+        let args: Vec<_> = cmd.get_args().filter_map(|a| a.to_str()).collect();
+        assert!(args.contains(&"--branch=ayaz") && args.contains(&UPSTREAM));
+        let trace = args.iter().position(|a| *a == "--profile").unwrap() + 1;
+        assert!(args[trace].contains(UPSTREAM));
+        let cmd = launch_with("fallback", LEGACY).unwrap();
+        assert!(cmd.get_args().any(|a| a == "--branch=stable"));
+    }
+    #[test]
+    fn record_line() {
+        let m = Measurement {
+            scores: [Some(139.1), Some(11.3), None],
+            threads: Some((46.2, 4)),
+            frames: None,
+            gpu: Some(gpu::Load {
+                average: 80.,
+                peak: 100.,
+            }),
+            details: String::new(),
+        };
+        let json = record_json(&m);
+        assert!(json.starts_with(r#"{"ayaz_cpu":139.10,"discord_cpu":11.30,"openh264_cpu":null"#));
+        assert!(json.contains(r#""busy_threads":4,"gpu_avg":80.00"#));
+        assert!(json.ends_with(r#""jitter":null,"frames":null}"#));
     }
     #[test]
     fn selection() {

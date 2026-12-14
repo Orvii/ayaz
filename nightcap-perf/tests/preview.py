@@ -55,7 +55,12 @@ def check():
         assert p.mode() == "cap-120"
         assert p.cfg.value("profile") == "cap"
         assert p.start.isEnabled() or p.running
-        if g.TRACE.exists():
+        # The trace loads asynchronously once Flatpak reports which install is used.
+        if (
+            g.trace_file().exists()
+            and p.stamp is not None
+            and "dashboard" not in p.jobs
+        ):
             assert p.graph.points
         shot("preview.png")
         p.chart("", 1)
@@ -75,8 +80,18 @@ def check():
         assert p.packages == {"ayaz": "0.6.1"}
         assert p.login.isEnabled()
         assert p.actions["ayaz"].isEnabled() == g.BUNDLE.exists()
+        p.listed(f"{g.UPSTREAM} stable 0.6.1", 0)
+        assert p.packages == {"stable": "0.6.1"} and not g.LEGACY
+        # An old Ayaz install (upstream ID, ayaz branch) is used until the new one exists.
         p.listed(f"{g.UPSTREAM} stable 0.6.1\n{g.UPSTREAM} ayaz 0.6.1", 0)
-        assert p.packages == {"stable": "0.6.1"}
+        assert (
+            g.LEGACY
+            and "ayaz" in p.packages
+            and g.trace_file().is_relative_to(g.OLD_DATA)
+        )
+        assert not p.migrate.isVisible()
+        p.listed(f"{g.APP} stable 0.6.1\n{g.UPSTREAM} ayaz 0.6.1", 0)
+        assert not g.LEGACY and g.trace_file().is_relative_to(g.DATA)
         p.listed(f"{g.APP} stable 0.6.1", 0)
         p.status("true", 0)
         assert not p.login.isEnabled() and not p.actions["stable"].isEnabled()
@@ -147,11 +162,31 @@ def check():
         p.double.click()
         p.double.click()
         assert p.active
-        p.done("test", 0)
+        p.trial.setText("Discord 720p30")
+        p.cfg.setValue("last_launch", g.json.dumps(p.launch_info()))
+        record = (
+            'AYAZ_JSON {"ayaz_cpu":139.1,"discord_cpu":11.3,"openh264_cpu":null,'
+            '"top_thread":46.2,"busy_threads":4,"gpu_avg":70,"gpu_peak":99,'
+            '"fps":119.0,"low":66.6,"p99":8.39,"jitter":0.06,"frames":1789}'
+        )
+        p.done("CPU raporu\n" + record, 0)
+        assert "AYAZ_JSON" not in p.report.toPlainText()
         p.double.click()
         assert p.round == 1
-        p.done("test", 0)
+        p.done("CPU raporu\n" + record.replace("66.6", "48.3"), 0)
         assert not p.active and p.single.isEnabled()
+        logged = [e for e in g.read_history() if e.get("kind") == "measure"]
+        assert [e["round"] for e in logged[-2:]] == ["off", "on"]
+        assert logged[-1]["note"] == "Discord 720p30" and logged[-1]["gpu_avg"] == 70
+        assert logged[-1]["launch"]["profile"] == p.launch_info()["profile"]
+        assert len(g.csv_row(logged[-1])) == len(g.CSV_FIELDS)
+        p.load_history()
+        p.history.item(0).setSelected(True)
+        p.history.item(1).setSelected(True)
+        assert p.compare_button.isEnabled()
+        p.compare_history()
+        assert "Discord" in p.report.toPlainText()
+        p.history.clearSelection()
         p.single.click()
         p.cancel.click()
         assert not p.active

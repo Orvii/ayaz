@@ -88,7 +88,14 @@ fn task_usage(first: &Group, last: &Group, scale: f64) -> Option<(f64, usize)> {
     let busy = loads.filter(|x| *x >= 10.).count();
     Some((top, busy))
 }
-pub fn measure() -> io::Result<(Scores, String)> {
+/// Hottest Ayaz thread (% of one logical CPU) and threads using at least 10%.
+pub type Threads = Option<(f64, usize)>;
+pub fn threads_line(threads: Threads) -> String {
+    threads.map_or_else(String::new, |(top, busy)| {
+        format!("Ayaz • En yoğun iş parçacığı %{top:.1} • En az %10 kullanan {busy} iş parçacığı")
+    })
+}
+pub fn measure() -> io::Result<(Scores, Threads)> {
     let output = Command::new("getconf").arg("CLK_TCK").output()?;
     let hz = String::from_utf8_lossy(&output.stdout)
         .trim()
@@ -109,19 +116,12 @@ pub fn measure() -> io::Result<(Scores, String)> {
         prev = next;
     }
     let scale = 100.0 / (hz as f64 * start.elapsed().as_secs_f64());
-    let summary = if totals[0].is_some() {
-        task_usage(&first, &task_snapshot(&prev[0]), scale).map(|(top, busy)| {
-            format!(
-                "Ayaz • En yoğun iş parçacığı %{top:.1} • En az %10 kullanan {busy} iş parçacığı"
-            )
-        })
+    let threads = if totals[0].is_some() {
+        task_usage(&first, &task_snapshot(&prev[0]), scale)
     } else {
         None
     };
-    Ok((
-        totals.map(|t| t.map(|n| n as f64 * scale)),
-        summary.unwrap_or_default(),
-    ))
+    Ok((totals.map(|t| t.map(|n| n as f64 * scale)), threads))
 }
 fn percent(n: Option<f64>) -> String {
     n.map_or_else(|| "—".into(), |x| format!("%{x:.1}"))

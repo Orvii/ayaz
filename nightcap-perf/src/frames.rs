@@ -18,13 +18,13 @@ fn interval(s: &str) -> Option<f64> {
         .ok()?;
     (ms.is_finite() && ms > 0.).then_some(ms)
 }
-#[derive(Debug)]
-struct Stats {
-    fps: f64,
-    low: Option<f64>,
-    p99: f64,
-    jitter: f64,
-    count: usize,
+#[derive(Debug, Clone, Copy)]
+pub struct Stats {
+    pub fps: f64,
+    pub low: Option<f64>,
+    pub p99: f64,
+    pub jitter: f64,
+    pub count: usize,
 }
 fn stats(v: &mut [f64]) -> Option<Stats> {
     let n = v.len();
@@ -98,16 +98,22 @@ fn chart(mut samples: Vec<f64>) -> io::Result<String> {
 pub fn dashboard(path: &Path) -> io::Result<String> {
     chart(samples_from(File::open(path)?)?)
 }
-fn read(input: impl Read) -> io::Result<String> {
+fn read_stats(input: impl Read) -> io::Result<(String, Stats)> {
     let mut samples = samples_from(input)?;
     let s = stats(&mut samples).ok_or_else(|| io::Error::other("Ayaz kare aralığı bulunamadı."))?;
     let low = s
         .low
         .map_or("yetersiz örnek".to_string(), |x| format!("{x:.1} FPS"));
-    Ok(format!(
-        "{} aralık • {:.1} FPS • En yavaş %1 {} • P99 {:.2} ms • P99−medyan {:.2} ms",
-        s.count, s.fps, low, s.p99, s.jitter
+    Ok((
+        format!(
+            "{} aralık • {:.1} FPS • En yavaş %1 {} • P99 {:.2} ms • P99−medyan {:.2} ms",
+            s.count, s.fps, low, s.p99, s.jitter
+        ),
+        s,
     ))
+}
+fn read(input: impl Read) -> io::Result<String> {
+    Ok(read_stats(input)?.0)
 }
 pub fn analyze(path: &Path) -> io::Result<String> {
     read(File::open(path)?)
@@ -122,13 +128,13 @@ impl Window {
         let offset = file.metadata().ok()?.len().saturating_sub(3);
         Some(Self(file, offset))
     }
-    pub fn finish(mut self) -> io::Result<String> {
+    pub fn finish(mut self) -> io::Result<(String, Stats)> {
         let end = self.0.metadata()?.len();
         if end <= self.1 + 3 {
             return Err(io::Error::other("Kayıt ilerlemedi."));
         }
         self.0.seek(SeekFrom::Start(self.1))?;
-        read(self.0.take(end - self.1))
+        read_stats(self.0.take(end - self.1))
     }
 }
 #[cfg(test)]
@@ -181,7 +187,7 @@ mod tests {
         file.seek(SeekFrom::End(-3))?;
         write!(file, ",\n{}\n]\n", event.replace(":10", ":5"))?;
         let result = window.finish()?;
-        assert!(result.starts_with("1 aralık • 200.0 FPS"));
+        assert!(result.0.starts_with("1 aralık • 200.0 FPS"));
         Ok(())
     }
 }

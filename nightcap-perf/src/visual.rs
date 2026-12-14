@@ -42,7 +42,7 @@ mod tests {
         assert!(split("perf+0:physics").is_err());
         assert!(split("perf+999:off").is_err());
         assert!(split("perf+4:off+0:auto").is_err());
-        let args = super::super::launch("trace-120+0:off").unwrap();
+        let args = super::super::launch_with("trace-120+0:off", super::super::AYAZ).unwrap();
         let opts: Vec<_> = args.get_args().filter_map(|arg| arg.to_str()).collect();
         assert!(opts.contains(&"--env=NIGHTCAP_HOST_FPS=120"));
         assert!(opts.contains(&"--profile"));

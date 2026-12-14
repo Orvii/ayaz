@@ -37,6 +37,7 @@ try:
         QFrame,
         QHBoxLayout,
         QLabel,
+        QLineEdit,
         QListWidget,
         QListWidgetItem,
         QMessageBox,
@@ -62,7 +63,75 @@ BUNDLE = SHARE / "ayaz.flatpak"
 SUMS = SHARE / "SHA256SUMS"
 DATA = Path.home() / ".var/app" / APP
 OLD_DATA = Path.home() / ".var/app" / UPSTREAM
-TRACE = DATA / "cache/nightcap-perf.json"
+# Ayaz builds before io.github.Orvii.Ayaz were a branch of the upstream ID.
+# Until the new package is installed, the panel uses that install.
+LEGACY = False
+
+
+def data_dir():
+    return OLD_DATA if LEGACY else DATA
+
+
+def trace_file():
+    return data_dir() / "cache/nightcap-perf.json"
+
+
+CSV_FIELDS = [
+    "time",
+    "kind",
+    "note",
+    "round",
+    "profile",
+    "fps_target",
+    "record",
+    "antialiasing",
+    "grass",
+    "package",
+    "fps",
+    "low",
+    "p99",
+    "jitter",
+    "frames",
+    "ayaz_cpu",
+    "discord_cpu",
+    "openh264_cpu",
+    "top_thread",
+    "busy_threads",
+    "gpu_avg",
+    "gpu_peak",
+]
+
+
+def split_record(text):
+    """Separate the launcher's AYAZ_JSON line from the readable report."""
+    shown, data = [], {}
+    for line in text.splitlines():
+        if line.startswith("AYAZ_JSON "):
+            try:
+                data = json.loads(line[len("AYAZ_JSON ") :])
+            except ValueError:
+                data = {}
+        else:
+            shown.append(line)
+    return "\n".join(shown).strip(), data
+
+
+def csv_row(entry):
+    launch = entry.get("launch") or {}
+    row = {
+        **entry,
+        **{
+            k: launch.get(k)
+            for k in ("fps_target", "record", "antialiasing", "grass", "package")
+        },
+    }
+    row["profile"] = launch.get("profile_name") or entry.get("profile", "")
+    row["time"] = datetime.fromtimestamp(entry.get("time", 0)).isoformat(
+        timespec="seconds"
+    )
+    return ["" if row.get(k) is None else row.get(k) for k in CSV_FIELDS]
+
+
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "ayaz"
 HISTORY = STATE / "history.jsonl"
 RELEASES = "https://api.github.com/repos/CoderDayton/nightcap/releases/latest"
@@ -175,6 +244,15 @@ EN = {
     "CPU ve kare süresi sonuçları burada görünecek.": "CPU and frame time results will appear here.",
     "CPU kullanımında %100 bir mantıksal işlemciyi temsil eder.": "In CPU usage, 100% equals one logical processor.",
     "Ölçüm geçmişi": "History",
+    " (eski kurulum)": " (old install)",
+    "Deneme notu, ör. Discord 720p30, FPS 90": "Trial note, e.g. Discord 720p30, FPS 90",
+    "paylaşım kapalı": "sharing off",
+    "paylaşım açık": "sharing on",
+    "tek": "single",
+    "Ölçüm geçmişini dışa aktar": "Export measurement history",
+    "Dosya kaydedilemedi.": "Could not save the file.",
+    "P99 − medyan (ms)": "P99 − median (ms)",
+    "Ekran kartı (%)": "GPU (%)",
     "Seçilen iki kaydı karşılaştır": "Compare the two selected",
     "{when}   •   {profile}   •   {fps} FPS   •   %1 {low}   •   P99 {p99} ms": "{when}   •   {profile}   •   {fps} FPS   •   1% low {low}   •   P99 {p99} ms",
     "KAYIT KARŞILAŞTIRMASI": "RECORDING COMPARISON",
@@ -814,6 +892,7 @@ class Panel(QWidget):
 
     def listed(self, text, code):
         self.packages = {}
+        legacy = None
         self.known = not code
         for line in text.splitlines():
             fields = line.split()
@@ -824,6 +903,15 @@ class Panel(QWidget):
                 self.packages["ayaz"] = version
             elif fields[0] == UPSTREAM and fields[1] == "stable":
                 self.packages["stable"] = version
+            elif fields[0] == UPSTREAM and fields[1] == "ayaz":
+                legacy = version
+        global LEGACY
+        was = LEGACY
+        LEGACY = "ayaz" not in self.packages and legacy is not None
+        if LEGACY:
+            self.packages["ayaz"] = legacy + t(" (eski kurulum)")
+        if was != LEGACY:
+            self.stamp = None
         if code:
             self.result = t(
                 "Flatpak bilgileri alınamadı. Flatpak kurulumunu kontrol et."
@@ -874,14 +962,16 @@ class Panel(QWidget):
             )
             b.setText(t("Kur") if not exists else t("Güncelle"))
             b.setEnabled(ready and (key == "stable" or BUNDLE.exists() or not exists))
-        self.migrate.setVisible(OLD_DATA.is_dir())
+        self.migrate.setVisible(OLD_DATA.is_dir() and not LEGACY)
         self.migrate.setEnabled(
             ready and "ayaz" in self.packages and "migrate" not in self.jobs
         )
 
     def open_settings(self):
         args = (
-            ["run", "--user", APP, "--settings"]
+            ["run", "--user", "--branch=ayaz", UPSTREAM, "--settings"]
+            if LEGACY
+            else ["run", "--user", APP, "--settings"]
             if "ayaz" in self.packages
             else ["run", "--user", "--branch=stable", UPSTREAM, "--settings"]
         )
@@ -1011,7 +1101,7 @@ class Panel(QWidget):
         if self.active:
             self.tab(1)
             return
-        if self.record.isChecked() and TRACE.exists():
+        if self.record.isChecked() and trace_file().exists():
             if (
                 QMessageBox.question(
                     self,
@@ -1028,6 +1118,9 @@ class Panel(QWidget):
         )
         if not (started[0] if isinstance(started, tuple) else started):
             return QMessageBox.warning(self, "Ayaz", t("Başlatıcı çalıştırılamadı."))
+        self.cfg.setValue(
+            "last_launch", json.dumps(self.launch_info(), ensure_ascii=False)
+        )
         self.pending = True
         self.sync_hub()
         self.state.setText(t("●   Başlatılıyor"))
@@ -1070,7 +1163,7 @@ class Panel(QWidget):
             return
         self.run("status", self.status)
         try:
-            stat = TRACE.stat()
+            stat = trace_file().stat()
         except OSError:
             self.stamp = None
             self.chart("", 1)
@@ -1227,6 +1320,26 @@ class Panel(QWidget):
         about = button(t("Ayaz hakkında  ↗"), self.about, "tab")
         root.addWidget(about)
 
+    def launch_info(self):
+        name, key, _, _ = profiles[self.profile.currentIndex()]
+        return {
+            "profile": key,
+            "profile_name": name,
+            "fps_target": targets[self.fps.currentIndex()] if key == "cap" else None,
+            "record": self.record.isChecked(),
+            "antialiasing": ["auto", "0", "2", "4"][self.aa.currentIndex()],
+            "grass": ["auto", "still", "off"][self.grass.currentIndex()],
+            "package": "stable"
+            if key == "fallback"
+            else ("legacy" if LEGACY else "ayaz"),
+        }
+
+    def last_launch(self):
+        try:
+            return json.loads(self.cfg.value("last_launch", "") or "{}")
+        except ValueError:
+            return {}
+
     def profile_data(self):
         return {
             "ayaz_profile": 1,
@@ -1333,6 +1446,12 @@ class Panel(QWidget):
         for b in [self.single, self.double, self.cancel]:
             buttons.addWidget(b)
         buttons.addStretch()
+        self.trial = QLineEdit()
+        self.trial.setPlaceholderText(t("Deneme notu, ör. Discord 720p30, FPS 90"))
+        self.trial.setText(self.cfg.value("trial_note", ""))
+        self.trial.setMinimumWidth(300)
+        self.trial.textChanged.connect(lambda v: self.cfg.setValue("trial_note", v))
+        buttons.addWidget(self.trial)
         self.bar = QProgressBar()
         self.bar.setRange(0, 20)
         self.bar.setValue(0)
@@ -1357,7 +1476,7 @@ class Panel(QWidget):
             )
         )
         past = card()
-        body.addWidget(past)
+        body.addWidget(past, 1)
         h = layout(past, space=10, margin=22)
         top = layout(h=True)
         h.addLayout(top)
@@ -1367,9 +1486,13 @@ class Panel(QWidget):
             t("Seçilen iki kaydı karşılaştır"), self.compare_history
         )
         top.addWidget(self.compare_button)
+        top.addWidget(button(t("CSV"), self.export_history, "tab"))
         self.history = QListWidget()
         self.history.setSelectionMode(QListWidget.SelectionMode.MultiSelection)
-        self.history.setMaximumHeight(130)
+        self.history.setMinimumHeight(110)
+        self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.history.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.history.setUniformItemSizes(True)
         self.history.itemSelectionChanged.connect(self.history_selected)
         h.addWidget(self.history)
         self.load_history()
@@ -1396,27 +1519,85 @@ class Panel(QWidget):
                     low=number(entry.get("low", 0)),
                     p99=number(entry.get("p99", 0), 2),
                 )
+            elif entry.get("kind") == "measure":
+                text = self.measure_line(when, entry)
             else:
                 text = f"{when}   •   CPU   •   {t(entry.get('title', ''))}"
             item = QListWidgetItem(text)
+            item.setToolTip(text)
             item.setData(Qt.ItemDataRole.UserRole, entry)
             self.history.addItem(item)
         self.history_selected()
+
+    def measure_line(self, when, e):
+        launch = e.get("launch") or {}
+        profile = t(launch.get("profile_name") or e.get("profile", "")) or "—"
+        if launch.get("fps_target"):
+            profile += f" {launch['fps_target']}"
+        rounds = {
+            "off": t("paylaşım kapalı"),
+            "on": t("paylaşım açık"),
+            "single": t("tek"),
+        }
+        parts = [when, e.get("note") or "—", rounds.get(e.get("round"), ""), profile]
+        if e.get("fps") is not None:
+            parts.append(f"{number(e['fps'])} FPS")
+            if e.get("low") is not None:
+                parts.append(f"%1 {number(e['low'])}")
+            parts.append(f"P99 {number(e['p99'], 2)} ms")
+        if e.get("ayaz_cpu") is not None:
+            parts.append(f"CPU %{number(e['ayaz_cpu'], 0)}")
+        if e.get("gpu_avg") is not None:
+            parts.append(f"GPU %{number(e['gpu_avg'], 0)}")
+        return "   •   ".join(p for p in parts if p)
+
+    def export_history(self):
+        docs = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            t("Ölçüm geçmişini dışa aktar"),
+            str(Path(docs) / "ayaz-olcumler.csv"),
+            "CSV (*.csv)",
+        )
+        if not path:
+            return
+        import csv
+
+        try:
+            with open(path, "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(CSV_FIELDS)
+                for entry in read_history(limit=100000):
+                    w.writerow(csv_row(entry))
+        except OSError as e:
+            QMessageBox.warning(self, "Ayaz", t("Dosya kaydedilemedi.") + f"\n{e}")
 
     def history_selected(self):
         items = self.history.selectedItems()
         if len(items) == 1:
             entry = items[0].data(Qt.ItemDataRole.UserRole)
-            if entry.get("kind") == "cpu":
-                self.report.setPlainText(
-                    t(entry.get("title", "")) + "\n" + entry.get("text", "")
-                )
+            if entry.get("kind") in ("cpu", "measure"):
+                head = t(entry.get("title", ""))
+                if entry.get("note"):
+                    head += "   •   " + entry["note"]
+                self.report.setPlainText(head + "\n" + entry.get("text", ""))
         self.compare_button.setEnabled(
             len(items) == 2
             and all(
-                i.data(Qt.ItemDataRole.UserRole).get("kind") == "frames" for i in items
+                i.data(Qt.ItemDataRole.UserRole).get("fps") is not None for i in items
             )
         )
+
+    def entry_label(self, e):
+        launch = e.get("launch") or {}
+        name = t(launch.get("profile_name") or e.get("profile", "")) or "—"
+        if launch.get("fps_target"):
+            name += f" {launch['fps_target']}"
+        rounds = {"off": t("paylaşım kapalı"), "on": t("paylaşım açık")}
+        extra = [x for x in (e.get("note"), rounds.get(e.get("round"))) if x]
+        return name + (f" ({', '.join(extra)})" if extra else "")
 
     def compare_history(self):
         items = self.history.selectedItems()
@@ -1429,15 +1610,21 @@ class Panel(QWidget):
         lines = [
             t("KAYIT KARŞILAŞTIRMASI"),
             t("Önce: {before}   Sonra: {after}").format(
-                before=t(a.get("profile", "")), after=t(b.get("profile", ""))
+                before=self.entry_label(a), after=self.entry_label(b)
             ),
         ]
         for key, name, digits, better in [
             ("fps", "Ortalama FPS", 1, 1),
             ("low", "En düşük %1", 1, 1),
             ("p99", "P99 kare süresi (ms)", 2, -1),
+            ("jitter", "P99 − medyan (ms)", 2, -1),
+            ("ayaz_cpu", "Ayaz CPU (%)", 1, -1),
+            ("discord_cpu", "Discord CPU (%)", 1, -1),
+            ("gpu_avg", "Ekran kartı (%)", 0, -1),
         ]:
-            before, after = a.get(key, 0), b.get(key, 0)
+            if a.get(key) is None or b.get(key) is None:
+                continue
+            before, after = a[key], b[key]
             delta = after - before
             pct = f" ({number(delta / before * 100)}%)" if before else ""
             sign = "+" if delta >= 0 else ""
@@ -1517,10 +1704,22 @@ class Panel(QWidget):
             if self.pair
             else "TEK ÖLÇÜM"
         )
+        text, data = split_record(text)
         self.report.appendPlainText(t(title) + "\n" + text + "\n")
         if not code:
+            launch = self.last_launch()
             add_history(
-                {"kind": "cpu", "time": time.time(), "title": title, "text": text}
+                {
+                    "kind": "measure",
+                    "time": time.time(),
+                    "title": title,
+                    "round": ["off", "on"][self.round] if self.pair else "single",
+                    "note": self.trial.text().strip(),
+                    "launch": launch,
+                    "profile": launch.get("profile_name", ""),
+                    "text": text,
+                    **data,
+                }
             )
             self.load_history()
         if self.pair and not code and not self.round:
@@ -1583,6 +1782,8 @@ QCheckBox {spacing:10px;padding:4px 0;font-weight:550;}
 QCheckBox::indicator {width:30px;height:16px;border-radius:9px;border:1px solid #5a617a;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #c2cadf,stop:.45 #c2cadf,stop:.46 #3b415c,stop:1 #3b415c);}
 QCheckBox::indicator:checked {border-color:#79efd1;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #79efd1,stop:.53 #79efd1,stop:.54 #152b2b,stop:1 #152b2b);}
 QPlainTextEdit {padding:14px;border:1px solid #303449;border-radius:10px;background:#101420;color:#d9e2ff;}
+QLineEdit {background:#101420;border:1px solid #363d55;border-radius:10px;padding:10px 12px;color:#eff0fb;}
+QLineEdit:focus {border-color:#89e7d6;}
 QListWidget {padding:6px;border:1px solid #303449;border-radius:10px;background:#101420;color:#d9e2ff;}
 QListWidget::item {padding:3px 6px;border-radius:6px;}
 QListWidget::item:selected {background:#2c3550;color:#ffffff;}
