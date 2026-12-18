@@ -5,6 +5,14 @@
 #include <cstdio>
 #include <cstdlib>
 
+// Exported by the player, resolved once by its own Vulkan adapter. Both
+// sides use the same calling thread, so no process-wide lock is needed.
+extern "C" mocktail::profile::Tracker* mocktail_host_profile_v1() {
+  static thread_local mocktail::profile::Tracker tracker;
+  mocktail::profile::Local() = &tracker;
+  return &tracker;
+}
+
 namespace jnivm {
 // Encoded handles are also read by the guest ABI boundary.
 void* my_segment[100000] = {};
@@ -115,7 +123,7 @@ void RetainJniReference(jobject obj) {
   if (obj == nullptr) {
     return;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   ++g_jni_ref_counts[obj];
 }
 
@@ -123,7 +131,7 @@ void ReportHandleTableFull();
 
 int AllocateSegmentSlot(void* value, std::shared_ptr<void> owner = nullptr,
                         SegmentType type = SegmentType::kObject) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   int index = 0;
   if (!g_free_slots.empty()) {
     index = g_free_slots.back();
@@ -143,7 +151,7 @@ int AllocateSegmentSlot(void* value, std::shared_ptr<void> owner = nullptr,
 }
 
 std::shared_ptr<Class> FallbackClassForName(const std::string& class_name) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto it = g_fallback_classes.find(class_name);
   if (it != g_fallback_classes.end()) {
     return it->second;
@@ -154,7 +162,7 @@ std::shared_ptr<Class> FallbackClassForName(const std::string& class_name) {
 }
 
 std::shared_ptr<Class> ClassFromJClass(jclass clazz) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (!clazz) {
     return nullptr;
   }
@@ -175,7 +183,7 @@ std::shared_ptr<Class> ClassFromJClass(jclass clazz) {
 }
 
 jclass StoreClass(std::shared_ptr<Class> cls) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (!cls) {
     return nullptr;
   }
@@ -196,7 +204,7 @@ jclass StoreClass(std::shared_ptr<Class> cls) {
 }
 
 jobject StoreObject(std::unique_ptr<Object> object) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   Object* raw_ptr = object.get();
   int index = AllocateSegmentSlot(raw_ptr, nullptr, SegmentType::kObject);
   if (index <= 0) {
@@ -213,7 +221,7 @@ void ReleaseJniReference(jobject obj) {
   if (obj == nullptr || g_shutting_down_jnivm) {
     return;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (g_shutting_down_jnivm) {
     return;
   }
@@ -304,7 +312,7 @@ jobject MakeObject(jclass clazz) {
 }
 
 jobject SingletonObject(const std::string& class_name) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto it = g_singleton_objects.find(class_name);
   if (it != g_singleton_objects.end()) {
     return it->second;
@@ -328,14 +336,14 @@ std::string_view ObjectClassName(jobject obj) {
 }
 
 void MarkSingletonHandle(jobject obj) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   g_singleton_handles.insert(obj);
 }
 
 // Logs once per process which classes hold the live handles, so the leak
 // behind a later null FindClass or NewStringUTF can be named.
 void ReportHandleTableFull() {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   static bool reported = false;
   if (reported) {
     return;
@@ -365,13 +373,13 @@ void ReportHandleTableFull() {
 }
 
 PseudoArray* ArrayFromRef(jarray array) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto it = g_array_storage.find(array);
   return it == g_array_storage.end() ? nullptr : it->second.get();
 }
 
 jbyteArray MakeByteArray(jsize len) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto array = std::make_unique<PseudoArray>();
   if (len > 0) {
     array->bytes.resize(static_cast<std::size_t>(len));
@@ -384,7 +392,7 @@ jbyteArray MakeByteArray(jsize len) {
 }
 
 jfloatArray MakeFloatArray(jsize len) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto array = std::make_unique<PseudoArray>();
   if (len > 0) {
     array->floats.resize(static_cast<std::size_t>(len));
@@ -397,7 +405,7 @@ jfloatArray MakeFloatArray(jsize len) {
 }
 
 jobjectArray MakeObjectArray(jsize len, jobject init) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto array = std::make_unique<PseudoArray>();
   if (len > 0) {
     array->objects.resize(static_cast<std::size_t>(len), init);

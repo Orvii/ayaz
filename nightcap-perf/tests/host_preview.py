@@ -111,6 +111,26 @@ def check_host(g, p, en, shot):
     assert p.mode() == "max-record@4:720-fsr"
     p.tab(0)
     shot("target/max.png")
+    p.record.setChecked(False)
+    p.analysis.click()
+    assert p.record.isChecked() and p.analysis.isChecked()
+    assert p.mode() == "max-analysis@4:720-fsr"
+    assert p.launch_info()["analysis"] and p.launch_info()["profile_name"].endswith(
+        "V3"
+    )
+    assert g.t(p.launch_info()["profile_name"]) == (
+        "Maximum FPS · V3" if en else "Maksimum FPS · V3"
+    )
+    shot("target/analysis.png")
+    analysis = p.profile_data()
+    p.record.setChecked(False)
+    assert not p.analysis.isChecked() and p.mode() == "max@4:720-fsr"
+    p.apply_profile(analysis)
+    assert p.mode() == "max-analysis@4:720-fsr"
+    p.profile.setCurrentIndex(1)
+    assert not p.analysis.isChecked() and p.analysis.isHidden()
+    p.profile.setCurrentIndex(7)
+    assert not p.analysis.isChecked() and p.mode() == "max-record@4:720-fsr"
     p.tab(2)
     shot("target/host.png")
     info = p.launch_info()

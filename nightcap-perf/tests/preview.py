@@ -22,6 +22,10 @@ from host_preview import check_host, check_recording  # noqa: E402
 
 import gui as g  # noqa: E402
 
+# Panel.poll runs asynchronously and would import a real completed trace into
+# the fixture history before the assertions run.
+g.DATA = Path(os.environ["XDG_STATE_HOME"]) / g.APP
+g.OLD_DATA = Path(os.environ["XDG_STATE_HOME"]) / g.UPSTREAM
 app = g.QApplication(["preview"])
 app.setStyle("Fusion")
 app.setStyleSheet(g.STYLE)

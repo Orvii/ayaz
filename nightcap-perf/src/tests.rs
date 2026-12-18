@@ -204,3 +204,25 @@ fn trace_identity_is_scoped_to_recording() {
     assert!(launch_with(&format!("max#{id}"), AYAZ).is_err());
     assert!(launch_with("record#not-an-id", AYAZ).is_err());
 }
+
+#[test]
+fn analysis_only_changes_instrumentation() {
+    let normal = launch_with("max-record@4:720-fsr", AYAZ).unwrap();
+    let analysis = launch_with("max-analysis@4:720-fsr", AYAZ).unwrap();
+    let extra = "--env=AYAZ_HOST_PROFILE=1";
+    assert!(analysis.get_args().any(|a| a == extra));
+    assert!(
+        normal
+            .get_args()
+            .eq(analysis.get_args().filter(|a| *a != extra))
+    );
+    assert!(launch_with("max-analysis+0:off", AYAZ).is_err());
+    assert!(launch_with("perf-analysis", AYAZ).is_err());
+    let login = launch_with("login-max-analysis#0123456789abcdef0123456789abcdef", AYAZ).unwrap();
+    assert!(login.get_args().any(|a| a == "--profile"));
+    assert!(
+        login
+            .get_args()
+            .any(|a| a == "--env=MOCKTAIL_FRAMES_ONLY=1")
+    );
+}

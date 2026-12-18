@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "mocktail/graphics/text_overlay_frame.h"
+#include "mocktail/host-profile.h"
 #include "overlay_layer_slots.h"
 
 namespace mocktail {
@@ -599,13 +600,13 @@ struct VulkanTextOverlayCompositor::Impl {
     }
     std::mutex* shared_queue_mutex = nullptr;
     {
-      std::lock_guard<std::mutex> lock(mutex);
+      profile::TimedLock lock(mutex, profile::Area::GraphicsLock);
       shared_queue_mutex = LookupSharedQueueMutex(queue);
     }
     if (shared_queue_mutex == nullptr) {
       return fn();
     }
-    std::lock_guard<std::mutex> queue_lock(*shared_queue_mutex);
+    profile::TimedLock queue_lock(*shared_queue_mutex, profile::Area::GraphicsLock);
     return fn();
   }
 
@@ -618,7 +619,7 @@ struct VulkanTextOverlayCompositor::Impl {
     if (queue_mutex == nullptr) {
       return fallback(queue, present_info);
     }
-    std::lock_guard<std::mutex> queue_lock(*queue_mutex);
+    profile::TimedLock queue_lock(*queue_mutex, profile::Area::GraphicsLock);
     return fallback(queue, present_info);
   }
 
@@ -908,9 +909,11 @@ VkResult VulkanTextOverlayCompositor::QueueSubmit(
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   if (impl_ == nullptr || queue == VK_NULL_HANDLE) {
+    profile::Scope submit(profile::Area::Submit);
     return fallback(queue, submit_count, submits, fence);
   }
   return impl_->CallWithSharedQueueIfNeeded(queue, [&] {
+    profile::Scope submit(profile::Area::Submit);
     return fallback(queue, submit_count, submits, fence);
   });
 }
@@ -934,9 +937,11 @@ VkResult VulkanTextOverlayCompositor::QueueSubmit2(
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   if (impl_ == nullptr || queue == VK_NULL_HANDLE) {
+    profile::Scope submit(profile::Area::Submit);
     return fallback(queue, submit_count, submits, fence);
   }
   return impl_->CallWithSharedQueueIfNeeded(queue, [&] {
+    profile::Scope submit(profile::Area::Submit);
     return fallback(queue, submit_count, submits, fence);
   });
 }
@@ -1013,6 +1018,7 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
     impl_->SetOverlayActive(false);
     return fallback(queue, present_info);
   }
+  profile::Scope overlay(profile::Area::Overlay);
   if (impl_->overlay_may_present != nullptr) {
     impl_->SetOverlayActive(true);
   }
@@ -1022,7 +1028,7 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   std::mutex* shared_queue_mutex = nullptr;
   bool overlay_callbacks_available = false;
   {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
+    profile::TimedLock lock(impl_->mutex, profile::Area::GraphicsLock);
     Impl::QueueState* registered_queue = nullptr;
     device = impl_->FindQueue(queue, &registered_queue);
     if (device != nullptr && registered_queue != nullptr) {
@@ -1041,7 +1047,7 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   // Device and swapchain lifetime are externally synchronized by Vulkan. A
   // per-device overlay lock protects libplacebo state without holding the
   // global registry lock across a potentially blocking host queue call.
-  std::lock_guard<std::mutex> overlay_lock(device->overlay_mutex);
+  profile::TimedLock overlay_lock(device->overlay_mutex, profile::Area::GraphicsLock);
 
   std::array<MocktailTextOverlayFrameInfo, kNightcapTextOverlayMaxLayers>
       frames{};
@@ -1125,7 +1131,7 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   bridge_submit.pSignalSemaphores = bridge_semaphores.data();
   VkResult submit_result = VK_ERROR_INITIALIZATION_FAILED;
   if (shared_queue_mutex != nullptr) {
-    std::lock_guard<std::mutex> queue_lock(*shared_queue_mutex);
+    profile::TimedLock queue_lock(*shared_queue_mutex, profile::Area::GraphicsLock);
     submit_result =
         device->queue_submit(queue, 1, &bridge_submit, VK_NULL_HANDLE);
   } else {
@@ -1186,7 +1192,7 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
     // present; affected swapchains remain disabled until recreation.
     (void)pl_gpu_finish(device->vulkan->gpu);
     if (shared_queue_mutex != nullptr) {
-      std::lock_guard<std::mutex> queue_lock(*shared_queue_mutex);
+      profile::TimedLock queue_lock(*shared_queue_mutex, profile::Area::GraphicsLock);
       (void)device->queue_wait_idle(queue);
     } else {
       (void)device->queue_wait_idle(queue);

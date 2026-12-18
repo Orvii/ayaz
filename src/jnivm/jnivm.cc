@@ -94,7 +94,7 @@ const VmLookupCache& LookupVm() {
       t_vm_lookup.thread_vm == g_thread_vm_instance) {
     return t_vm_lookup;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   t_vm_lookup.generation =
       g_live_vms_generation.load(std::memory_order_relaxed);
   t_vm_lookup.thread_vm = g_thread_vm_instance;
@@ -258,7 +258,7 @@ class UnhandledCallScope {
 };
 
 jmethodID StoreMethodId(const char* name, const char* sig) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (!name) {
     return nullptr;
   }
@@ -477,7 +477,7 @@ jobject ExactMessageBusStaticObject(jclass clazz, jmethodID method_id) {
 }
 
 jobject EngineJavaCallbackObject() {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   jobject callback = StaticObjectFieldValue("sImplementation");
   if (callback == nullptr) {
     callback = MakeObjectForClass("com/roblox/engine/jni/EngineJavaCallback2");
@@ -514,7 +514,7 @@ void ForwardDataModelNotificationToAppBridgeListener(jstring type,
                                                      jstring data) {
   jobject listener = nullptr;
   {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     listener = StaticObjectFieldValue("sAppBridgeNotificationListener");
   }
   if (listener == nullptr) {
@@ -607,7 +607,7 @@ bool IsJavaStringGetBytesMethod(jobject obj, jmethodID method_id) {
       ObjectClassName(obj) != "java/lang/String") {
     return false;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   return g_known_strings.find(reinterpret_cast<jstring>(obj)) !=
          g_known_strings.end();
 }
@@ -729,7 +729,7 @@ void ClearCookieString(std::string* value) {
 }
 
 void ClearLegacyCookieStore() {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   ClearCookieString(&g_cookie_header);
   g_cookie_store_loaded = false;
 }
@@ -780,7 +780,7 @@ void StoreCookieHeader(const std::string& cookie) {
     }
   }
   {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     g_cookie_header = normalized;
     g_cookie_store_loaded = true;
   }
@@ -793,7 +793,7 @@ std::string CookieHeaderForJava() {
   if (vm != nullptr && vm->CopyRobloxCredentialFromProvider(&credential)) {
     return credential;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   EnsureCookieStoreLoadedLocked();
   return g_cookie_header;
 }
@@ -1052,7 +1052,7 @@ void RefreshLocalStorageUsersValueLocked() {
 }
 
 std::string LocalStorageGetValue(const std::string& key) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   CurrentLocalStorageUserLocked();
   auto it = g_local_storage_values.find(key);
   return it == g_local_storage_values.end() ? std::string() : it->second;
@@ -1069,7 +1069,7 @@ void LocalStorageSetUserValueLocked(jlong user_id, const std::string& key,
 }
 
 bool LocalStorageDeleteUserValues(jlong user_id) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   CurrentLocalStorageUserLocked();
   std::string prefix = std::to_string(user_id) + "_";
   for (auto it = g_local_storage_values.begin();
@@ -1103,7 +1103,7 @@ bool LocalStorageObjectResultForMethodV(jmethodID method_id, va_list args,
     jstring key = va_arg(args, jstring);
     jlong user_id = 0;
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       user_id = CurrentLocalStorageUserLocked();
     }
     std::string value;
@@ -1124,7 +1124,7 @@ bool LocalStorageObjectResultForMethodV(jmethodID method_id, va_list args,
   if (method == JniMethod::kGetUsers) {
     jobject users = MakeObjectForClass("java/util/HashSet");
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       CurrentLocalStorageUserLocked();
       SetIntFieldRaw(users, "size",
                      static_cast<jint>(g_local_storage_users.size()));
@@ -1154,7 +1154,7 @@ bool LocalStorageObjectResultForMethodA(jmethodID method_id, const jvalue* args,
     jstring key = args ? static_cast<jstring>(args[0].l) : nullptr;
     jlong user_id = 0;
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       user_id = CurrentLocalStorageUserLocked();
     }
     std::string value;
@@ -1175,7 +1175,7 @@ bool LocalStorageObjectResultForMethodA(jmethodID method_id, const jvalue* args,
   if (method == JniMethod::kGetUsers) {
     jobject users = MakeObjectForClass("java/util/HashSet");
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       CurrentLocalStorageUserLocked();
       SetIntFieldRaw(users, "size",
                      static_cast<jint>(g_local_storage_users.size()));
@@ -1198,7 +1198,7 @@ bool LocalStorageBooleanResultForMethodV(jmethodID method_id, va_list args,
   }
   if (method == JniMethod::kSetCurrentUser) {
     jlong user_id = va_arg(args, jlong);
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     g_local_storage_current_user = user_id;
     if (user_id != kLocalStorageNoUser) {
       g_local_storage_users.insert(user_id);
@@ -1211,7 +1211,7 @@ bool LocalStorageBooleanResultForMethodV(jmethodID method_id, va_list args,
   if (method == JniMethod::kSetSecureValue) {
     jstring key = va_arg(args, jstring);
     jstring value = va_arg(args, jstring);
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     CurrentLocalStorageUserLocked();
     g_local_storage_values[StringFromJString(key)] = StringFromJString(value);
     *result = JNI_TRUE;
@@ -1220,7 +1220,7 @@ bool LocalStorageBooleanResultForMethodV(jmethodID method_id, va_list args,
   if (method == JniMethod::kSetSecureValueForCurrentUser) {
     jstring key = va_arg(args, jstring);
     jstring value = va_arg(args, jstring);
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     jlong user_id = CurrentLocalStorageUserLocked();
     if (user_id == kLocalStorageNoUser) {
       *result = JNI_FALSE;
@@ -1235,7 +1235,7 @@ bool LocalStorageBooleanResultForMethodV(jmethodID method_id, va_list args,
     jstring key = va_arg(args, jstring);
     jstring value = va_arg(args, jstring);
     jlong user_id = va_arg(args, jlong);
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     CurrentLocalStorageUserLocked();
     LocalStorageSetUserValueLocked(user_id, StringFromJString(key),
                                    StringFromJString(value));
@@ -1244,7 +1244,7 @@ bool LocalStorageBooleanResultForMethodV(jmethodID method_id, va_list args,
   }
   if (method == JniMethod::kDeleteSecureValue) {
     jstring key = va_arg(args, jstring);
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     CurrentLocalStorageUserLocked();
     g_local_storage_values.erase(StringFromJString(key));
     *result = JNI_TRUE;
@@ -1258,7 +1258,7 @@ bool LocalStorageBooleanResultForMethodV(jmethodID method_id, va_list args,
   if (method == JniMethod::kDeleteCurrentUserValues) {
     jlong user_id = 0;
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       user_id = CurrentLocalStorageUserLocked();
     }
     if (user_id == kLocalStorageNoUser) {
@@ -1283,7 +1283,7 @@ bool LocalStorageBooleanResultForMethodA(jmethodID method_id, const jvalue* args
   }
   if (method == JniMethod::kSetCurrentUser) {
     jlong user_id = args ? args[0].j : 0;
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     g_local_storage_current_user = user_id;
     if (user_id != kLocalStorageNoUser) {
       g_local_storage_users.insert(user_id);
@@ -1296,7 +1296,7 @@ bool LocalStorageBooleanResultForMethodA(jmethodID method_id, const jvalue* args
   if (method == JniMethod::kSetSecureValue) {
     jstring key = args ? static_cast<jstring>(args[0].l) : nullptr;
     jstring value = args ? static_cast<jstring>(args[1].l) : nullptr;
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     CurrentLocalStorageUserLocked();
     g_local_storage_values[StringFromJString(key)] = StringFromJString(value);
     *result = JNI_TRUE;
@@ -1305,7 +1305,7 @@ bool LocalStorageBooleanResultForMethodA(jmethodID method_id, const jvalue* args
   if (method == JniMethod::kSetSecureValueForCurrentUser) {
     jstring key = args ? static_cast<jstring>(args[0].l) : nullptr;
     jstring value = args ? static_cast<jstring>(args[1].l) : nullptr;
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     jlong user_id = CurrentLocalStorageUserLocked();
     if (user_id == kLocalStorageNoUser) {
       *result = JNI_FALSE;
@@ -1320,7 +1320,7 @@ bool LocalStorageBooleanResultForMethodA(jmethodID method_id, const jvalue* args
     jstring key = args ? static_cast<jstring>(args[0].l) : nullptr;
     jstring value = args ? static_cast<jstring>(args[1].l) : nullptr;
     jlong user_id = args ? args[2].j : 0;
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     CurrentLocalStorageUserLocked();
     LocalStorageSetUserValueLocked(user_id, StringFromJString(key),
                                    StringFromJString(value));
@@ -1329,7 +1329,7 @@ bool LocalStorageBooleanResultForMethodA(jmethodID method_id, const jvalue* args
   }
   if (method == JniMethod::kDeleteSecureValue) {
     jstring key = args ? static_cast<jstring>(args[0].l) : nullptr;
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     CurrentLocalStorageUserLocked();
     g_local_storage_values.erase(StringFromJString(key));
     *result = JNI_TRUE;
@@ -1343,7 +1343,7 @@ bool LocalStorageBooleanResultForMethodA(jmethodID method_id, const jvalue* args
   if (method == JniMethod::kDeleteCurrentUserValues) {
     jlong user_id = 0;
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       user_id = CurrentLocalStorageUserLocked();
     }
     if (user_id == kLocalStorageNoUser) {
@@ -1366,7 +1366,7 @@ bool LocalStorageLongResultForMethod(jmethodID method_id, jlong* result) {
     return false;
   }
   if (method == JniMethod::kGetCurrentUser) {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     *result = CurrentLocalStorageUserLocked();
     return true;
   }
@@ -2552,7 +2552,7 @@ bool SnapshotRobloxTextInputShow(jlong text_box, jboolean show_native_input,
       request == nullptr) {
     return false;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   PseudoArray* array = ArrayFromRef(text_array);
   auto* info = PseudoObjectFromRef(info_object);
   if (array == nullptr || info == nullptr ||
@@ -2672,7 +2672,7 @@ void DispatchRobloxPromptNativePurchase(jmethodID method_id, jlong player_id,
                                         jstring product_id) {
   std::string product;
   {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     product = StringFromJString(product_id);
   }
   std::cerr << "  [store] " << MethodName(method_id)
@@ -2727,7 +2727,7 @@ void DispatchRobloxTextInputReplaceText(jstring text) {
   }
   std::string snapshot;
   {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     snapshot = StringFromJString(text);
   }
   VM* vm = CurrentVM();
@@ -3212,7 +3212,7 @@ bool DispatchFmodAudioDeviceWrite(jobject obj, jbyteArray array,
   // Reused per audio thread; the write callback copies the bytes it keeps.
   thread_local std::vector<std::uint8_t> snapshot;
   {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     PseudoArray* stored = ArrayFromRef(array);
     if (stored == nullptr || size > stored->bytes.size()) {
       return false;
@@ -3485,7 +3485,7 @@ void DispatchAppBridgeNotification(JNIEnv* env, jstring type, jstring data) {
   }
   jobject listener = nullptr;
   {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     listener = StaticObjectFieldValue("sAppBridgeNotificationListener");
   }
   if (!listener || !env) {
@@ -3505,7 +3505,7 @@ void DispatchAppBridgeNotification(JNIEnv* env, jstring type, jstring data) {
 void DispatchDataModelNotification(JNIEnv* env, jstring type, jstring data) {
   jobject callback = nullptr;
   {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     callback = StaticObjectFieldValue("sImplementation");
   }
   if (callback == nullptr) {
@@ -3577,7 +3577,7 @@ void HandleStaticVoidMethodV(JNIEnv *env, jclass clazz, jmethodID methodID,
   if (method == JniMethod::kSetAppBridgeNotificationListener) {
     jobject listener = va_arg(args, jobject);
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       SetStaticObjectFieldRaw("sAppBridgeNotificationListener", listener);
     }
     if (TraceEnabled()) {
@@ -3589,7 +3589,7 @@ void HandleStaticVoidMethodV(JNIEnv *env, jclass clazz, jmethodID methodID,
   if (method == JniMethod::kSetImplementation) {
     jobject callback = va_arg(args, jobject);
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       SetStaticObjectFieldRaw("sImplementation", callback);
     }
     if (TraceEnabled()) {
@@ -3668,7 +3668,7 @@ void HandleStaticVoidMethodA(JNIEnv *env, jclass clazz, jmethodID methodID,
   }
   if (method == JniMethod::kSetAppBridgeNotificationListener) {
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       SetStaticObjectFieldRaw("sAppBridgeNotificationListener", args[0].l);
     }
     if (TraceEnabled()) {
@@ -3680,7 +3680,7 @@ void HandleStaticVoidMethodA(JNIEnv *env, jclass clazz, jmethodID methodID,
   if (method == JniMethod::kSetImplementation) {
     jobject callback = args[0].l;
     {
-      std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+      JniStateGuard lock;
       SetStaticObjectFieldRaw("sImplementation", callback);
     }
     if (TraceEnabled()) {
@@ -4463,14 +4463,14 @@ jobject CreateAndroidConfiguration(JNIEnv* env) {
 
 VM::VM() {
   InitJNIFunctionTables();
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   g_live_vms.push_back(this);
   g_live_vms_generation.fetch_add(1, std::memory_order_release);
 }
 
 VM::~VM() {
   {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     g_live_vms.erase(std::remove(g_live_vms.begin(), g_live_vms.end(), this),
                     g_live_vms.end());
     g_live_vms_generation.fetch_add(1, std::memory_order_release);
@@ -4510,7 +4510,7 @@ VM::~VM() {
 }
 
 VM* VM::FromJavaVM(JavaVM* java_vm) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   for (VM* vm : g_live_vms) {
     if (vm->java_vm_ == java_vm) {
       return vm;
@@ -5837,7 +5837,7 @@ bool VM::DispatchRobloxCredential(const char* data, std::size_t size) {
 }
 
 JNIEnv* VM::GetJNIEnv() {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (JniVmTraceEnabled()) {
     std::cout << "  [JNI] GetJNIEnv enter\n";
   }
@@ -5862,7 +5862,7 @@ JNIEnv* VM::GetJNIEnv() {
 }
 
 void VM::RestoreFunctions() {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   // JNI_OnLoad replaces env->functions; restore all known environments.
   java_vm_storage_.functions = &invoke_interface_;
   java_vm_ = &java_vm_storage_;
@@ -5880,7 +5880,7 @@ std::shared_ptr<Class> VM::RegisterClass(const std::string& class_name) {
             static_cast<void*>(this), static_cast<const void*>(&class_name),
             class_name.c_str());
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto it = class_registry_.find(class_name);
   if (it != class_registry_.end()) {
     return it->second;
@@ -5891,7 +5891,7 @@ std::shared_ptr<Class> VM::RegisterClass(const std::string& class_name) {
 }
 
 std::shared_ptr<Class> VM::FindClass(const std::string& class_name) const {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto it = class_registry_.find(class_name);
   if (it == class_registry_.end()) {
     return nullptr;
@@ -5980,7 +5980,7 @@ void VM::InitJNIFunctionTables() {
       std::cout << "  [JNI] AttachCurrentThread enter vm=" << vm
                 << " env_out=" << env << '\n';
     }
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     if (env != nullptr) {
       *env = nullptr;
     }
@@ -6023,7 +6023,7 @@ void VM::InitJNIFunctionTables() {
       invoke_interface_.AttachCurrentThread;
 
   invoke_interface_.DetachCurrentThread = [](JavaVM* vm) -> jint {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     VM* owner = VM::FromJavaVM(vm);
     if (owner == nullptr) {
       return JNI_EINVAL;
@@ -6045,7 +6045,7 @@ void VM::InitJNIFunctionTables() {
       std::cout << "  [JNI] GetEnv enter vm=" << vm << " env_out=" << env
                 << " version=" << version << '\n';
     }
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     if (env != nullptr) {
       *env = nullptr;
     }
@@ -7260,7 +7260,7 @@ void VM::InitJNIFunctionTables() {
       return nullptr;
     }
     const jobject buffer = reinterpret_cast<jobject>(address);
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     g_direct_buffer_capacities[buffer] = capacity;
     return buffer;
   };
@@ -7272,7 +7272,7 @@ void VM::InitJNIFunctionTables() {
 
   native_interface_.GetDirectBufferCapacity = [](JNIEnv * /*env*/,
                                                  jobject buf) -> jlong {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     const auto found = g_direct_buffer_capacities.find(buf);
     return found != g_direct_buffer_capacities.end() ? found->second : -1;
   };

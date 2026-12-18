@@ -79,13 +79,9 @@ std::string Utf16ToModifiedUtf8(const std::vector<jchar>& utf16,
   return output;
 }
 
-std::vector<jchar> ModifiedUtf8ToUtf16(const char* input) {
+std::vector<jchar> ModifiedUtf8ToUtf16(const std::uint8_t* bytes,
+                                        std::size_t size) {
   std::vector<jchar> output;
-  if (input == nullptr) {
-    return output;
-  }
-  const auto* bytes = reinterpret_cast<const std::uint8_t*>(input);
-  const std::size_t size = std::strlen(input);
   // Each byte yields at most one UTF-16 unit.
   output.reserve(size);
   for (std::size_t index = 0; index < size;) {
@@ -144,8 +140,28 @@ std::vector<jchar> MakeUtf16Vector(const jchar* utf16, jsize length) {
 }
 
 struct PseudoStringObject : PseudoJavaObject {
+  PseudoStringObject(std::shared_ptr<Class> cls, const char* input)
+      : PseudoJavaObject(std::move(cls)) {
+    if (!input) return;
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(input);
+    const std::size_t size = std::strlen(input);
+    // ASCII up to the terminator is canonical in both encodings. Widen it
+    // directly instead of decoding and then re-encoding every byte.
+    if (std::all_of(bytes, bytes + size, [](std::uint8_t c) { return c < 128; })) {
+      chars.assign(bytes, bytes + size);
+      value.assign(input, size);
+      return;
+    }
+    chars = ModifiedUtf8ToUtf16(bytes, size);
+    Encode();
+  }
+
   PseudoStringObject(std::shared_ptr<Class> cls, std::vector<jchar> text)
       : PseudoJavaObject(std::move(cls)), chars(std::move(text)) {
+    Encode();
+  }
+
+  void Encode() {
     // Modified UTF-8 differs only for NUL and surrogate code units. Keep a
     // single immutable buffer for the common case, including non-ASCII BMP.
     bool distinct = false;
@@ -183,9 +199,8 @@ static std::shared_ptr<Class> StringClass() {
 }
 
 jstring MakeString(const char* utf) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
-  auto object = std::make_unique<PseudoStringObject>(
-      StringClass(), ModifiedUtf8ToUtf16(utf));
+  JniStateGuard lock;
+  auto object = std::make_unique<PseudoStringObject>(StringClass(), utf);
   jobject handle = StoreObject(std::move(object));
   jstring str = reinterpret_cast<jstring>(handle);
   g_known_strings.insert(str);
@@ -193,7 +208,7 @@ jstring MakeString(const char* utf) {
 }
 
 jstring MakeUtf16String(const jchar* utf16, jsize length) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto object = std::make_unique<PseudoStringObject>(
       StringClass(), MakeUtf16Vector(utf16, length));
   jobject handle = StoreObject(std::move(object));
@@ -266,7 +281,7 @@ jbyteArray JavaStringGetUtf8Bytes(jobject obj, jstring charset_name) {
 
   std::string bytes;
   {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+    JniStateGuard lock;
     auto* string_object =
         dynamic_cast<PseudoStringObject*>(PseudoObjectFromRef(obj));
     if (string_object == nullptr) {
@@ -291,7 +306,7 @@ jbyteArray JavaStringGetUtf8Bytes(jobject obj, jstring charset_name) {
 }
 
 const char* StringChars(jstring str) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (!str) {
     return nullptr;
   }
@@ -307,7 +322,7 @@ const char* StringChars(jstring str) {
 }
 
 const jchar* StringUtf16Chars(jstring str) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (!str) {
     return nullptr;
   }
@@ -325,7 +340,7 @@ const jchar* StringUtf16Chars(jstring str) {
 }
 
 jsize StringUtf16Length(jstring str) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (g_known_strings.find(str) != g_known_strings.end()) {
     auto* string_object = static_cast<PseudoStringObject*>(
         PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
@@ -341,7 +356,7 @@ jsize StringUtf16Length(jstring str) {
 }
 
 jsize StringModifiedUtf8Length(jstring str) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (g_known_strings.find(str) != g_known_strings.end()) {
     auto* string_object = static_cast<PseudoStringObject*>(
         PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
@@ -360,7 +375,7 @@ void CopyStringRegion(jstring str, jsize start, jsize length, jchar* output) {
   if (str == nullptr || output == nullptr || start < 0 || length <= 0) {
     return;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto* string_object = static_cast<PseudoStringObject*>(
       PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
   if (string_object == nullptr ||
@@ -378,7 +393,7 @@ void CopyStringModifiedUtf8Region(jstring str, jsize start, jsize length,
   if (str == nullptr || output == nullptr || start < 0 || length <= 0) {
     return;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto* string_object = static_cast<PseudoStringObject*>(
       PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
   if (string_object == nullptr ||

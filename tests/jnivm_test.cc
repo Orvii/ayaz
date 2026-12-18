@@ -1,5 +1,8 @@
 // Modified by vii from komaruworld/mocktail. See README "About this fork".
 #include "jnivm/jnivm.h"
+#include "mocktail/host-profile.h"
+
+extern "C" mocktail::profile::Tracker* mocktail_host_profile_v1();
 
 #include <gtest/gtest.h>
 
@@ -1694,6 +1697,50 @@ TEST_F(JniVmTest, SharedUtf8StoragePreservesBothConstructionPaths) {
   EXPECT_EQ(text, bytes);
   env->ReleaseStringUTFChars(copy, bytes);
   env->DeleteLocalRef(copy);
+}
+
+TEST_F(JniVmTest, ProfileBridgeAccumulatesStateAndLockTimeOnCallingThread) {
+  using namespace mocktail::profile;
+  std::thread presenter([this] {
+    JNIEnv* env = vm_->GetJNIEnv();
+    EXPECT_EQ(Local(), nullptr);
+    auto* tracker = mocktail_host_profile_v1();
+    ASSERT_EQ(Local(), tracker);
+    Sample out;
+    tracker->Boundary(Now(), out);
+    for (int i = 0; i < 64; ++i) {
+      const auto text = env->NewStringUTF("test");
+      EXPECT_EQ(ReadJavaString(env, text), "test");
+      env->DeleteLocalRef(text);
+    }
+    EXPECT_EQ(tracker->current, Area::Other);
+    EXPECT_GT(tracker->sample.times[static_cast<unsigned>(Area::JniLock)].wall, 0u);
+    EXPECT_GT(tracker->sample.times[static_cast<unsigned>(Area::JniState)].cpu, 0u);
+  });
+  presenter.join();
+  EXPECT_EQ(mocktail::profile::Local(), nullptr);
+}
+
+TEST_F(JniVmTest, AsciiFastPathOwnsBytesAndWidensEveryNonzeroAsciiUnit) {
+  JNIEnv *env = vm_->GetJNIEnv();
+  for (int length : {0, 1, 15, 16, 31, 32, 127, 256, 1025}) {
+    std::string ascii;
+    for (int i = 0; i < length; ++i) {
+      ascii.push_back(static_cast<char>(1 + i % 127));
+    }
+    auto input = ascii;
+    const auto text = env->NewStringUTF(input.c_str());
+    input.assign(input.size(), 'x');
+    ASSERT_NE(text, nullptr);
+    EXPECT_EQ(env->GetStringLength(text), length);
+    EXPECT_EQ(env->GetStringUTFLength(text), length);
+    EXPECT_EQ(ReadJavaString(env, text), ascii);
+    const auto *wide = env->GetStringChars(text, nullptr);
+    if (length) ASSERT_NE(wide, nullptr);
+    for (int i = 0; i < length; ++i) EXPECT_EQ(wide[i], ascii[i]);
+    env->ReleaseStringChars(text, wide);
+    env->DeleteLocalRef(text);
+  }
 }
 
 TEST_F(JniVmTest, NewStringUtfAcceptsUnicodeAndUsesJniModifiedUtf8) {

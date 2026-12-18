@@ -5,12 +5,53 @@
 #include <unordered_set>
 
 #include "jnivm/jnivm.h"
+#include "mocktail/host-profile.h"
 
 namespace jnivm::internal {
 
 // Shared by reference ownership and object/field access. Callers retaining a
 // raw PseudoJavaObject pointer must keep its JNI reference alive.
 extern std::recursive_mutex g_jni_state_mutex;
+
+// Time only the outer state section. Nested reference helpers acquire the
+// same recursive mutex; counting those acquisitions would inflate lock cost.
+class JniStateGuard {
+ public:
+  JniStateGuard() : tracker_(mocktail::profile::Local()) {
+    if (tracker_ == nullptr) {
+      g_jni_state_mutex.lock();
+      return;
+    }
+    AcquireProfiled();
+  }
+  ~JniStateGuard() {
+    g_jni_state_mutex.unlock();
+    if (tracker_) FinishProfiled();
+  }
+  JniStateGuard(const JniStateGuard&) = delete;
+  JniStateGuard& operator=(const JniStateGuard&) = delete;
+
+ private:
+  // Keep the clock calls out of non-profiled JNI helpers.
+  [[gnu::noinline]] void AcquireProfiled() {
+    using namespace mocktail::profile;
+    if (tracker_->current == Area::JniState) {
+      tracker_ = nullptr;
+      g_jni_state_mutex.lock();
+      return;
+    }
+    previous_ = tracker_->current;
+    tracker_->Switch(Area::JniLock, Now());
+    g_jni_state_mutex.lock();
+    tracker_->Switch(Area::JniState, Now());
+  }
+  [[gnu::noinline]] void FinishProfiled() {
+    tracker_->Switch(previous_, mocktail::profile::Now());
+  }
+  mocktail::profile::Tracker* tracker_;
+  mocktail::profile::Area previous_ = mocktail::profile::Area::Other;
+};
+
 extern std::unordered_set<jstring> g_known_strings;
 
 inline constexpr uint32_t kJniSegmentCapacity = 100000;

@@ -248,6 +248,7 @@ EN = {
     "Orijinal kararlı sürümle açar.": "Opens with the original stable release.",
     "Kararlı": "Stable",
     "Maksimum FPS": "Maximum FPS",
+    "Maksimum FPS · V3": "Maximum FPS · V3",
     "Direct Vulkan açık. VSync, FPS göstergesi ve panel FastFlag’leri kapalı.": "Direct Vulkan on. VSync, FPS overlay and panel FastFlags off.",
     # Launcher page
     "▶    Oyunu başlat": "▶    Start game",
@@ -261,6 +262,8 @@ EN = {
     "FPS hedefi": "FPS target",
     "FPS hedefi   ·   Sabit FPS profilinde etkin": "FPS target   ·   Used by the Fixed FPS profile",
     "Kare sürelerini kaydet": "Record frame times",
+    "Sunum iş parçacığını analiz et": "Profile the present thread",
+    "Ölçüm merkezinde 15 saniye ölç. Analiz FPS’i etkileyebilir.": "Measure for 15 seconds in Measurements. Profiling may affect FPS.",
     "Önceki kaydın üzerine yazar.": "Overwrites the previous recording.",
     "Ölçüm için bu seçeneği aç.": "Turn this on to measure.",
     "Kayıt için Uyumluluk dışında bir profil seç.": "To record, pick a profile other than Compatibility.",
@@ -720,6 +723,10 @@ class Panel(QWidget):
         self.record = QCheckBox(t("Kare sürelerini kaydet"))
         self.record.setCursor(Qt.CursorShape.PointingHandCursor)
         a.addWidget(self.record)
+        self.analysis = QCheckBox(t("Sunum iş parçacığını analiz et"))
+        self.analysis.setCursor(Qt.CursorShape.PointingHandCursor)
+        a.addWidget(self.analysis)
+        self.analysis.toggled.connect(self.toggle_analysis)
         self.hint = label("", 12, muted)
         self.hint.setWordWrap(True)
         a.addWidget(self.hint)
@@ -764,6 +771,11 @@ class Panel(QWidget):
         for index, b in enumerate(self.tabs):
             b.setChecked(i == index)
 
+    def toggle_analysis(self, checked):
+        if checked:
+            self.record.setChecked(True)
+        self.refresh()
+
     def refresh(self):
         if hasattr(self, "login"):
             self.sync_hub()
@@ -772,6 +784,9 @@ class Panel(QWidget):
         fps = targets[self.fps.currentIndex()]
         self.fps.setEnabled(fixed)
         can = key != "fallback"
+        self.analysis.setVisible(key == "max")
+        if key != "max" or not self.record.isChecked():
+            self.analysis.setChecked(False)
         self.record.setEnabled(can)
         if not can:
             self.record.setChecked(False)
@@ -807,6 +822,10 @@ class Panel(QWidget):
             if can
             else t("Kayıt için Uyumluluk dışında bir profil seç.")
         )
+        if self.analysis.isChecked():
+            self.hint.setText(
+                t("Ölçüm merkezinde 15 saniye ölç. Analiz FPS’i etkileyebilir.")
+            )
         self.cfg.setValue("profile", key)
         self.cfg.setValue("fps", self.fps.currentText())
         self.cfg.setValue("workers", self.workers_value())
@@ -841,6 +860,8 @@ class Panel(QWidget):
             return ("trace-" if self.record.isChecked() else "cap-") + str(
                 targets[self.fps.currentIndex()]
             )
+        if key == "max" and self.analysis.isChecked():
+            return "max-analysis"
         if self.record.isChecked():
             return RECORD_MODES.get(key, key)
         return key
@@ -1484,7 +1505,8 @@ class Panel(QWidget):
         host_off = key == "fallback"
         return {
             "profile": key,
-            "profile_name": name,
+            "profile_name": name + (" · V3" if self.analysis.isChecked() else ""),
+            "analysis": self.analysis.isChecked(),
             "fps_target": targets[self.fps.currentIndex()] if key == "cap" else None,
             "record": self.record.isChecked(),
             "antialiasing": "auto"
@@ -1529,6 +1551,7 @@ class Panel(QWidget):
     def profile_data(self):
         return {
             "ayaz_profile": 1,
+            "analysis": self.analysis.isChecked(),
             "profile": profiles[self.profile.currentIndex()][1],
             "fps": targets[self.fps.currentIndex()],
             "record": self.record.isChecked(),
@@ -1555,6 +1578,7 @@ class Panel(QWidget):
             raise ValueError(t("FastFlag değeri tanınmıyor."))
         if workers not in WORKERS or scale not in SCALES:
             raise ValueError(t("Ana makine ayarı tanınmıyor."))
+        self.analysis.setChecked(False)
         self.profile.setCurrentIndex(keys.index(data["profile"]))
         self.fps.setCurrentIndex(targets.index(data["fps"]))
         self.aa.setCurrentIndex(aa.index(data.get("antialiasing", "auto")))
@@ -1562,6 +1586,12 @@ class Panel(QWidget):
         self.workers.setCurrentIndex(WORKERS.index(workers))
         self.scale.setCurrentIndex(SCALES.index(scale))
         self.record.setChecked(bool(data.get("record")) and self.record.isEnabled())
+        if (
+            data["profile"] == "max"
+            and self.record.isChecked()
+            and data.get("analysis") is True
+        ):
+            self.analysis.setChecked(True)
         self.refresh()
 
     def export_profile(self):

@@ -135,10 +135,11 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
     let login = mode.starts_with("login-");
     let (mode, flags) = visual::split(mode.strip_prefix("login-").unwrap_or(mode))?;
     let (mode, target) = paced_mode(mode)?;
-    let record = mode == "record" || mode.ends_with("-record");
+    let analysis = mode == "max-analysis";
+    let record = analysis || mode == "record" || mode.ends_with("-record");
     let frames_only = record && mode != "record";
     let mode = match mode {
-        "max-record" => "max",
+        "max-record" | "max-analysis" => "max",
         "play-record" => "play",
         "auto-record" => "auto",
         "base-record" => "base",
@@ -197,6 +198,9 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
     }
     if frames_only {
         cmd.arg("--env=MOCKTAIL_FRAMES_ONLY=1");
+    }
+    if analysis {
+        cmd.arg("--env=AYAZ_HOST_PROFILE=1");
     }
     if let Some(fps) = target {
         cmd.arg(format!("--env=NIGHTCAP_HOST_FPS={fps}"));

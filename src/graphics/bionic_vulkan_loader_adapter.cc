@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "etc2-submit.h"
+#include "present-profile.h"
 #include "mocktail/graphics/android_vulkan_wsi_adapter.h"
 #include "mocktail/graphics/chrome_trace_writer.h"
 #include "mocktail/graphics/frame_pacer.h"
@@ -140,6 +141,8 @@ namespace {
 using BackendWindowFn = void* (*)();
 using UsesDirectVulkanFn = bool (*)();
 using NotePresentFn = void (*)();
+using mocktail::profile::Area;
+using mocktail::profile::Scope;
 using NoteHostPresentBeginFn = void (*)();
 using NoteHostPresentEndFn = void (*)(std::int32_t);
 using NoteVulkanCallBeginFn = std::uint64_t (*)(const char*);
@@ -1244,7 +1247,9 @@ ObservedHostQueuePresent(VkQueue queue, const VkPresentInfoKHR* present_info) {
   {
     mocktail::graphics::TraceScope scope(
         mocktail::graphics::ActiveProfileTrace(), "host present", "present");
+    Scope driver(Area::Present);
     result = host_present(queue, present_info);
+    driver.Finish();
   }
   if (fps_trace) {
     PresentWaitTrace().Record(present_start_ns);
@@ -2528,6 +2533,7 @@ vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
 VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(
     VkDevice device, VkSwapchainKHR swapchain, std::uint64_t timeout,
     VkSemaphore semaphore, VkFence fence, std::uint32_t* image_index) {
+  Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkAcquireNextImageKHR");
   const PFN_vkAcquireNextImageKHR host_acquire =
       HostDispatchForDevice(device).acquire_next_image;
@@ -2539,8 +2545,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(
                                        "vkAcquireNextImageKHR", "wait");
   const bool fps_trace = FpsTraceEnabled();
   const std::uint64_t acquire_start_ns = fps_trace ? MonotonicNanos() : 0;
+  Scope driver(Area::Acquire);
   const VkResult host_result = host_acquire(
       device, swapchain, timeout, semaphore, fence, image_index);
+  driver.Finish();
   if (fps_trace) {
     AcquireWaitTrace().Record(acquire_start_ns);
   }
@@ -2554,6 +2562,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(
 VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(
     VkDevice device, const VkAcquireNextImageInfoKHR* acquire_info,
     std::uint32_t* image_index) {
+  Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkAcquireNextImage2KHR");
   const PFN_vkAcquireNextImage2KHR host_acquire =
       HostDispatchForDevice(device).acquire_next_image2;
@@ -2563,8 +2572,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(
   }
   mocktail::graphics::TraceScope scope(mocktail::graphics::ActiveProfileTrace(),
                                        "vkAcquireNextImage2KHR", "wait");
+  Scope driver(Area::Acquire);
   const VkResult host_result =
       host_acquire(device, acquire_info, image_index);
+  driver.Finish();
   NoteAcquireResult(acquire_info->swapchain, host_result, image_index);
   const VkResult result = NormalizeSwapchainResult(host_result);
   NoteSwapchainResult(result, "vkAcquireNextImage2KHR");
@@ -2575,6 +2586,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(
     VkDevice device, std::uint32_t fence_count, const VkFence* fences,
     VkBool32 wait_all, std::uint64_t timeout) {
+  Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkWaitForFences");
   const PFN_vkWaitForFences host_wait =
       HostDispatchForDevice(device).wait_for_fences;
@@ -2586,8 +2598,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(
                                        "vkWaitForFences", "wait");
   const bool fps_trace = FpsTraceEnabled();
   const std::uint64_t fence_start_ns = fps_trace ? MonotonicNanos() : 0;
+  Scope driver(Area::Fence);
   const VkResult result =
       host_wait(device, fence_count, fences, wait_all, timeout);
+  driver.Finish();
   if (fps_trace) {
     FenceWaitTrace().Record(fence_start_ns);
   }
@@ -2772,6 +2786,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphoresKHR(
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
     VkQueue queue, std::uint32_t submit_count, const VkSubmitInfo* submits,
     VkFence fence) {
+  Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit");
   const PFN_vkQueueSubmit host_submit =
       HostDispatchForQueue(queue).queue_submit;
@@ -2782,10 +2797,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
   mocktail::graphics::TraceScope scope(mocktail::graphics::ActiveProfileTrace(),
                                        "vkQueueSubmit", "submit");
   scope.Arg("submits", submit_count);
+  Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
   SubmitScratch<VkSubmitInfo> scratch;
   const VkSubmitInfo* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
+  preparation.Finish();
   const VkResult result = State().text_overlay.QueueSubmit(
       queue, submit_count, prepared, fence, host_submit);
   observation.SetResult(result);
@@ -2795,6 +2812,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
     VkQueue queue, std::uint32_t submit_count, const VkSubmitInfo2* submits,
     VkFence fence) {
+  Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit2");
   const PFN_vkQueueSubmit2 host_submit =
       HostDispatchForQueue(queue).queue_submit2;
@@ -2805,10 +2823,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
   mocktail::graphics::TraceScope scope(mocktail::graphics::ActiveProfileTrace(),
                                        "vkQueueSubmit2", "submit");
   scope.Arg("submits", submit_count);
+  Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
   SubmitScratch<VkSubmitInfo2> scratch;
   const VkSubmitInfo2* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
+  preparation.Finish();
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, host_submit);
   observation.SetResult(result);
@@ -2818,6 +2838,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
     VkQueue queue, std::uint32_t submit_count, const VkSubmitInfo2* submits,
     VkFence fence) {
+  Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit2KHR");
   const PFN_vkQueueSubmit2KHR host_submit =
       HostDispatchForQueue(queue).queue_submit2_khr;
@@ -2828,10 +2849,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
   mocktail::graphics::TraceScope scope(mocktail::graphics::ActiveProfileTrace(),
                                        "vkQueueSubmit2KHR", "submit");
   scope.Arg("submits", submit_count);
+  Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
   SubmitScratch<VkSubmitInfo2> scratch;
   const VkSubmitInfo2* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
+  preparation.Finish();
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence,
       reinterpret_cast<PFN_vkQueueSubmit2>(host_submit));
@@ -2998,6 +3021,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
 
 VKAPI_ATTR VkResult VKAPI_CALL
 vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
+  mocktail::profile::PresentBoundary();
+  Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueuePresentKHR(adapter)");
   AdapterState& state = State();
   const PFN_vkQueuePresentKHR host_present =
@@ -3009,12 +3034,14 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   if (present_info != nullptr && present_info->swapchainCount > 0) {
+    Scope pacing(Area::Pacing);
     mocktail::graphics::PaceHostFrame();
   }
   mocktail::graphics::ChromeTraceWriter* const trace =
       mocktail::graphics::ActiveProfileTrace();
   mocktail::graphics::TraceScope scope(trace, "vkQueuePresentKHR", "present");
   if (auto* frames = mocktail::graphics::ActiveFrameTrace()) {
+    Scope recording(Area::Recorder);
     RecordProfiledFrame(frames, mocktail::graphics::TraceClockNanos(),
                         trace != nullptr);
   }

@@ -4,6 +4,7 @@
 #include "mocktail/graphics/chrome_trace_writer.h"
 #include "mocktail/graphics/etc2_gpu_decoder.h"
 #include "mocktail/graphics/texture_override.h"
+#include "mocktail/host-profile.h"
 #include "texture-workers.h"
 
 #include <algorithm>
@@ -3526,6 +3527,7 @@ struct VulkanEtc2Emulation::State {
   void DecodeAndEmit(const std::vector<PendingUpload>& uploads,
                      std::uint8_t* source_base, std::uint8_t* decoded_base,
                      const std::vector<BlockCopy>& block_copies) {
+    profile::Scope texture(profile::Area::Texture);
     std::vector<EtcDecodeJob> jobs;
     jobs.reserve(uploads.size());
     std::vector<EmitJob> emit_jobs;
