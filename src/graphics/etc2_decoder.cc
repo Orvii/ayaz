@@ -10,9 +10,16 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <fstream>
 #include <limits>
 #include <mutex>
+#include <set>
+#include <string>
 #include <vector>
+
+#include <sched.h>
+
+#include "texture-workers.h"
 
 namespace mocktail::graphics {
 namespace {
@@ -321,9 +328,24 @@ namespace {
 
 // Upper bound for a band, except when a single row is wider.
 constexpr std::uint64_t kBlocksPerBand = 4096;
-// Batches smaller than a 256x256 texel image decode on the caller. Waking a
-// pooled worker costs microseconds, so the floor only has to cover that.
-constexpr std::uint64_t kParallelMinimumBlocks = 4096;
+// Require useful work for every participant before waking a helper.
+constexpr std::uint64_t kBlocksPerDecodeWorker = 1024;
+constexpr std::uint64_t kMinimumDecodeBand = 512;
+
+unsigned CountPhysicalCores(const cpu_set_t& allowed) {
+  // The first sibling identifies the core even when that CPU is disallowed.
+  std::set<unsigned> cores;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    if (!CPU_ISSET(cpu, &allowed)) continue;
+    std::ifstream topology("/sys/devices/system/cpu/cpu" +
+                           std::to_string(cpu) + "/topology/thread_siblings_list");
+    unsigned first_sibling = 0;
+    if (!(topology >> first_sibling)) return 0;
+    cores.insert(first_sibling);
+    if (cores.size() > kMaxTextureWorkers) break;
+  }
+  return static_cast<unsigned>(cores.size());
+}
 
 bool ImageFits(EtcFormat format, const std::uint8_t* source,
                std::size_t source_bytes, std::uint32_t width,
@@ -344,6 +366,22 @@ bool ImageFits(EtcFormat format, const std::uint8_t* source,
 
 }  // namespace
 
+unsigned DetectTextureWorkers(const char* value) {
+  const unsigned requested = ParseTextureWorkers(value);
+  if (requested == 1) return 1;
+
+  cpu_set_t allowed;
+  if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+    // An unknown affinity mask must not turn a restricted process loose.
+    return 1;
+  }
+  const auto logical = static_cast<unsigned>(CPU_COUNT(&allowed));
+  const unsigned physical = requested == 0 && logical > 1
+                                ? CountPhysicalCores(allowed)
+                                : 0;
+  return ResolveTextureWorkers(requested, logical, physical);
+}
+
 bool DecodeEtcImage(EtcFormat format, const std::uint8_t* source,
                     std::size_t source_bytes, std::uint32_t width,
                     std::uint32_t height, std::uint8_t* destination,
@@ -355,8 +393,20 @@ bool DecodeEtcImage(EtcFormat format, const std::uint8_t* source,
 
 namespace {
 
+void DecodeWholeJobs(EtcDecodeJob* jobs, std::size_t count) {
+  for (std::size_t i = 0; i < count; ++i) {
+    auto& job = jobs[i];
+    if (job.ok) {
+      job.ok = DecodeEtcImage(job.format, job.source, job.source_bytes,
+                              job.width, job.height, job.destination,
+                              job.destination_bytes);
+    }
+  }
+}
+
 struct DecodeBand {
   EtcDecodeJob* job;
+  std::size_t whole_jobs;
   std::uint32_t first_block_row;
   std::uint32_t block_row_count;
 };
@@ -368,10 +418,12 @@ struct DecodeBandQueue {
   void Run() {
     for (;;) {
       const std::size_t index = next.fetch_add(1, std::memory_order_relaxed);
-      if (index >= bands.size()) {
-        return;
-      }
+      if (index >= bands.size()) return;
       const DecodeBand& band = bands[index];
+      if (band.whole_jobs != 0) {
+        DecodeWholeJobs(band.job, band.whole_jobs);
+        continue;
+      }
       const EtcDecodeJob& job = *band.job;
       DecodeEtcImageBlockRows(job.format, job.source, job.source_bytes,
                               job.width, job.height, band.first_block_row,
@@ -502,36 +554,46 @@ void DecodeEtcJobs(EtcDecodeJob* jobs, std::size_t count,
     if (job.ok) total += std::uint64_t{blocks(job.width)} * blocks(job.height);
   }
   if (total == 0) return;
-  if (worker_count < 2 || total < kParallelMinimumBlocks) {
-    for (std::size_t i = 0; i < count; ++i) {
-      auto& job = jobs[i];
-      if (job.ok) {
-        job.ok = DecodeEtcImage(job.format, job.source, job.source_bytes,
-                                job.width, job.height, job.destination,
-                                job.destination_bytes);
-      }
-    }
+  const unsigned workers = TextureBatchWorkers(
+      worker_count, worker_count, total, kBlocksPerDecodeWorker);
+  if (workers == 1) {
+    DecodeWholeJobs(jobs, count);
     return;
   }
 
-  // A fixed 4096-block band left a 256x256 texture on the caller alone.
-  // Split medium textures as well, keeping enough work per helper to pay
-  // for waking it. Each worker can claim more bands as it finishes.
-  const auto workers = std::min<std::uint64_t>(worker_count, total / 1024);
-  const auto target = std::clamp<std::uint64_t>(total / (workers * 3),
-                                                512, kBlocksPerBand);
+  // Claim tiny jobs together, while still splitting a large image by rows.
+  constexpr unsigned kBandsPerWorker = 3;
+  const auto target = std::clamp<std::uint64_t>(
+      total / (workers * kBandsPerWorker), kMinimumDecodeBand, kBlocksPerBand);
   DecodeBandQueue queue;
-  queue.bands.reserve(count + total / target);
+  queue.bands.reserve(total / target + workers);
+  std::size_t first = 0;
+  std::uint64_t pending = 0;
+  const auto flush = [&](std::size_t end) {
+    if (pending != 0) queue.bands.push_back({jobs + first, end - first, 0, 0});
+    pending = 0;
+    first = end;
+  };
   for (std::size_t i = 0; i < count; ++i) {
     auto& job = jobs[i];
     if (!job.ok) continue;
+    const auto width = blocks(job.width);
     const auto height = blocks(job.height);
+    const auto work = std::uint64_t{width} * height;
+    if (work <= target) {
+      if (pending + work > target) flush(i);
+      pending += work;
+      continue;
+    }
+    flush(i);
+    first = i + 1;
     const auto rows = static_cast<std::uint32_t>(
-        std::max<std::uint64_t>(1, target / blocks(job.width)));
+        std::max<std::uint64_t>(1, target / width));
     for (std::uint32_t row = 0; row < height; row += rows) {
-      queue.bands.push_back({&job, row, std::min(rows, height - row)});
+      queue.bands.push_back({&job, 0, row, std::min(rows, height - row)});
     }
   }
+  flush(count);
   const auto threads = std::min<std::size_t>(workers, queue.bands.size());
   RunOnDecodeWorkers(
       [](void* context) { static_cast<DecodeBandQueue*>(context)->Run(); },
@@ -545,7 +607,8 @@ void RunOnDecodeWorkers(void (*run)(void*), void* context,
   }
   // The pool declines when it is already busy; the caller drains the whole
   // batch itself then, exactly as a single-threaded batch does.
-  if (!DecodePool::Instance().Run(run, context, worker_count)) {
+  if (worker_count < 2 ||
+      !DecodePool::Instance().Run(run, context, worker_count)) {
     run(context);
   }
 }

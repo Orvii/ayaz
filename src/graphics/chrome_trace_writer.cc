@@ -331,6 +331,14 @@ ChromeTraceWriter* ActiveFrameTrace() {
       return nullptr;
     }
     std::fprintf(stderr, "  [profile] writing Chrome trace to %s\n", path);
+    // Bind the panel's launch metadata to this file, even if a later launch fails.
+    constexpr std::size_t kIdLength = 32;
+    const char* id = std::getenv("AYAZ_TRACE_ID");
+    if (id != nullptr && std::strlen(id) == kIdLength &&
+        std::strspn(id, "0123456789abcdefABCDEF") == kIdLength) {
+      const std::string marker = std::string("ayaz:") + id;
+      writer->Counter(marker.c_str(), TraceClockNanos(), 1.0);
+    }
     // Leaked so threads still recording during exit never touch a destroyed
     // writer; they find it closed instead.
     static struct CloseAtExit {

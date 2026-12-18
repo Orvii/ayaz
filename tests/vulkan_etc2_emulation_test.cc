@@ -519,6 +519,7 @@ VKAPI_ATTR VkResult VKAPI_CALL FakeCreateImageView(
   return VK_SUCCESS;
 }
 
+bool g_fail_sampler = false;
 std::uint32_t g_create_sampler_calls = 0;
 std::vector<std::pair<VkSampler, VkSamplerCreateInfo>> g_created_samplers;
 std::vector<VkSampler> g_destroyed_samplers;
@@ -526,6 +527,7 @@ std::vector<VkSampler> g_destroyed_samplers;
 VKAPI_ATTR VkResult VKAPI_CALL FakeCreateSampler(
     VkDevice, const VkSamplerCreateInfo* info, const VkAllocationCallbacks*,
     VkSampler* sampler) {
+  if (g_fail_sampler) return VK_ERROR_OUT_OF_HOST_MEMORY;
   *sampler = FakeHandle<VkSampler>(0x810 + g_create_sampler_calls);
   ++g_create_sampler_calls;
   g_created_samplers.emplace_back(*sampler, *info);
@@ -549,10 +551,23 @@ VKAPI_ATTR VkResult VKAPI_CALL FakeCreateDescriptorSetLayout(
 
 // Samplers of the image descriptors each descriptor command recorded.
 std::vector<VkSampler> g_written_samplers;
+const VkWriteDescriptorSet* g_expected_single = nullptr;
 
 void RecordWrites(std::uint32_t count, const VkWriteDescriptorSet* writes) {
   if (g_quiet_barriers.load(std::memory_order_relaxed)) {
     return;
+  }
+  if (g_expected_single != nullptr) {
+    ASSERT_EQ(count, 1u);
+    ASSERT_EQ(writes->descriptorCount, 1u);
+    ASSERT_NE(writes->pImageInfo, nullptr);
+    EXPECT_EQ(writes->pNext, g_expected_single->pNext);
+    EXPECT_EQ(writes->dstBinding, g_expected_single->dstBinding);
+    EXPECT_EQ(writes->pImageInfo->imageView, g_expected_single->pImageInfo->imageView);
+    EXPECT_EQ(writes->pImageInfo->imageLayout, g_expected_single->pImageInfo->imageLayout);
+    if (writes->pImageInfo->sampler == g_expected_single->pImageInfo->sampler) {
+      EXPECT_EQ(writes, g_expected_single);
+    }
   }
   for (std::uint32_t index = 0; index < count; ++index) {
     for (std::uint32_t element = 0; element < writes[index].descriptorCount;
@@ -1005,7 +1020,54 @@ TEST(VulkanEtc2EmulationTest, UpscalesLevelZeroIntoTheTopLevel) {
   EXPECT_EQ(own->imageExtent.width, 4u);
   EXPECT_EQ(own->imageExtent.height, 4u);
   ExpectStaged(*own, level0);
+  const auto next = GreyBlock(0x42);
+  std::memcpy(g_source.data(), next.data(), next.size());
+  emulation->PrepareSubmit(&command_buffer, 1);
+  const auto updated = DecodeSquare(next.data(), next.size(), 4);
+  ASSERT_NE(updated, level0);
+  ExpectStaged(*own, updated);
+  ExpectStaged(*top, UpscaleSquare(updated, 4, 8));
   emulation->ReleaseCommandBuffer(command_buffer);
+}
+
+TEST(VulkanEtc2EmulationTest, EmitsSmallAndLargeBatchesByteForByte) {
+  const VkDevice device = FakeHandle<VkDevice>(0x51);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x251);
+  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x751);
+  auto emulation =
+      UpscalingEmulation("4", device, FakeHandle<VkPhysicalDevice>(0x52));
+  MapSource(*emulation, device, source);
+  for (std::size_t i = 0; i < g_source.size(); ++i) {
+    g_source[i] = static_cast<std::uint8_t>(i * 37 + 11);
+  }
+  for (const std::uint32_t side : {4u, 8u}) {
+    const unsigned count = side == 4 ? 2 : 8;
+    const std::size_t compressed = (side / 4) * (side / 4) * 8;
+    g_staging.fill(0xAA);
+    g_uploaded_regions.clear();
+    for (unsigned i = 0; i < count; ++i) {
+      const VkImage image = CreateEtc2Image(*emulation, device, side, 1);
+      VkBufferImageCopy region{};
+      region.bufferOffset = (i % 2) * compressed;
+      region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      region.imageExtent = {side, side, 1};
+      emulation->CmdCopyBufferToImage(device, command_buffer, source, image,
+                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                                      &region);
+    }
+    emulation->PrepareSubmit(&command_buffer, 1);
+    ASSERT_EQ(g_uploaded_regions.size(), count * 3);
+    for (std::size_t i = 0; i < g_uploaded_regions.size(); ++i) {
+      const auto& region = g_uploaded_regions[i];
+      const auto texels = DecodeSquare(
+          g_source.data() + ((i / 3) % 2) * compressed, compressed, side);
+      const auto target = 4 * side >> region.imageSubresource.mipLevel;
+      ASSERT_EQ(region.imageExtent.width, target);
+      ExpectStaged(region, target == side ? texels
+                                         : UpscaleSquare(texels, side, target));
+    }
+    emulation->ReleaseCommandBuffer(command_buffer);
+  }
 }
 
 // Level 0 uploads of one submit look up their overrides across the decode
@@ -1807,6 +1869,41 @@ TEST(VulkanEtc2EmulationTest, ShiftsClampedSamplersOnViewsWithTopLevels) {
   EXPECT_EQ(g_created_samplers.size(), 3u);
   EXPECT_EQ(images[0].sampler, clamped);
 
+  VkBaseInStructure extension{};
+  // Combined samplers ignore pBufferInfo and pTexelBufferView. Deliberately
+  // leave both uninitialized, including on the shifted update and push paths.
+  VkWriteDescriptorSet single;
+  single.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  single.pNext = &extension;
+  single.dstSet = FakeHandle<VkDescriptorSet>(0x820);
+  single.dstBinding = 7;
+  single.dstArrayElement = 0;
+  single.descriptorCount = 1;
+  single.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  const auto check_single = [&](const VkDescriptorImageInfo& info,
+                                VkSampler expected) {
+    single.pImageInfo = &info;
+    g_written_samplers.clear();
+    g_expected_single = &single;
+    emulation->UpdateDescriptorSets(device, 1, &single, 0, nullptr);
+    emulation->CmdPushDescriptorSet(device, command_buffer,
+                                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    VK_NULL_HANDLE, 0, 1, &single);
+    g_expected_single = nullptr;
+    EXPECT_EQ(g_written_samplers, (std::vector<VkSampler>{expected, expected}));
+    EXPECT_EQ(single.pImageInfo, &info);
+  };
+  check_single(images[0], shifted);
+  check_single(images[1], plain);
+  check_single(images[2], clamped);
+  EXPECT_EQ(images[0].sampler, clamped);
+  const VkSampler failed = sampler_of(2);
+  const VkDescriptorImageInfo fallback{failed, with_top, images[0].imageLayout};
+  g_fail_sampler = true;
+  check_single(fallback, failed);
+  g_fail_sampler = false;
+  emulation->DestroySampler(device, failed, nullptr);
+
   // A destroyed view is forgotten, and a destroyed sampler takes its shifted
   // copy with it.
   emulation->DestroyImageView(device, with_top, nullptr);
@@ -2054,7 +2151,8 @@ TEST(VulkanEtc2EmulationTest, DISABLED_BenchmarkDescriptorWrites) {
                           .count();
     g_quiet_barriers.store(false);
     std::printf("descriptor write, %s sampler: %.1f ns/call (2 threads)\n",
-                sampler == plain ? "plain" : "clamped", ns / kCalls);
+                sampler == plain ? "plain" : "clamped",
+                ns / (kCalls * threads.size()));
   }
 }
 

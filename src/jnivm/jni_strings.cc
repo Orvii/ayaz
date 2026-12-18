@@ -29,11 +29,14 @@ void AppendUtf8CodePoint(std::uint32_t code_point, std::string* output) {
   }
 }
 
-std::string Utf16ToUtf8(const std::vector<jchar>& utf16) {
+std::string Utf16ToUtf8(const std::vector<jchar>& utf16, bool* distinct) {
   std::string output;
   output.reserve(utf16.size());
   for (std::size_t index = 0; index < utf16.size(); ++index) {
     std::uint32_t code_point = utf16[index];
+    if (code_point == 0 || (code_point >= 0xd800 && code_point <= 0xdfff)) {
+      *distinct = true;
+    }
     if (code_point >= 0xd800 && code_point <= 0xdbff &&
         index + 1 < utf16.size() && utf16[index + 1] >= 0xdc00 &&
         utf16[index + 1] <= 0xdfff) {
@@ -141,18 +144,18 @@ std::vector<jchar> MakeUtf16Vector(const jchar* utf16, jsize length) {
 }
 
 struct PseudoStringObject : PseudoJavaObject {
-  PseudoStringObject(std::shared_ptr<Class> cls, const char* utf)
-      : PseudoJavaObject(std::move(cls)),
-        chars(ModifiedUtf8ToUtf16(utf)),
-        value(Utf16ToUtf8(chars)),
-        modified_utf8(Utf16ToModifiedUtf8(chars)) {}
+  PseudoStringObject(std::shared_ptr<Class> cls, std::vector<jchar> text)
+      : PseudoJavaObject(std::move(cls)), chars(std::move(text)) {
+    // Modified UTF-8 differs only for NUL and surrogate code units. Keep a
+    // single immutable buffer for the common case, including non-ASCII BMP.
+    bool distinct = false;
+    value = Utf16ToUtf8(chars, &distinct);
+    if (distinct) modified_utf8 = Utf16ToModifiedUtf8(chars);
+  }
 
-  PseudoStringObject(std::shared_ptr<Class> cls, const jchar* utf16,
-                     jsize length)
-      : PseudoJavaObject(std::move(cls)),
-        chars(MakeUtf16Vector(utf16, length)),
-        value(Utf16ToUtf8(chars)),
-        modified_utf8(Utf16ToModifiedUtf8(chars)) {}
+  const std::string& ModifiedUtf8() const {
+    return modified_utf8.empty() ? value : modified_utf8;
+  }
 
   std::vector<jchar> chars;
   std::string value;
@@ -181,7 +184,8 @@ static std::shared_ptr<Class> StringClass() {
 
 jstring MakeString(const char* utf) {
   std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
-  auto object = std::make_unique<PseudoStringObject>(StringClass(), utf);
+  auto object = std::make_unique<PseudoStringObject>(
+      StringClass(), ModifiedUtf8ToUtf16(utf));
   jobject handle = StoreObject(std::move(object));
   jstring str = reinterpret_cast<jstring>(handle);
   g_known_strings.insert(str);
@@ -190,8 +194,8 @@ jstring MakeString(const char* utf) {
 
 jstring MakeUtf16String(const jchar* utf16, jsize length) {
   std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
-  auto object =
-      std::make_unique<PseudoStringObject>(StringClass(), utf16, length);
+  auto object = std::make_unique<PseudoStringObject>(
+      StringClass(), MakeUtf16Vector(utf16, length));
   jobject handle = StoreObject(std::move(object));
   jstring str = reinterpret_cast<jstring>(handle);
   g_known_strings.insert(str);
@@ -294,7 +298,7 @@ const char* StringChars(jstring str) {
   if (g_known_strings.find(str) != g_known_strings.end()) {
     auto* string_object = static_cast<PseudoStringObject*>(
         PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
-    return string_object != nullptr ? string_object->modified_utf8.c_str() : "";
+    return string_object != nullptr ? string_object->ModifiedUtf8().c_str() : "";
   }
   if (!IsRawStringPointer(str)) {
     return "";
@@ -342,7 +346,7 @@ jsize StringModifiedUtf8Length(jstring str) {
     auto* string_object = static_cast<PseudoStringObject*>(
         PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
     return string_object != nullptr
-               ? static_cast<jsize>(string_object->modified_utf8.size())
+               ? static_cast<jsize>(string_object->ModifiedUtf8().size())
                : 0;
   }
   if (!IsRawStringPointer(str)) {

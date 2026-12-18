@@ -13,13 +13,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "etc2-submit.h"
 #include "mocktail/graphics/android_vulkan_wsi_adapter.h"
 #include "mocktail/graphics/chrome_trace_writer.h"
 #include "mocktail/graphics/frame_pacer.h"
@@ -968,16 +968,9 @@ bool IsGlobalAdapterProc(const char* name) {
           std::strcmp(name, "vkGetInstanceProcAddr") == 0);
 }
 
-const VkBaseInStructure* FindFeature(const void* chain, VkStructureType type) {
-  const auto* current = static_cast<const VkBaseInStructure*>(chain);
-  while (current != nullptr) {
-    if (current->sType == type) {
-      return current;
-    }
-    current = current->pNext;
-  }
-  return nullptr;
-}
+using mocktail::graphics::detail::FindFeature;
+using mocktail::graphics::detail::PrepareEtc2Submit;
+using mocktail::graphics::detail::SubmitScratch;
 
 struct EnabledDeviceFeatures {
   VkPhysicalDeviceFeatures2 root{};
@@ -1464,182 +1457,11 @@ void ReleaseEtc2PoolCommandBuffers(VkDevice device,
   }
 }
 
-// The stage the decoded staging bytes are read at. Every emulated upload is
-// a buffer-to-image copy, so the transfer stage is the earliest point the GPU
-// may touch them.
-constexpr VkPipelineStageFlags kEtc2WaitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-
-// Holds the arrays a rewritten submit points at, so they outlive the call.
-// Deques keep earlier elements addressable as later ones are appended.
-struct Etc2SubmitRewrite {
-  std::deque<std::vector<VkSemaphore>> wait_semaphores;
-  std::deque<std::vector<VkPipelineStageFlags>> wait_stages;
-  std::deque<std::vector<std::uint64_t>> wait_values;
-  std::deque<std::vector<std::uint64_t>> signal_values;
-  std::deque<VkTimelineSemaphoreSubmitInfo> timelines;
-  std::deque<std::vector<VkSemaphoreSubmitInfo>> wait_infos;
-  std::deque<std::vector<VkCommandBuffer>> command_buffers;
-  std::deque<std::vector<VkCommandBufferSubmitInfo>> command_infos;
-  std::vector<VkSubmitInfo> rewritten;
-  std::vector<VkSubmitInfo2> rewritten2;
-};
-
-// Adds each submit's decode wait to its wait list. A submit whose pNext chain
-// already sizes arrays by its own semaphore counts is decoded on this thread
-// instead: a VkTimelineSemaphoreSubmitInfo would have to be rebuilt, and a
-// VkDeviceGroupSubmitInfo's pWaitSemaphoreDeviceIndices would be left one
-// entry short of the grown wait list.
 void FinishEtc2Encoder(VkQueue queue) {
   if (State().etc2.EncoderPending()) {
     State().text_overlay.WithQueue(
         queue, [queue] { State().etc2.FinishEncoder(queue); });
   }
-}
-
-const VkSubmitInfo* PrepareEtc2Submit(VkQueue queue, std::uint32_t submit_count,
-                                      const VkSubmitInfo* submits,
-                                      Etc2SubmitRewrite* rewrite) {
-  if (submits == nullptr || submit_count == 0) {
-    return submits;
-  }
-  bool rewritten_any = false;
-  for (std::uint32_t index = 0; index < submit_count; ++index) {
-    const VkSubmitInfo& original = submits[index];
-    const bool fixed_wait_list =
-        FindFeature(original.pNext,
-                    VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) !=
-            nullptr ||
-        FindFeature(original.pNext,
-                    VK_STRUCTURE_TYPE_DEVICE_GROUP_SUBMIT_INFO) != nullptr;
-    const mocktail::graphics::Etc2SubmitWait wait = State().etc2.PrepareSubmit(
-        original.pCommandBuffers, original.commandBufferCount,
-        !fixed_wait_list, queue);
-    if (wait.semaphore == VK_NULL_HANDLE && wait.decode_commands.empty()) {
-      continue;
-    }
-    if (!rewritten_any) {
-      rewrite->rewritten.assign(submits, submits + submit_count);
-      rewritten_any = true;
-    }
-    if (!wait.decode_commands.empty()) {
-      if (FindFeature(original.pNext,
-                      VK_STRUCTURE_TYPE_DEVICE_GROUP_SUBMIT_INFO) != nullptr) {
-        std::fprintf(stderr,
-                     "  [vulkan] ETC2 GPU decode skipped for a device-group "
-                     "submit\n");
-      } else {
-        std::vector<VkCommandBuffer>& buffers =
-            rewrite->command_buffers.emplace_back(wait.decode_commands);
-        buffers.insert(buffers.end(), original.pCommandBuffers,
-                       original.pCommandBuffers + original.commandBufferCount);
-        rewrite->rewritten[index].commandBufferCount =
-            static_cast<std::uint32_t>(buffers.size());
-        rewrite->rewritten[index].pCommandBuffers = buffers.data();
-      }
-    }
-    if (wait.semaphore == VK_NULL_HANDLE) {
-      continue;
-    }
-    std::vector<VkSemaphore>& semaphores = rewrite->wait_semaphores.emplace_back(
-        original.pWaitSemaphores,
-        original.pWaitSemaphores + original.waitSemaphoreCount);
-    semaphores.push_back(wait.semaphore);
-    std::vector<VkPipelineStageFlags>& stages =
-        rewrite->wait_stages.emplace_back(
-            original.pWaitDstStageMask,
-            original.pWaitDstStageMask + original.waitSemaphoreCount);
-    stages.push_back(kEtc2WaitStage);
-    // Binary semaphores ignore their value; only the appended entry is read.
-    std::vector<std::uint64_t>& values = rewrite->wait_values.emplace_back(
-        original.waitSemaphoreCount, 0);
-    values.push_back(wait.value);
-
-    VkTimelineSemaphoreSubmitInfo& timeline =
-        rewrite->timelines.emplace_back();
-    timeline.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-    timeline.pNext = original.pNext;
-    timeline.waitSemaphoreValueCount = static_cast<std::uint32_t>(values.size());
-    timeline.pWaitSemaphoreValues = values.data();
-    if (original.signalSemaphoreCount != 0) {
-      std::vector<std::uint64_t>& signals =
-          rewrite->signal_values.emplace_back(original.signalSemaphoreCount, 0);
-      timeline.signalSemaphoreValueCount =
-          static_cast<std::uint32_t>(signals.size());
-      timeline.pSignalSemaphoreValues = signals.data();
-    }
-
-    VkSubmitInfo& target = rewrite->rewritten[index];
-    target.pNext = &timeline;
-    target.waitSemaphoreCount = static_cast<std::uint32_t>(semaphores.size());
-    target.pWaitSemaphores = semaphores.data();
-    target.pWaitDstStageMask = stages.data();
-  }
-  return rewritten_any ? rewrite->rewritten.data() : submits;
-}
-
-const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
-                                        std::uint32_t submit_count,
-                                        const VkSubmitInfo2* submits,
-                                        Etc2SubmitRewrite* rewrite) {
-  if (submits == nullptr || submit_count == 0) {
-    return submits;
-  }
-  bool rewritten_any = false;
-  for (std::uint32_t index = 0; index < submit_count; ++index) {
-    const VkSubmitInfo2& original = submits[index];
-    std::vector<VkCommandBuffer> command_buffers;
-    command_buffers.reserve(original.commandBufferInfoCount);
-    for (std::uint32_t info = 0; info < original.commandBufferInfoCount;
-         ++info) {
-      command_buffers.push_back(
-          original.pCommandBufferInfos[info].commandBuffer);
-    }
-    const mocktail::graphics::Etc2SubmitWait wait = State().etc2.PrepareSubmit(
-        command_buffers.data(),
-        static_cast<std::uint32_t>(command_buffers.size()), true, queue);
-    if (wait.semaphore == VK_NULL_HANDLE && wait.decode_commands.empty()) {
-      continue;
-    }
-    if (!rewritten_any) {
-      rewrite->rewritten2.assign(submits, submits + submit_count);
-      rewritten_any = true;
-    }
-    if (!wait.decode_commands.empty()) {
-      std::vector<VkCommandBufferSubmitInfo>& infos =
-          rewrite->command_infos.emplace_back();
-      for (VkCommandBuffer decode : wait.decode_commands) {
-        VkCommandBufferSubmitInfo info{};
-        info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
-        info.commandBuffer = decode;
-        infos.push_back(info);
-      }
-      infos.insert(infos.end(), original.pCommandBufferInfos,
-                   original.pCommandBufferInfos +
-                       original.commandBufferInfoCount);
-      rewrite->rewritten2[index].commandBufferInfoCount =
-          static_cast<std::uint32_t>(infos.size());
-      rewrite->rewritten2[index].pCommandBufferInfos = infos.data();
-    }
-    if (wait.semaphore == VK_NULL_HANDLE) {
-      continue;
-    }
-    std::vector<VkSemaphoreSubmitInfo>& waits = rewrite->wait_infos.emplace_back(
-        original.pWaitSemaphoreInfos,
-        original.pWaitSemaphoreInfos + original.waitSemaphoreInfoCount);
-    VkSemaphoreSubmitInfo decoded{};
-    decoded.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-    decoded.semaphore = wait.semaphore;
-    decoded.value = wait.value;
-    // Matches kEtc2WaitStage: the staging bytes are read by transfer
-    // commands, which includes the blits an upscaled upload records.
-    decoded.stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-    waits.push_back(decoded);
-
-    VkSubmitInfo2& target = rewrite->rewritten2[index];
-    target.waitSemaphoreInfoCount = static_cast<std::uint32_t>(waits.size());
-    target.pWaitSemaphoreInfos = waits.data();
-  }
-  return rewritten_any ? rewrite->rewritten2.data() : submits;
 }
 
 AdapterState::DeviceRecord TakeDeviceRecord(VkDevice device) {
@@ -2961,9 +2783,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
                                        "vkQueueSubmit", "submit");
   scope.Arg("submits", submit_count);
   FinishEtc2Encoder(queue);
-  Etc2SubmitRewrite rewrite;
+  SubmitScratch<VkSubmitInfo> scratch;
   const VkSubmitInfo* prepared =
-      PrepareEtc2Submit(queue, submit_count, submits, &rewrite);
+      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
   const VkResult result = State().text_overlay.QueueSubmit(
       queue, submit_count, prepared, fence, host_submit);
   observation.SetResult(result);
@@ -2984,9 +2806,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
                                        "vkQueueSubmit2", "submit");
   scope.Arg("submits", submit_count);
   FinishEtc2Encoder(queue);
-  Etc2SubmitRewrite rewrite;
+  SubmitScratch<VkSubmitInfo2> scratch;
   const VkSubmitInfo2* prepared =
-      PrepareEtc2Submit2(queue, submit_count, submits, &rewrite);
+      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, host_submit);
   observation.SetResult(result);
@@ -3007,9 +2829,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
                                        "vkQueueSubmit2KHR", "submit");
   scope.Arg("submits", submit_count);
   FinishEtc2Encoder(queue);
-  Etc2SubmitRewrite rewrite;
+  SubmitScratch<VkSubmitInfo2> scratch;
   const VkSubmitInfo2* prepared =
-      PrepareEtc2Submit2(queue, submit_count, submits, &rewrite);
+      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence,
       reinterpret_cast<PFN_vkQueueSubmit2>(host_submit));

@@ -60,8 +60,13 @@ fn delta(a: &Group, b: &Group) -> Option<u64> {
 }
 // Unlike process ticks, /proc/PID/task/TID/stat reports one thread.
 // Only compare threads present at both ends with an unchanged start time.
-fn task_snapshot(processes: &Group) -> Group {
-    let mut result = Group::new();
+#[derive(Default)]
+struct Tasks {
+    ticks: Group,
+    waits: Group,
+}
+fn task_snapshot(processes: &Group) -> Tasks {
+    let mut result = Tasks::default();
     for &(pid, _) in processes.keys() {
         let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
             continue;
@@ -74,28 +79,69 @@ fn task_snapshot(processes: &Group) -> Group {
                 .ok()
                 .and_then(|s| stat(&s))
             {
-                result.insert((tid, start), ticks);
+                let id = (tid, start);
+                result.ticks.insert(id, ticks);
+                if let Some(wait) = fs::read_to_string(task.path().join("schedstat"))
+                    .ok()
+                    .and_then(|s| s.split_whitespace().nth(1)?.parse().ok())
+                {
+                    result.waits.insert(id, wait);
+                }
             }
         }
     }
     result
 }
-fn task_usage(first: &Group, last: &Group, scale: f64) -> Option<(f64, usize)> {
-    let loads = first
-        .iter()
-        .filter_map(|(id, begin)| Some(last.get(id)?.checked_sub(*begin)? as f64 * scale));
-    let top = loads.clone().reduce(f64::max)?;
-    let busy = loads.filter(|x| *x >= 10.).count();
-    Some((top, busy))
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Threads {
+    pub hottest: f64,
+    pub busy: usize,
+    pub runnable_wait: Option<f64>,
 }
-/// Hottest Ayaz thread (% of one logical CPU) and threads using at least 10%.
-pub type Threads = Option<(f64, usize)>;
-pub fn threads_line(threads: Threads) -> String {
-    threads.map_or_else(String::new, |(top, busy)| {
-        format!("Ayaz • En yoğun iş parçacığı %{top:.1} • En az %10 kullanan {busy} iş parçacığı")
+
+// Helpers can share the executable and the name of the game's threads. Use the
+// exact same (TID, start time) for both counters, without guessing its role.
+fn task_usage(first: &Tasks, last: &Tasks, scale: f64, elapsed: Duration) -> Option<Threads> {
+    let loads = first.ticks.iter().filter_map(|(id, begin)| {
+        Some((id, last.ticks.get(id)?.checked_sub(*begin)? as f64 * scale))
+    });
+    let (id, hottest) = loads.clone().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let busy = loads.filter(|(_, x)| *x >= 10.).count();
+    Some(Threads {
+        hottest,
+        busy,
+        runnable_wait: queue_percent(
+            first.waits.get(id).copied(),
+            last.waits.get(id).copied(),
+            elapsed,
+        ),
     })
 }
-pub fn measure() -> io::Result<(Scores, Threads)> {
+
+fn queue_percent(start: Option<u64>, end: Option<u64>, elapsed: Duration) -> Option<f64> {
+    // A kernel with disabled scheduler accounting can expose a constant zero.
+    let end = end.filter(|&v| v > 0)?;
+    let diff = end.checked_sub(start?)?;
+    let percent = 100. * diff as f64 / elapsed.as_nanos() as f64;
+    (percent <= 100.).then_some(percent)
+}
+
+pub fn threads_line(threads: Option<Threads>) -> String {
+    let Some(t) = threads else {
+        return String::new();
+    };
+    let mut line = format!(
+        "Ayaz • En yoğun iş parçacığı %{:.1} • En az %10 kullanan {} iş parçacığı",
+        t.hottest, t.busy
+    );
+    if let Some(wait) = t.runnable_wait {
+        line.push_str(&format!(
+            "\nEn yoğun iş parçacığı • CPU sırası bekleme %{wait:.1}"
+        ));
+    }
+    line
+}
+pub fn measure() -> io::Result<(Scores, Option<Threads>)> {
     let output = Command::new("getconf").arg("CLK_TCK").output()?;
     let hz = String::from_utf8_lossy(&output.stdout)
         .trim()
@@ -115,9 +161,11 @@ pub fn measure() -> io::Result<(Scores, Threads)> {
         }
         prev = next;
     }
-    let scale = 100.0 / (hz as f64 * start.elapsed().as_secs_f64());
+    let elapsed = start.elapsed();
+    let scale = 100.0 / (hz as f64 * elapsed.as_secs_f64());
     let threads = if totals[0].is_some() {
-        task_usage(&first, &task_snapshot(&prev[0]), scale)
+        let last = task_snapshot(&prev[0]);
+        task_usage(&first, &last, scale, elapsed)
     } else {
         None
     };
@@ -159,13 +207,42 @@ mod tests {
     fn thread_accounting() {
         let a = Group::from([((1, 3), 0), ((2, 3), 10), ((3, 3), 0), ((4, 3), 0)]);
         let b = Group::from([((1, 3), 98), ((2, 3), 20), ((3, 3), 9), ((4, 4), 3000)]);
-        assert_eq!(task_usage(&a, &b, 1.), Some((98., 2)));
-        assert_eq!(task_usage(&a, &Group::new(), 1.), None);
+        let first = Tasks {
+            ticks: a,
+            waits: Group::from([((1, 3), 100), ((2, 3), 500)]),
+        };
+        let last = Tasks {
+            ticks: b,
+            waits: Group::from([((1, 3), 105), ((2, 3), 590)]),
+        };
+        let period = Duration::from_nanos(100);
+        assert_eq!(
+            task_usage(&first, &last, 1., period),
+            Some(Threads {
+                hottest: 98.,
+                busy: 2,
+                runnable_wait: Some(5.)
+            })
+        );
+        assert_eq!(task_usage(&first, &Tasks::default(), 1., period), None);
+    }
+    #[test]
+    fn scheduler_accounting() {
+        let period = Duration::from_nanos(1000);
+        assert_eq!(queue_percent(Some(20), Some(120), period), Some(10.));
+        for (a, b) in [
+            (None, Some(10)),
+            (Some(3), Some(2)),
+            (Some(0), Some(0)),
+            (Some(0), Some(2000)),
+        ] {
+            assert_eq!(queue_percent(a, b, period), None);
+        }
     }
     #[test]
     fn current_thread_visible() {
         let p = Group::from([((std::process::id(), 0), 0)]);
-        assert!(!task_snapshot(&p).is_empty());
+        assert!(!task_snapshot(&p).ticks.is_empty());
     }
     #[test]
     fn groups() {

@@ -297,7 +297,9 @@ bool IsDisabledEnv(const char* name) {
 }
 
 bool WindowStatePersistenceSuppressed() {
-  return IsEnabledEnv("MOCKTAIL_RESIZE_READINESS") ||
+  // A nested compositor's temporary geometry must not replace the desktop layout.
+  return IsEnabledEnv("AYAZ_TRANSIENT_WINDOW") ||
+         IsEnabledEnv("MOCKTAIL_RESIZE_READINESS") ||
          IsEnabledEnv("MOCKTAIL_FULLSCREEN_READINESS") ||
          IsEnabledEnv("MOCKTAIL_INPUT_READINESS") ||
          IsEnabledEnv("MOCKTAIL_AUTO_EXIT_AFTER_PRESENT_MS");

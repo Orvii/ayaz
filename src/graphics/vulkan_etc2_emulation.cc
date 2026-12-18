@@ -4,6 +4,7 @@
 #include "mocktail/graphics/chrome_trace_writer.h"
 #include "mocktail/graphics/etc2_gpu_decoder.h"
 #include "mocktail/graphics/texture_override.h"
+#include "texture-workers.h"
 
 #include <algorithm>
 #include <limits>
@@ -303,14 +304,14 @@ VkDeviceSize HostTextureBytes(EtcFormat format, const VkImageCreateInfo& info,
 }
 
 bool ShouldLog(std::atomic<unsigned>* counter, unsigned limit) {
-  return counter->fetch_add(1, std::memory_order_relaxed) < limit;
+  // Once saturated, the render and upload threads can share a read-only line.
+  return counter->load(std::memory_order_relaxed) < limit &&
+         counter->fetch_add(1, std::memory_order_relaxed) < limit;
 }
 
-// Decode threads for one submit, the submitting thread included. Half the
-// host's hardware threads, at most 8, leave cores for the game's own threads.
+// Initialize on the decode path, after the host has configured affinity.
 unsigned DecodeWorkerCount() {
-  static const unsigned count =
-      std::min(8U, std::max(1U, std::thread::hardware_concurrency() / 2));
+  static const unsigned count = DetectTextureWorkers(std::getenv("AYAZ_TEXTURE_WORKERS"));
   return count;
 }
 
@@ -1721,12 +1722,18 @@ struct VulkanEtc2Emulation::State {
            bound_logs.load(std::memory_order_relaxed) < kBoundLogs;
   }
 
-  // The application's writes, or a copy in `scratch` whose combined image
-  // samplers on views with top levels use shifted samplers.
+  struct DescriptorScratch {
+    VkWriteDescriptorSet single;
+    VkDescriptorImageInfo image;
+    std::vector<VkWriteDescriptorSet> writes;
+    std::vector<std::vector<VkDescriptorImageInfo>> images;
+  };
+
+  // Keep patched pointers alive until the host call returns, including when
+  // another descriptor update is recorded concurrently or reentrantly.
   const VkWriteDescriptorSet* ShiftWriteSamplers(
       std::uint32_t count, const VkWriteDescriptorSet* writes,
-      std::vector<VkWriteDescriptorSet>* scratch,
-      std::vector<std::vector<VkDescriptorImageInfo>>* images) {
+      DescriptorScratch& storage) {
     if (count == 0 || writes == nullptr ||
         (!pairs_possible.load(std::memory_order_acquire) && !NotingBinds())) {
       return writes;
@@ -1750,6 +1757,15 @@ struct VulkanEtc2Emulation::State {
         if (shifted == info.sampler) {
           continue;
         }
+        if (count == 1 && write.descriptorCount == 1) {
+          // Vulkan permits ignored descriptor fields to be indeterminate.
+          // Copy the representations without evaluating unused pointers.
+          std::memcpy(&storage.image, &info, sizeof(info));
+          storage.image.sampler = shifted;
+          std::memcpy(&storage.single, &write, sizeof(write));
+          storage.single.pImageInfo = &storage.image;
+          return &storage.single;
+        }
         if (patched.empty()) {
           patched.assign(write.pImageInfo,
                          write.pImageInfo + write.descriptorCount);
@@ -1759,15 +1775,14 @@ struct VulkanEtc2Emulation::State {
       if (patched.empty()) {
         continue;
       }
-      if (scratch->empty()) {
-        scratch->assign(writes, writes + count);
-        // Patched infos are pointed at, so they must not move.
-        images->reserve(count);
+      if (storage.writes.empty()) {
+        storage.writes.assign(writes, writes + count);
+        storage.images.reserve(count);
       }
-      images->push_back(std::move(patched));
-      (*scratch)[index].pImageInfo = images->back().data();
+      storage.images.push_back(std::move(patched));
+      storage.writes[index].pImageInfo = storage.images.back().data();
     }
-    return scratch->empty() ? writes : scratch->data();
+    return storage.writes.empty() ? writes : storage.writes.data();
   }
 
   // The application's template data, or a copy in `scratch` with shifted
@@ -2415,6 +2430,12 @@ struct VulkanEtc2Emulation::State {
     if (jobs.empty()) {
       return;
     }
+    if (jobs.size() == 1) {
+      const EmitJob& job = jobs.front();
+      EmitUpload(*job.upload, job.compressed, job.decoded,
+                 job.picked ? &job.replacement : nullptr);
+      return;
+    }
     // DecodeAndEmit keeps uploads that share kept blocks in separate
     // batches, so a batch needs no order of its own.
     std::vector<EmitJob> level_zero;
@@ -2479,14 +2500,40 @@ struct VulkanEtc2Emulation::State {
     if (jobs.empty()) {
       return;
     }
+    // Memcpy needs more bytes per wake than a CPU resample. Estimate the
+    // regular CPU path only; keep the existing scheduling for other paths.
+    constexpr std::uint64_t kCopyBytesPerWorker = 64 * 1024;
+    constexpr std::uint64_t kScaleBytesPerWorker = 4 * 1024;
+    std::uint64_t work = 0;
+    bool regular = worker_count > 1;
+    for (const EmitJob& job : jobs) {
+      const PendingUpload& upload = *job.upload;
+      if (overrides.enabled() || upload.keep_only || upload.widened ||
+          upload.scale_row_blocks != 0) {
+        regular = false;
+        break;
+      }
+      work += upload.target_bytes *
+              (upload.scale > 1 ? kCopyBytesPerWorker / kScaleBytesPerWorker
+                                : 1);
+    }
+    const unsigned threads = regular
+        ? TextureBatchWorkers(worker_count, jobs.size(), work,
+                              kCopyBytesPerWorker)
+        : static_cast<unsigned>(std::min<std::size_t>(worker_count, jobs.size()));
+    if (threads <= 1) {
+      for (const EmitJob& job : jobs) {
+        EmitUpload(*job.upload, job.compressed, job.decoded,
+                   job.picked ? &job.replacement : nullptr);
+      }
+      return;
+    }
     EmitQueue queue;
     queue.state = this;
     queue.jobs = std::move(jobs);
-    const std::size_t threads =
-        std::min<std::size_t>(std::max(worker_count, 1U), queue.jobs.size());
     RunOnDecodeWorkers(
         [](void* context) { static_cast<EmitQueue*>(context)->Run(); }, &queue,
-        static_cast<unsigned>(threads));
+        threads);
   }
 
   VkDeviceSize MaxGpuStagingBytes() const {
@@ -3480,6 +3527,9 @@ struct VulkanEtc2Emulation::State {
                      std::uint8_t* source_base, std::uint8_t* decoded_base,
                      const std::vector<BlockCopy>& block_copies) {
     std::vector<EtcDecodeJob> jobs;
+    jobs.reserve(uploads.size());
+    std::vector<EmitJob> emit_jobs;
+    emit_jobs.reserve(uploads.size());
     VkDeviceSize compressed_offset = 0;
     VkDeviceSize decoded_offset = 0;
     for (const PendingUpload& upload : uploads) {
@@ -3491,7 +3541,29 @@ struct VulkanEtc2Emulation::State {
       // override dump still reads the region.
       const bool decodes = upload.scale_row_blocks == 0 && !upload.keep_only &&
                            !(upload.widened && !overrides.enabled());
-      for (std::uint32_t layer = 0; decodes && layer < upload.layers;
+      EmitJob emit;
+      emit.upload = &upload;
+      emit.compressed = source;
+      emit.decoded = decoded;
+      // Consecutive synthetic top levels normally consume the same level 0.
+      // Compare the packed snapshot, not a mutable buffer handle. Never reuse
+      // across submits, partial updates, overrides, layers or format changes.
+      if (decodes && upload.top_level && upload.full_mip && !upload.widened &&
+          upload.layers == 1 && !overrides.enabled() && !emit_jobs.empty()) {
+        const EmitJob& prior = emit_jobs.back();
+        const PendingUpload& from = *prior.upload;
+        if (!from.keep_only && from.scale_row_blocks == 0 && !from.widened &&
+            from.full_mip && from.layers == 1 && from.image == upload.image &&
+            from.mip_level == 0 && from.format == upload.format &&
+            from.width == upload.width && from.height == upload.height &&
+            from.decoded == upload.decoded && from.compressed == upload.compressed &&
+            std::memcmp(prior.compressed, source, upload.compressed) == 0) {
+          emit.decoded = prior.decoded;
+        }
+      }
+      const bool needs_decode = decodes && emit.decoded == decoded;
+      emit_jobs.push_back(std::move(emit));
+      for (std::uint32_t layer = 0; needs_decode && layer < upload.layers;
            ++layer) {
         EtcDecodeJob job;
         job.format = upload.format;
@@ -3516,29 +3588,18 @@ struct VulkanEtc2Emulation::State {
         LogFailure("could not decode an upload layer");
       }
     }
-    compressed_offset = 0;
-    decoded_offset = 0;
-    std::vector<EmitJob> emit_jobs;
-    emit_jobs.reserve(uploads.size());
-    for (const PendingUpload& upload : uploads) {
-      EmitJob job;
-      job.upload = &upload;
-      job.compressed = source_base + compressed_offset;
-      job.decoded = decoded_base + decoded_offset;
-      emit_jobs.push_back(std::move(job));
-      compressed_offset += upload.compressed;
-      decoded_offset += upload.decoded;
-    }
     // Uploads emit across the workers in runs. A run never holds two writers
     // of one mip's kept blocks, or a writer and a reader, and a copy that
     // touches a mip the run writes waits for it.
     const auto by_order = [](const auto& a, const auto& b) {
       return a.order < b.order;
     };
-    std::stable_sort(emit_jobs.begin(), emit_jobs.end(),
-                     [&](const EmitJob& a, const EmitJob& b) {
-                       return by_order(*a.upload, *b.upload);
-                     });
+    const auto earlier = [&](const EmitJob& a, const EmitJob& b) {
+      return by_order(*a.upload, *b.upload);
+    };
+    if (!std::is_sorted(emit_jobs.begin(), emit_jobs.end(), earlier)) {
+      std::stable_sort(emit_jobs.begin(), emit_jobs.end(), earlier);
+    }
     // Level 0 picks the override its image's other mips are resampled from,
     // so every level 0 of the submit picks first, as when one batch emitted
     // them all ahead of the rest; runs could otherwise reorder them.
@@ -4656,11 +4717,10 @@ void VulkanEtc2Emulation::UpdateDescriptorSets(
   if (dev == nullptr || dev->update_descriptor_sets == nullptr) {
     return;
   }
-  std::vector<VkWriteDescriptorSet> scratch;
-  std::vector<std::vector<VkDescriptorImageInfo>> images;
+  State::DescriptorScratch scratch;
   dev->update_descriptor_sets(
       device, write_count,
-      state_->ShiftWriteSamplers(write_count, writes, &scratch, &images),
+      state_->ShiftWriteSamplers(write_count, writes, scratch),
       copy_count, copies);
 }
 
@@ -4673,11 +4733,10 @@ void VulkanEtc2Emulation::CmdPushDescriptorSet(
   if (dev == nullptr || dev->push_descriptor_set == nullptr) {
     return;
   }
-  std::vector<VkWriteDescriptorSet> scratch;
-  std::vector<std::vector<VkDescriptorImageInfo>> images;
+  State::DescriptorScratch scratch;
   dev->push_descriptor_set(
       command_buffer, bind_point, layout, set, write_count,
-      state_->ShiftWriteSamplers(write_count, writes, &scratch, &images));
+      state_->ShiftWriteSamplers(write_count, writes, scratch));
 }
 
 namespace {

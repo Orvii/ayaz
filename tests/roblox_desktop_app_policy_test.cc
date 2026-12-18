@@ -268,7 +268,7 @@ TEST(RobloxDesktopAppPolicyTest, DefaultsDesktopFlyoutSidePanelUnlessOverridden)
             "0");
 }
 
-TEST(RobloxDesktopAppPolicyTest, DisablesDynamicResolutionUnlessOverridden) {
+TEST(RobloxDesktopAppPolicyTest, LeavesDynamicResolutionToTheClient) {
   const std::string policy =
       nlohmann::json({{"PlatformGroup", "Desktop"}}).dump();
   std::string merged;
@@ -276,7 +276,7 @@ TEST(RobloxDesktopAppPolicyTest, DisablesDynamicResolutionUnlessOverridden) {
   ASSERT_TRUE(MergeDesktopAppPolicyClientSettingsOverride(policy, "{}", &merged,
                                                           &error))
       << error;
-  EXPECT_EQ(nlohmann::json::parse(merged)["FFlagDebugDisableDRS"], "True");
+  EXPECT_FALSE(nlohmann::json::parse(merged).contains("FFlagDebugDisableDRS"));
 
   ASSERT_TRUE(MergeDesktopAppPolicyClientSettingsOverride(
       policy, R"({"FFlagDebugDisableDRS":"False"})", &merged, &error))
