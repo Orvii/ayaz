@@ -8,6 +8,7 @@ Release notes on GitHub are taken from the matching section here.
 ### Performance
 
 - Reduced JNI Allocations
+- Reduced CPU and GPU gatherings
 
 ### Build
 

@@ -1360,7 +1360,7 @@ target_include_directories(vulkan_etc2_emulation_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(vulkan_etc2_emulation_test PRIVATE GTest::gtest_main
-  Threads::Threads PkgConfig::LIBPNG)
+  Threads::Threads PkgConfig::LIBPNG Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_etc2_emulation_test)
 
 add_executable(vulkan_etc2_gpu_emulation_test
