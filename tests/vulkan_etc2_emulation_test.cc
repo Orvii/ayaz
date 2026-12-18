@@ -2062,6 +2062,85 @@ TEST(VulkanEtc2EmulationTest, BarriersFollowADeviceRegisteredAgain) {
   EXPECT_EQ(record(), 1u);
 }
 
+// Another command buffer owns a pending texture upload. Most submits still
+// have no work for the emulation, even though HasCommands() is true.
+TEST(VulkanEtc2EmulationTest, UnrelatedSubmitsLeaveTrackedUploadsIntact) {
+  const VkDevice device = FakeHandle<VkDevice>(0x29);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x229);
+  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x729);
+  for (std::size_t index = 0; index < 32; ++index) {
+    g_source[index] = static_cast<std::uint8_t>(index * 37 + 11);
+  }
+  const char* upscale = "1";
+  auto emulation =
+      UpscalingEmulation(upscale, device, FakeHandle<VkPhysicalDevice>(0x39));
+  const VkImage image = CreateEtc2Image(*emulation, device, 8, 1);
+  MapSource(*emulation, device, source);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageExtent = {8, 8, 1};
+  emulation->CmdCopyBufferToImage(device, command_buffer, source, image,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                                  &region);
+  ASSERT_TRUE(emulation->HasCommands());
+  std::array<VkCommandBuffer, 32> unrelated{};
+  for (std::size_t i = 0; i < unrelated.size(); ++i) {
+    unrelated[i] = FakeHandle<VkCommandBuffer>(0x900 + i);
+  }
+  const auto wait =
+      emulation->PrepareSubmit(unrelated.data(), unrelated.size());
+  EXPECT_EQ(wait.semaphore, VK_NULL_HANDLE);
+  EXPECT_TRUE(wait.decode_commands.empty());
+  EXPECT_TRUE(emulation->HasCommands());
+  std::array<std::uint8_t, 8> block{0x81, 0x81, 0x81, 0x02, 0, 0, 0, 0};
+  std::memcpy(g_source.data(), block.data(), block.size());
+  unrelated[unrelated.size() / 2] = command_buffer;
+  emulation->PrepareSubmit(unrelated.data(), unrelated.size());
+  EXPECT_EQ(g_staging[0], 134);
+  emulation->ReleaseCommandBuffer(command_buffer);
+  EXPECT_FALSE(emulation->HasCommands());
+}
+
+TEST(VulkanEtc2EmulationTest, DISABLED_BenchmarkUnrelatedSubmits) {
+  const VkDevice device = FakeHandle<VkDevice>(0x29);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x229);
+  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x729);
+  for (std::size_t index = 0; index < 32; ++index) {
+    g_source[index] = static_cast<std::uint8_t>(index * 37 + 11);
+  }
+  const char* upscale = "1";
+  auto emulation =
+      UpscalingEmulation(upscale, device, FakeHandle<VkPhysicalDevice>(0x39));
+  const VkImage image = CreateEtc2Image(*emulation, device, 8, 1);
+  MapSource(*emulation, device, source);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageExtent = {8, 8, 1};
+  emulation->CmdCopyBufferToImage(device, command_buffer, source, image,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                                  &region);
+  ASSERT_TRUE(emulation->HasCommands());
+  std::array<VkCommandBuffer, 32> unrelated{};
+  for (std::size_t i = 0; i < unrelated.size(); ++i) {
+    unrelated[i] = FakeHandle<VkCommandBuffer>(0x900 + i);
+  }
+  constexpr int kCalls = 300000;
+  for (const unsigned count : {1u, 8u, 32u}) {
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < kCalls; ++i) {
+      const auto wait = emulation->PrepareSubmit(unrelated.data(), count);
+      if (wait.semaphore || !wait.decode_commands.empty()) FAIL();
+    }
+    const double ns = std::chrono::duration<double, std::nano>(
+                          std::chrono::steady_clock::now() - start)
+                          .count();
+    std::printf("unrelated %u buffers %.2f ns/submit\n", count, ns / kCalls);
+  }
+  emulation->PrepareSubmit(&command_buffer, 1);
+  emulation->ReleaseCommandBuffer(command_buffer);
+  EXPECT_FALSE(emulation->HasCommands());
+}
+
 // Run with --gtest_also_run_disabled_tests. CPU cost of level-0 uploads into
 // a 4x upscaled 8x8 image, which also fill its two top levels.
 TEST(VulkanEtc2EmulationTest, DISABLED_BenchmarkUpscaledUploads) {

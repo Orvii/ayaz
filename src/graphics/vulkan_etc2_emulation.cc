@@ -3262,60 +3262,62 @@ struct VulkanEtc2Emulation::State {
     return command_buffer;
   }
 
-  std::vector<VkCommandBuffer> GpuDecodeCommands(
+  // The caller holds mutex across both GPU collection and CPU gathering.
+  // A miss here skips the second traversal, including unrelated submissions
+  // while a different thread still owns staged texture uploads.
+  bool CollectGpuDecodesLocked(
       const VkCommandBuffer* command_buffers, std::uint32_t count,
-      VkQueue queue) {
-    std::vector<VkCommandBuffer> out;
+      VkQueue queue, std::vector<VkCommandBuffer>& out) {
+    bool cpu_work = false;
     ChromeTraceWriter* const trace = ActiveProfileTrace();
     const std::uint64_t start_ns = trace != nullptr ? TraceClockNanos() : 0;
     std::int64_t uploads = 0;
     std::int64_t compressed_bytes = 0;
     std::int64_t decoded_bytes = 0;
     std::int64_t recorded_buffers = 0;
-    std::lock_guard<std::mutex> lock(mutex);
     const auto queue_record = queue_families.find(queue);
-    const auto add = [&](VkCommandBuffer command_buffer) {
-      const auto record = commands.find(command_buffer);
-      if (record == commands.end() || record->second.gpu_uploads.empty()) {
-        return;
-      }
+    const auto add = [&](CommandRecord& record) {
+      cpu_work |= !record.uploads.empty() || !record.block_copies.empty();
+      if (record.gpu_uploads.empty()) return;
       if (queue_record == queue_families.end()) {
         LogFailure("GPU-decoded upload submitted to an unknown queue");
         return;
       }
-      for (const GpuUpload& upload : record->second.gpu_uploads) {
-        ++uploads;
-        compressed_bytes += static_cast<std::int64_t>(upload.source_span);
-        decoded_bytes += static_cast<std::int64_t>(Etc2GpuOutputBytes(upload.job));
+      if (trace != nullptr) {
+        for (const GpuUpload& upload : record.gpu_uploads) {
+          ++uploads;
+          compressed_bytes += static_cast<std::int64_t>(upload.source_span);
+          decoded_bytes += static_cast<std::int64_t>(Etc2GpuOutputBytes(upload.job));
+        }
       }
       const std::uint32_t family = queue_record->second.family;
-      for (const DecodeCommands& recorded : record->second.decode_commands) {
+      for (const DecodeCommands& recorded : record.decode_commands) {
         if (recorded.family == family) {
           out.push_back(recorded.buffer);
           return;
         }
       }
       ++recorded_buffers;
-      const VkDevice device = record->second.gpu_uploads.front().device;
+      const VkDevice device = record.gpu_uploads.front().device;
       const HostDevice* dev = Find(device);
       const VkCommandBuffer recorded =
           dev == nullptr ? VK_NULL_HANDLE
                          : RecordDecodeCommands(*dev, family,
-                                                record->second.gpu_uploads);
+                                                record.gpu_uploads);
       if (recorded == VK_NULL_HANDLE) {
         LogFailure("could not record the GPU decode commands");
         return;
       }
-      record->second.decode_commands.push_back({device, family, recorded});
+      record.decode_commands.push_back({device, family, recorded});
       out.push_back(recorded);
     };
     for (std::uint32_t index = 0; index < count; ++index) {
-      add(command_buffers[index]);
       const auto record = commands.find(command_buffers[index]);
-      if (record != commands.end()) {
-        for (VkCommandBuffer secondary : record->second.secondaries) {
-          add(secondary);
-        }
+      if (record == commands.end()) continue;
+      add(record->second);
+      for (VkCommandBuffer secondary : record->second.secondaries) {
+        const auto child = commands.find(secondary);
+        if (child != commands.end()) add(child->second);
       }
     }
     if (trace != nullptr && uploads > 0) {
@@ -3325,7 +3327,7 @@ struct VulkanEtc2Emulation::State {
                     {"decoded_bytes", decoded_bytes},
                     {"recorded", recorded_buffers}});
     }
-    return out;
+    return cpu_work;
   }
 
   void FreeDecodeCommands(const std::vector<DecodeCommands>& doomed) {
@@ -6205,8 +6207,6 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       !state_->has_commands.load(std::memory_order_acquire)) {
     return result;
   }
-  result.decode_commands =
-      state_->GpuDecodeCommands(command_buffers, count, queue);
   struct Work {
     PendingUpload upload;
     std::uint8_t* source = nullptr;
@@ -6220,18 +6220,18 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
   std::uint64_t submit_order = 0;
   {
     std::lock_guard<std::mutex> lock(state_->mutex);
+    if (!state_->CollectGpuDecodesLocked(command_buffers, count, queue,
+                                         result.decode_commands)) {
+      return result;
+    }
     // A secondary's orders sit where vkCmdExecuteCommands recorded it.
-    auto collect = [this, &work, &block_copies](VkCommandBuffer command_buffer,
+    auto collect = [this, &work, &block_copies](const CommandRecord& record,
                                                 std::uint64_t base) {
-      const auto record = state_->commands.find(command_buffer);
-      if (record == state_->commands.end()) {
-        return;
-      }
-      for (const BlockCopy& copy : record->second.block_copies) {
+      for (const BlockCopy& copy : record.block_copies) {
         block_copies.push_back(copy);
         block_copies.back().order += base;
       }
-      for (const PendingUpload& upload : record->second.uploads) {
+      for (const PendingUpload& upload : record.uploads) {
         const auto binding = state_->buffers.find(upload.source);
         if (binding == state_->buffers.end()) {
           LogFailure("upload source buffer has no tracked memory binding");
@@ -6279,12 +6279,14 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       }
       const std::uint64_t base = submit_order;
       submit_order += record->second.next_order;
-      collect(command_buffers[index], base);
+      collect(record->second, base);
       const CommandRecord& primary = record->second;
       for (std::size_t inner = 0; inner < primary.secondaries.size();
            ++inner) {
-        collect(primary.secondaries[inner],
-                base + primary.secondary_orders[inner]);
+        const auto child = state_->commands.find(primary.secondaries[inner]);
+        if (child != state_->commands.end()) {
+          collect(child->second, base + primary.secondary_orders[inner]);
+        }
       }
     }
   }
