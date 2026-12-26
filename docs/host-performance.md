@@ -18,6 +18,15 @@ The independent **Texture quality preset** uses the selected profile's defaults 
 
 The experimental **ETC2 decode subgroup** opt-in can request Wave32 for Ayaz's own decoder on compatible desktop Vulkan devices, including VR-enabled builds running without an active XR backend. XR-owned devices retain the original device creation path and driver-default subgroup policy.
 
+For Intel Haswell GPUs, Ayaz defaults to CPU ETC2/EAC decoding as a
+compatibility mitigation for [#28](https://github.com/Orvii/ayaz/issues/28).
+This also suppresses optional Wave32 setup. Native ETC2 support and the
+existing BC encoder exclusion are unchanged. Other GPU families retain the
+previous decode policy. `MOCKTAIL_ETC2_GPU_DECODE=0` still forces CPU decode;
+exact `1` opts into GPU decoding on Haswell for diagnosis only and may cause
+device loss. The mitigation still needs validation on affected hardware; it
+is not a measured performance improvement or a proven driver fix.
+
 The old `nightcap-perf` launcher and its commands are gone. [native-launcher-migration.md](native-launcher-migration.md) lists what was ported and what was not.
 
 ## Evidence

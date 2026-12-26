@@ -104,6 +104,52 @@ TEST(VulkanEtc2EmulationTest, SkipsGpuBcTranscodeOnSoftwareAndHasvkIntel) {
   }
 }
 
+TEST(VulkanEtc2EmulationTest, HaswellGpuDecodeDefaultsToCpu) {
+  VkPhysicalDeviceProperties properties{};
+  properties.vendorID = 0x8086;
+  properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  for (const auto id : {0x0402u, 0x0412u, 0x0a16u, 0x0c22u, 0x0d26u}) {
+    SCOPED_TRACE(id);
+    properties.deviceID = id;
+    for (const auto version : {VK_API_VERSION_1_2, VK_API_VERSION_1_3}) {
+      properties.apiVersion = version;
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, nullptr),
+                Etc2GpuDecodePolicy::kHaswellCpuFallback);
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, ""),
+                Etc2GpuDecodePolicy::kHaswellCpuFallback);
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "invalid"),
+                Etc2GpuDecodePolicy::kHaswellCpuFallback);
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "0"),
+                Etc2GpuDecodePolicy::kDisabledByEnvironment);
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "1"),
+                Etc2GpuDecodePolicy::kEnabled);
+      EXPECT_FALSE(GpuBcTranscodeSupported(properties));
+    }
+  }
+}
+
+TEST(VulkanEtc2EmulationTest, HaswellGpuDecodePolicyLeavesOtherDevicesUnchanged) {
+  VkPhysicalDeviceProperties properties{};
+  for (const auto& ids : std::array<std::array<std::uint32_t, 2>, 9>{{
+           {0x8086, 0x0162}, {0x8086, 0x0f31}, {0x8086, 0x22b0},
+           {0x8086, 0x1616}, {0x8086, 0x1916}, {0x8086, 0x56a0},
+           {0x1002, 0x0402}, {0x10de, 0x0402}, {0x10005, 0x0000},
+       }}) {
+    SCOPED_TRACE(ids[0]);
+    SCOPED_TRACE(ids[1]);
+    properties.vendorID = ids[0];
+    properties.deviceID = ids[1];
+    EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, nullptr),
+              Etc2GpuDecodePolicy::kEnabled);
+    EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, ""),
+              Etc2GpuDecodePolicy::kEnabled);
+    EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "0"),
+              Etc2GpuDecodePolicy::kDisabledByEnvironment);
+    EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "1"),
+              Etc2GpuDecodePolicy::kEnabled);
+  }
+}
+
 TEST(VulkanEtc2EmulationTest, ParsesSmallTextureUpscale) {
   EXPECT_EQ(SmallTextureUpscale(nullptr), 4u);
   EXPECT_EQ(SmallTextureUpscale(""), 4u);
@@ -3487,6 +3533,38 @@ TEST(VulkanEtc2EmulationTest, MakesStagingBeforeTheFirstUpload) {
   emulation.DestroyDevice(device);
   EXPECT_EQ(g_create_buffer_calls, 1u);
   EXPECT_EQ(g_destroy_buffer_calls, 1u);
+}
+
+TEST(VulkanEtc2EmulationTest, HaswellFallbackKeepsCpuStagingAndDecodes) {
+  const VkDevice device = FakeHandle<VkDevice>(0x90);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x290);
+  const VkDeviceMemory source_memory = FakeHandle<VkDeviceMemory>(kSourceMemory);
+  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x790);
+  g_source.fill(0);
+  g_staging.fill(0xAA);
+  ResetSignalledValues();
+  VulkanEtc2Emulation emulation;
+  emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x91), true,
+                           HostVisibleMemory(), FakeGetDeviceProcAddr, true);
+  VkPhysicalDeviceProperties properties{};
+  properties.vendorID = 0x8086;
+  properties.deviceID = 0x0402;
+  ::testing::internal::CaptureStderr();
+  const bool enabled = emulation.EnableGpuDecode(
+      device, FakeHandle<VkQueue>(0x92), 0,
+      SelectEtc2GpuDecodePolicy(properties, nullptr));
+  const std::string log = ::testing::internal::GetCapturedStderr();
+  EXPECT_FALSE(enabled);
+  EXPECT_NE(log.find("ETC2 GPU decode off on Haswell"), std::string::npos)
+      << log;
+  RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
+  const Etc2SubmitWait wait =
+      emulation.PrepareSubmit(&command_buffer, 1, true);
+  ASSERT_NE(wait.semaphore, VK_NULL_HANDLE);
+  ASSERT_TRUE(WaitForSignalled(wait.value));
+  emulation.ReleaseCommandBuffer(command_buffer);
+  EXPECT_EQ(g_staging[0], 134);
+  emulation.DestroyDevice(device);
 }
 
 TEST(VulkanEtc2EmulationTest, ReleasingOtherMemoryDoesNotWaitForDecodes) {

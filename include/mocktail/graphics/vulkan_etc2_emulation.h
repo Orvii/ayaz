@@ -64,6 +64,17 @@ bool Etc2BcTranscodeEnabled(const char* value);
 // driver, are skipped with it, matched by PCI ID.
 bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties);
 
+// Independent of the BC encoder policy: only Haswell defaults to CPU ETC2
+// decode (#28). "0" disables GPU decode everywhere; exact "1" explicitly
+// opts into the existing GPU decoder on Haswell for diagnostic use.
+enum class Etc2GpuDecodePolicy {
+  kEnabled,
+  kDisabledByEnvironment,
+  kHaswellCpuFallback,
+};
+Etc2GpuDecodePolicy SelectEtc2GpuDecodePolicy(
+    const VkPhysicalDeviceProperties& properties, const char* value);
+
 // Factor for ETC2 colour images up to kSmallTextureMaxExtent: 1 leaves them;
 // 2, 4 or 8 add log2(factor) levels above the image's own, upscaled from
 // level 0. 4 unless MOCKTAIL_SMALL_TEXTURE_UPSCALE holds a number, which is
@@ -178,8 +189,9 @@ class VulkanEtc2Emulation final {
 
   void RegisterQueue(VkDevice device, VkQueue queue,
                      std::uint32_t queue_family);
-  bool EnableGpuDecode(VkDevice device, VkQueue queue,
-                       std::uint32_t queue_family);
+  bool EnableGpuDecode(
+      VkDevice device, VkQueue queue, std::uint32_t queue_family,
+      Etc2GpuDecodePolicy policy = Etc2GpuDecodePolicy::kEnabled);
   void SetEncoderBuildWait(std::chrono::milliseconds wait);
   bool EncoderPending() const;
   bool EncoderBuilding(VkDevice device);
