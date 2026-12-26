@@ -3089,16 +3089,21 @@ TEST(VulkanEtc2EmulationTest, CachedMappedUploadPreservesBytesAndLifetime) {
     allocation.memoryTypeIndex = 0;
     allocation.allocationSize = g_source.size();
     emulation.TrackAllocation(device, &allocation, source_memory);
-    RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
-    const auto wait = emulation.PrepareSubmit(&command_buffer, 1, async);
-    EXPECT_EQ(wait.semaphore != VK_NULL_HANDLE, async);
-    emulation.UnmapMemory(device, source_memory);
-    EXPECT_EQ(g_staging[0], 134);
-    if (async) {
-      ASSERT_FALSE(SignalledValues().empty());
-      EXPECT_GE(SignalledValues().back(), wait.value);
+    // Exercise both a fresh batch and a recycled one; neither may read from
+    // unallocated/stale scratch storage on the cached direct-source path.
+    for (int iteration = 0; iteration < 2; ++iteration) {
+      g_staging.fill(0xAA);
+      RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
+      const auto wait = emulation.PrepareSubmit(&command_buffer, 1, async);
+      EXPECT_EQ(wait.semaphore != VK_NULL_HANDLE, async);
+      emulation.UnmapMemory(device, source_memory);
+      EXPECT_EQ(g_staging[0], 134);
+      if (async) {
+        ASSERT_FALSE(SignalledValues().empty());
+        EXPECT_GE(SignalledValues().back(), wait.value);
+      }
+      emulation.ReleaseCommandBuffer(command_buffer);
     }
-    emulation.ReleaseCommandBuffer(command_buffer);
   }
 }
 

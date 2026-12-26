@@ -354,7 +354,7 @@ TEST(UpdateStripTest, AnUpdateWaitsForTheGameToClose) {
   facts.nightcap_latest = "0.6.2";
   facts.nightcap_can_install = true;
   strip = DescribeUpdateStrip(facts);
-  EXPECT_EQ(strip.title, "Nightcap 0.6.2 is out. Update once the game closes.");
+  EXPECT_EQ(strip.title, "Ayaz 0.6.2 yayımlandı. Update once the game closes.");
   EXPECT_FALSE(strip.button_enabled);
 }
 
@@ -406,7 +406,7 @@ TEST(UpdateStripTest, RobloxComesBeforeNightcap) {
   EXPECT_EQ(DescribeUpdateStrip(facts).action, UpdateStripAction::kRoblox);
   facts.roblox_newer.clear();
   const UpdateStrip strip = DescribeUpdateStrip(facts);
-  EXPECT_EQ(strip.title, "Nightcap 0.6.2 is out. You have 0.6.1.");
+  EXPECT_EQ(strip.title, "Ayaz 0.6.2 yayımlandı. Yüklü sürüm: 0.6.1.");
   EXPECT_EQ(strip.button, "How to update");
   EXPECT_EQ(strip.action, UpdateStripAction::kNightcapHowTo);
   facts.nightcap_can_install = true;

@@ -1870,6 +1870,50 @@ TEST(RuntimeConfigFileTest, ValidatesAndExportsPresentModes) {
   unsetenv("MOCKTAIL_PRESENT_MODE");
 }
 
+TEST(RuntimeConfigFileTest, LoadsAyazPerformanceControlsAndExportsThem) {
+  TemporaryDirectory temporary;
+  const auto file = temporary.Write(
+      "version: 1\nperformance:\n  texture_workers: 4\n"
+      "  host_fps: 144\n  engine_pump_rest: sleep\n");
+  const auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
+  ASSERT_TRUE(loaded) << loaded.error;
+  EXPECT_EQ(loaded.config.texture_workers(), "4");
+  EXPECT_EQ(loaded.config.host_fps(), "144");
+  EXPECT_EQ(loaded.config.engine_pump_rest(), "sleep");
+  std::string error;
+  ASSERT_TRUE(ExportRuntimeConfigEnvironment(loaded.config, &error)) << error;
+  EXPECT_STREQ(getenv("AYAZ_TEXTURE_WORKERS"), "4");
+  EXPECT_STREQ(getenv("NIGHTCAP_HOST_FPS"), "144");
+  EXPECT_STREQ(getenv("MOCKTAIL_ENGINE_PUMP_REST"), "sleep");
+  unsetenv("AYAZ_TEXTURE_WORKERS");
+  unsetenv("NIGHTCAP_HOST_FPS");
+  unsetenv("MOCKTAIL_ENGINE_PUMP_REST");
+}
+
+TEST(RuntimeConfigFileTest, RejectsInvalidAyazPerformanceControls) {
+  for (const auto* entry : {"texture_workers: 9", "host_fps: -1",
+                            "engine_pump_rest: invalid", "profile: invalid"}) {
+    SCOPED_TRACE(entry);
+    TemporaryDirectory temporary;
+    const auto file = temporary.Write(std::string("version: 1\nperformance:\n  ") +
+                                      entry + "\n");
+    EXPECT_FALSE(Clean(LoadRuntimeConfig(MapEnvironment(), file)));
+  }
+}
+
+TEST(RuntimeConfigFileTest, AyazMaxProfilePreservesExplicitOverrides) {
+  TemporaryDirectory temporary;
+  const auto file = temporary.Write(
+      "version: 1\nperformance:\n  profile: max\n"
+      "graphics:\n  vsync: on\n");
+  const auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
+  ASSERT_TRUE(loaded) << loaded.error;
+  EXPECT_EQ(loaded.config.vsync_mode(), "on");
+  EXPECT_FALSE(loaded.config.asset_overlay());
+  EXPECT_FALSE(loaded.config.texture_overrides());
+  EXPECT_FALSE(loaded.config.overlay().fps);
+}
+
 TEST(RuntimeConfigFileTest, LoadsTextureCompressionFromFile) {
   TemporaryDirectory temporary;
   const std::filesystem::path file = temporary.Write(R"yaml(

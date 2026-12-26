@@ -14,6 +14,22 @@ project(Mocktail
   LANGUAGES CXX
 )
 
+# Ninja handles incremental builds; ccache also reuses compiled objects across
+# clean build directories. Preserve explicit compiler-launcher selections.
+option(MOCKTAIL_USE_CCACHE "Use ccache when available" ON)
+if(MOCKTAIL_USE_CCACHE)
+  find_program(MOCKTAIL_CCACHE_EXECUTABLE NAMES ccache)
+  if(MOCKTAIL_CCACHE_EXECUTABLE)
+    foreach(language IN ITEMS C CXX)
+      if(NOT DEFINED CMAKE_${language}_COMPILER_LAUNCHER)
+        set(CMAKE_${language}_COMPILER_LAUNCHER
+          "${MOCKTAIL_CCACHE_EXECUTABLE}" CACHE STRING "Compiler cache launcher")
+      endif()
+    endforeach()
+    message(STATUS "Compiler cache available: ${MOCKTAIL_CCACHE_EXECUTABLE}")
+  endif()
+endif()
+
 include(GNUInstallDirs)
 find_package(Threads REQUIRED)
 
@@ -933,6 +949,9 @@ install(FILES
     config/roblox_compatibility.json
     config/roblox_signing_certificates.json
   DESTINATION "${MOCKTAIL_INSTALL_DATA_DIR}/metadata"
+)
+install(FILES assets/ayaz/art/aurora.png
+  DESTINATION "${MOCKTAIL_INSTALL_DATA_DIR}/art"
 )
 # MIT requires the notice to travel with nightcap_plugins.
 install(FILES third_party/quickjs-ng/LICENSE

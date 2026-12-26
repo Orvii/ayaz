@@ -24,9 +24,9 @@ Corporation or VinegarHQ and does not distribute the Roblox client.
 ## About this fork
 
 Ayaz is a fork of [CoderDayton/nightcap](https://github.com/CoderDayton/nightcap)
-with extra fixes for playing on a PC. The program and config paths keep the
+with extra patches for performance. The program and config paths keep the
 `mocktail` name so upstream fixes still apply cleanly. The app ID is
-`io.github.Orvii.ayaz`, so Ayaz and upstream can be installed
+`io.github.Orvii.Ayaz`, so Ayaz and upstream can be installed
 side by side.
 
 - **Roblox updates.** New versions work soon after release. The last working
@@ -48,7 +48,12 @@ side by side.
   its own sandbox with only the permissions you accept at install. Settings >
   Plugins imports a plugin folder or `.zip`, checks it first, and starts a new
   one from a TypeScript starter.
-- **Settings window.** Every option in one place.
+- **Native launcher and settings.** `mocktail` opens `mocktail_settings`;
+  `mocktail --play` starts the player directly. No Rust or Python launcher is
+  required. The Performance page includes the former launcher's base, streaming,
+  competitive and maximum-FPS profiles, host FPS cap, ETC2 worker count and CPU
+  waiting method. Explicit saved settings override profile defaults. Changes
+  take effect on the next game launch.
 
 More: [custom textures](textures/README.md) ·
 [performance](docs/PERFORMANCE.md) · [FFlags](docs/FFLAGS.md) · [plugins](docs/plugins/README.md) ·
@@ -72,30 +77,28 @@ Install one or the other; they replace each other.
 
 ## Install with Flatpak
 
-```bash
-flatpak install --user https://orvii.github.io/ayaz/ayaz.flatpakref
-flatpak run io.github.Orvii.ayaz
-```
-
-Updates arrive through `flatpak update`. Ayaz is not on Flathub yet.
-
-A nightly build of `main` installs beside it and shares its settings:
+Download `Ayaz-<version>-x86_64.flatpak` and `SHA256SUMS` from the
+[releases page](https://github.com/Orvii/ayaz/releases/latest), then run:
 
 ```bash
-flatpak install --user https://orvii.github.io/ayaz/ayaz-nightly.flatpakref
-flatpak run --branch=nightly io.github.Orvii.ayaz
+sha256sum --check SHA256SUMS
+flatpak install --user ./Ayaz-<version>-x86_64.flatpak
+flatpak run io.github.Orvii.Ayaz
 ```
 
-`flatpak make-current --user io.github.Orvii.ayaz stable` points
-the app menu back at the regular build.
+Replace `<version>` with the downloaded release version. This opens the native
+launcher and settings UI included in the Flatpak; no separate Rust/Python
+launcher or launcher tarball is needed. Install a newer bundle with the same
+command to update. Ayaz is not on Flathub.
 
 ## Distribution packages
 
-Each release also carries a DEB, an RPM for each supported Fedora release
-(`fc44`, `fc45`), and a pacman package, with a signed `SHA256SUMS` covering
-every file, on the
-[releases page](https://github.com/Orvii/ayaz/releases/latest).
-Pick the RPM whose `fc` number matches your Fedora:
+The package-build workflow can produce DEB, RPM and pacman artifacts. Use only
+artifacts actually attached to the release or workflow run; the tag-release
+workflow publishes the Flatpak bundle and its checksums. A checksum signature
+is included only when release signing is configured.
+
+For a matching package you have downloaded:
 
 ```bash
 sudo apt install ./ayaz_<version>_amd64.deb
@@ -198,7 +201,7 @@ mocktail --settings
 ```
 
 With the Flatpak, run
-`flatpak run io.github.Orvii.ayaz --settings`. To open it with a
+`flatpak run io.github.Orvii.Ayaz --settings`. To open it with a
 key, bind that command to a keyboard shortcut in your desktop's settings. If
 Settings is missing from the menu right after you install, log out and back
 in.
@@ -218,7 +221,28 @@ You can also edit the file by hand. Useful options:
   cap, or the headset's refresh rate to skip frames it never shows.
 - `graphics.backend: opengl` if Vulkan does not work on your GPU.
 
+### Ayaz performance controls
+
+- **Performance profile:** existing settings, streaming / low CPU, competitive,
+  or maximum FPS. Individually saved settings override profile defaults.
+- **Host FPS cap:** off, or 30–240 FPS from the offered values. This limits
+  presentation independently of Roblox's graphics FPS setting.
+- **Texture workers:** automatic or 1–8 ETC2 conversion threads.
+- **CPU waiting method:** sleep, TPAUSE, MWAITX, or active spinning. Hardware
+  support and fallback behavior depend on the runtime; sleep is the default.
+
+These changes take effect on the next game launch. The old launcher's
+measurement history, Discord A/B reports and gamescope scaling panel have not
+been ported to the native UI. Archived logos and illustrations are in
+[`assets/ayaz/art/`](assets/ayaz/art/); old launcher screenshots in
+[`assets/ayaz/screenshots/`](assets/ayaz/screenshots/) are historical references,
+not previews of the current UI.
+
 ## Building
+
+CI uses Ninja with VR disabled (`-DMOCKTAIL_ENABLE_VR=OFF`) and builds
+`mocktail_settings` with the player. Rust, Cargo and PySide6 are not build
+requirements. Full C++ and integration test results come from CI.
 
 Linux `x86_64` is supported. Experimental FreeBSD 15.1 Linuxulator support has
 been tested with an `x86_64` Fedora 44 userspace. On FreeBSD, Ayaz runs

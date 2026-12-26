@@ -454,6 +454,9 @@ RuntimeConfig RuntimeConfig::FromEnvironment(const Environment& environment) {
       environment.GetOr("MOCKTAIL_ETC2_BC_TRANSCODE", "1") != "0";
   config.smooth_texture_loading_ =
       environment.GetOr("MOCKTAIL_ETC2_ENCODE_BUDGET", "1") != "0";
+  config.texture_workers_ = environment.GetOr("AYAZ_TEXTURE_WORKERS", "auto");
+  config.host_fps_ = environment.GetOr("NIGHTCAP_HOST_FPS", "0");
+  config.engine_pump_rest_ = environment.GetOr("MOCKTAIL_ENGINE_PUMP_REST", "sleep");
   config.asset_overlay_ =
       environment.GetOr("MOCKTAIL_ASSET_OVERLAY", "1") != "0";
   config.texture_overrides_ =

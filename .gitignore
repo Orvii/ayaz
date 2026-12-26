@@ -1,5 +1,6 @@
 # Build
 /build/
+/build-ninja/
 /build-priv/
 /build-test/
 /build_*/
@@ -66,7 +67,8 @@ Makefile.cmake
 /runtime/
 /appData/
 /cache/
-/assets/
+/assets/*
+!/assets/ayaz/
 /ContentProvider_*/
 /http/
 /sounds/

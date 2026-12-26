@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -227,6 +228,10 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       "assets.overlay",
       "assets.texture_overrides",
       "graphics.present_mode",
+      "performance.profile",
+      "performance.texture_workers",
+      "performance.host_fps",
+      "performance.engine_pump_rest",
       "performance.multithreaded_rendering",
       "performance.physics_worker_mode",
       "performance.memory_limit_mb",
@@ -610,6 +615,44 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       return false;
     }
     (*environment)["MOCKTAIL_PRESENT_MODE"] = *mode;
+  }
+  if (const auto profile = value("performance.profile"); profile.has_value()) {
+    if (*profile != "base" && *profile != "share" &&
+        *profile != "play" && *profile != "max") {
+      *error = "performance.profile must be base, share, play, or max";
+      return false;
+    }
+    // Individual saved settings are applied below and override a profile.
+    if (*profile != "base") {
+      environment->emplace("MOCKTAIL_GRAPHICS_BACKEND", "direct-vulkan");
+      environment->emplace("MOCKTAIL_GAMEMODE", "auto");
+      environment->emplace("MOCKTAIL_ETC2_BC_TRANSCODE", "1");
+      environment->emplace("MOCKTAIL_ETC2_ENCODE_BUDGET", "1");
+      environment->emplace("MOCKTAIL_ENGINE_PUMP_REST", "sleep");
+      environment->emplace("MOCKTAIL_VSYNC", *profile == "share" ? "auto" : "off");
+      if (*profile == "max") {
+        environment->emplace("MOCKTAIL_OVERLAY_FPS", "0");
+        environment->emplace("MOCKTAIL_TEXTURE_OVERRIDES", "0");
+        environment->emplace("MOCKTAIL_ASSET_OVERLAY", "0");
+        environment->emplace("MOCKTAIL_MULTITHREADED_RENDERING", "0");
+        environment->emplace("MOCKTAIL_PHYSICS_WORKER_MODE", "auto");
+      }
+    }
+  }
+  for (const auto& [key, variable, allowed] :
+       {std::tuple{"performance.texture_workers", "AYAZ_TEXTURE_WORKERS",
+                   std::vector<std::string>{"auto", "1", "2", "3", "4", "5", "6", "7", "8"}},
+        std::tuple{"performance.host_fps", "NIGHTCAP_HOST_FPS",
+                   std::vector<std::string>{"0", "30", "45", "50", "60", "75", "90", "100", "120", "144", "165", "240"}},
+        std::tuple{"performance.engine_pump_rest", "MOCKTAIL_ENGINE_PUMP_REST",
+                   std::vector<std::string>{"sleep", "tpause", "mwaitx", "spin"}}}) {
+    if (const auto setting = value(key); setting.has_value()) {
+      if (std::find(allowed.begin(), allowed.end(), *setting) == allowed.end()) {
+        *error = std::string(key) + " has an unsupported value";
+        return false;
+      }
+      (*environment)[variable] = *setting;
+    }
   }
   if (const auto multithreaded_rendering =
           value("performance.multithreaded_rendering");
@@ -1426,6 +1469,9 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
       SetEnvironmentValue("MOCKTAIL_ETC2_ENCODE_BUDGET",
                           config.smooth_texture_loading() ? "1" : "0",
                           error) &&
+      SetEnvironmentValue("AYAZ_TEXTURE_WORKERS", config.texture_workers(), error) &&
+      SetEnvironmentValue("NIGHTCAP_HOST_FPS", config.host_fps(), error) &&
+      SetEnvironmentValue("MOCKTAIL_ENGINE_PUMP_REST", config.engine_pump_rest(), error) &&
       SetEnvironmentValue("MOCKTAIL_ASSET_OVERLAY",
                           config.asset_overlay() ? "1" : "0", error) &&
       SetEnvironmentValue("MOCKTAIL_TEXTURE_OVERRIDES",

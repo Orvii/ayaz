@@ -3555,18 +3555,17 @@ struct VulkanEtc2Emulation::State {
     if (batch.decoded.size() < batch.decoded_bytes) {
       batch.decoded.resize(batch.decoded_bytes);
     }
-    if (!batch.deferred_sources.empty()) {
-      GatherCompressed(batch.uploads, batch.deferred_sources,
-                       batch.source.data());
-      batch.deferred_sources.clear();
-    }
-    {
+    const auto finish_source_reads = [&] {
       std::lock_guard<std::mutex> lock(queue_mutex);
       gathered_ticket.store(batch.ticket, std::memory_order_release);
       queue_done.notify_all();
-    }
-    DecodeAndEmit(batch.uploads, batch.source.data(), batch.decoded.data(),
+    };
+    // A copied source no longer needs the application's mapping. Direct
+    // cached reads must keep it alive until the decoder has finished.
+    if (!batch.direct_cached_source) finish_source_reads();
+    DecodeAndEmit(batch.uploads, compressed, batch.decoded.data(),
                   batch.block_copies);
+    if (batch.direct_cached_source) finish_source_reads();
     batch.deferred_sources.clear();
     batch.direct_cached_source = false;
     SignalDecoded(batch.device, batch.ticket);

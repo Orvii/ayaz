@@ -324,7 +324,7 @@ bool MergeDesktopAppPolicyClientSettingsOverride(std::string_view policy_json,
   // server-side experiment that does not reach this client. Variant 2 is the
   // desktop side panel; an explicit user override is preserved.
   overrides.emplace(kFlyoutVariantFlag, kDesktopFlyoutVariant);
-  overrides.emplace("FFlagDebugDisableDRS", "True");
+  // Leave dynamic resolution to Roblox unless the user explicitly overrides it.
   // Roblox's device report (FIntReportDeviceInfoRollout picks the sessions)
   // sleeps this many ms, 100 by default, after each property it reads. The
   // render thread waits for it, which froze the game for about 1.7 s.

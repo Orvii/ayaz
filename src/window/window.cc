@@ -2797,7 +2797,7 @@ bool PumpEvents() {
         // Before coalescing, so each SDL event is traced as it arrived, and
         // before the release delta is dropped, so the trace shows it.
         static const bool trace_drag =
-            SdlEventTraceEnabled() || TraceFlagEnabled("MOCKTAIL_DRAG_TRACE");
+            SdlEventTraceEnabled() || IsEnabledEnv("MOCKTAIL_DRAG_TRACE");
         if (auto* motion = std::get_if<platform::MouseMotionEvent>(
                 &platform_event.payload)) {
           if (trace_drag) {

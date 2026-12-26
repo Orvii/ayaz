@@ -18,7 +18,7 @@ for name in before after; do
   if [[ "$name" == before ]]; then tree="$work"; fi
   "$cxx" "${common[@]}" -I"$tree/include" \
     "$tree/src/graphics/etc2_decoder.cc" \
-    "$repo/nightcap-perf/tests/decoder_bench.cc" -o "$out/decoder-$name"
+    "$repo/tests/benchmarks/decoder_bench.cc" -o "$out/decoder-$name"
   "$cxx" "${common[@]}" -I"$tree/include" \
     "$tree/src/graphics/etc2_decoder.cc" \
     "$repo/tests/perf/etc2_differential.cc" -o "$out/diff-$name"

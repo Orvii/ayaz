@@ -438,6 +438,25 @@ TEST_F(SettingsModelTest, EveryValueTheWindowOffersSavesAndLoads) {
   }
 }
 
+TEST_F(SettingsModelTest, AyazPerformanceValuesReachThePlayer) {
+  SettingsDocument document(file_);
+  std::string error;
+  ASSERT_TRUE(document.Load(&error)) << error;
+  for (const auto& [key, value] :
+       {std::pair{"performance.profile", "share"},
+        std::pair{"performance.host_fps", "144"},
+        std::pair{"performance.texture_workers", "4"},
+        std::pair{"performance.engine_pump_rest", "sleep"}}) {
+    ASSERT_TRUE(document.Set(key, value, &error)) << error;
+    EXPECT_EQ(document.Value(key), value);
+  }
+  const auto loaded = LoadFile();
+  ASSERT_TRUE(loaded) << loaded.error;
+  EXPECT_EQ(loaded.config.host_fps(), "144");
+  EXPECT_EQ(loaded.config.texture_workers(), "4");
+  EXPECT_EQ(loaded.config.engine_pump_rest(), "sleep");
+}
+
 TEST_F(SettingsModelTest, SavedValuesReachTheLoadedConfig) {
   SettingsDocument document(file_);
   std::string error;

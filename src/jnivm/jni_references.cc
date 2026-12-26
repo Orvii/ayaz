@@ -219,7 +219,7 @@ void ReportHandleTableFill() {
             "[JNI] handle table %u%% full: %zu of %u slots live, %zu objects, "
             "%zu arrays\n",
             kPercents[next], live, kJniSegmentCapacity,
-            g_object_storage.size(), g_array_storage.size());
+            g_live_object_count, g_array_storage.size());
     ++next;
   }
 }

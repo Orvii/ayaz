@@ -322,9 +322,9 @@ UpdateStrip DescribeUpdateStrip(const UpdateStripFacts& facts) {
     strip.button_enabled = !facts.game_running;
     strip.action = UpdateStripAction::kRoblox;
   } else if (facts.nightcap_installing) {
-    strip.title = "Updating Nightcap…";
+    strip.title = "Updating Ayaz...";
   } else if (!facts.nightcap_latest.empty()) {
-    strip.title = "Nightcap " + facts.nightcap_latest + " is out.";
+    strip.title = "Ayaz " + facts.nightcap_latest + " is out.";
     if (facts.nightcap_can_install) {
       strip.button = "Update";
       strip.button_enabled = !facts.game_running;
@@ -355,7 +355,7 @@ std::string HomeStatusText(bool game_starting, bool game_running,
                            std::string_view roblox_version,
                            std::uint64_t download_bytes) {
   if (game_starting) return "Starting Roblox…";
-  if (game_running) return "Nightcap is running";
+  if (game_running) return "Ayaz is running";
   if (!roblox_version.empty()) return "Ready · Roblox " + std::string(roblox_version);
   std::string text = "Roblox downloads when you play";
   if (download_bytes > 0) text += " · " + DownloadSizeText(download_bytes);

@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the Ayaz Flatpak bundle and the launcher for a version tag and
+# Builds the Ayaz Flatpak bundle with the native launcher for a version tag and
 # publishes them, with checksums, as a GitHub release. When the
 # AYAZ_GPG_PRIVATE_KEY secret is set, the bundle and SHA256SUMS are signed.
 
@@ -88,11 +88,6 @@ jobs:
           flatpak build-bundle --arch=x86_64 "${keys[@]}" repo \
             ayaz.flatpak "$APP_ID" stable
 
-      - name: Build launcher
-        shell: bash
-        working-directory: nightcap-perf
-        run: cargo build --locked --release
-
       - name: Assemble release files
         shell: bash
         env:
@@ -100,21 +95,8 @@ jobs:
         run: |
           set -Eeuo pipefail
           version="${GITHUB_REF_NAME#v}"
-          root="ayaz-${version}-x86_64"
-          install -Dm755 nightcap-perf/target/release/nightcap-perf "$root/bin/nightcap-perf"
-          ln -s nightcap-perf "$root/bin/ayaz"
-          share="$root/share/ayaz"
-          install -Dm644 -t "$share" ayaz.flatpak LICENSE nightcap-perf/CHANGES \
-            nightcap-perf/art/fox.png nightcap-perf/art/aurora.png
-          (cd "$share" && sha256sum ayaz.flatpak >SHA256SUMS)
-          install -Dm644 nightcap-perf/nightcap-perf.desktop \
-            "$root/share/applications/ayaz.desktop"
-          install -Dm644 nightcap-perf/art/ayaz.png \
-            "$root/share/icons/hicolor/512x512/apps/ayaz.png"
-          install -Dm755 nightcap-perf/install.sh "$root/install.sh"
-          tar -czf "$root.tar.gz" "$root"
           cp ayaz.flatpak "Ayaz-${version}-x86_64.flatpak"
-          sha256sum "$root.tar.gz" "Ayaz-${version}-x86_64.flatpak" >SHA256SUMS
+          sha256sum "Ayaz-${version}-x86_64.flatpak" >SHA256SUMS
           if [[ -n "$KEY_ID" ]]; then
             gpg --batch --local-user "$KEY_ID" --armor --detach-sign SHA256SUMS
           fi
@@ -127,7 +109,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           version="${GITHUB_REF_NAME#v}"
-          files=("ayaz-${version}-x86_64.tar.gz" "Ayaz-${version}-x86_64.flatpak" SHA256SUMS)
+          files=("Ayaz-${version}-x86_64.flatpak" SHA256SUMS)
           [[ ! -f SHA256SUMS.asc ]] || files+=(SHA256SUMS.asc ayaz-signing-key.asc)
           gh release create "$GITHUB_REF_NAME" \
-            --title "Ayaz ${version}" --notes-file nightcap-perf/CHANGES "${files[@]}"
+            --title "Ayaz ${version}" --notes-file CHANGELOG.md "${files[@]}"

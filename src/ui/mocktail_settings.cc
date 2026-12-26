@@ -1196,10 +1196,10 @@ void OnLinksQuestionResponse(AdwAlertDialog*, const char* response,
 
 void AskAboutLinks(SettingsWindow* window) {
   AdwDialog* question = nightcap::ui::NewAlertDialog(
-      "Open Roblox links in Nightcap?",
+      "Open Roblox links in Ayaz?",
       "Play buttons and server links on the Roblox website will open "
-      "Nightcap. You can change this later in Settings > Advanced.",
-      "later", "Not Now", "use", "Use Nightcap", ADW_RESPONSE_SUGGESTED, "use");
+      "Ayaz. You can change this later in Settings > Advanced.",
+      "later", "Not Now", "use", "Use Ayaz", ADW_RESPONSE_SUGGESTED, "use");
   g_signal_connect(question, "response", G_CALLBACK(OnLinksQuestionResponse),
                    window);
   adw_dialog_present(question, window->widget);
@@ -2145,11 +2145,11 @@ void ShowVersionPill(SettingsWindow* window,
   std::string tooltip = "About Ayaz and its updates";
   if (!status.installed_pending.empty()) {
     text = "Restart to use " + status.installed_pending;
-    tooltip = "Nightcap " + status.installed_pending +
-              " is installed. Restart Nightcap to use it.";
+    tooltip = "Ayaz " + status.installed_pending +
+              " is installed. Restart Ayaz to use it.";
   } else if (waiting) {
     text = "Update to " + status.latest;
-    tooltip = "Nightcap " + status.latest + " is out";
+    tooltip = "Ayaz " + status.latest + " is out";
   }
   gtk_label_set_text(window->version_pill_label, text.c_str());
   gtk_widget_set_tooltip_text(window->version_pill, tooltip.c_str());
@@ -3003,7 +3003,7 @@ gboolean OnTrayCopySettled(gpointer user_data) {
 void HideLauncher(SettingsWindow* window) {
   if (window->tray != nullptr) return;
   nightcap::ui::TrayOptions options;
-  options.title = "Nightcap";
+  options.title = "Ayaz";
   options.bus_name = TrayBusName(window->instance_lock);
   options.icon_name = kApplicationId;
   GBytes* bytes = g_bytes_new_static(mocktail::platform::internal::kMocktailWindowIconPng,
@@ -3135,7 +3135,7 @@ std::string ActivationToken() {
   GdkDisplay* display = gdk_display_get_default();
   if (std::string_view(G_OBJECT_TYPE_NAME(display)) != "GdkWaylandDisplay") return {};
   GAppInfo* info = g_app_info_create_from_commandline(
-      "nightcap", "Nightcap", G_APP_INFO_CREATE_SUPPORTS_STARTUP_NOTIFICATION, nullptr);
+      "nightcap", "Ayaz", G_APP_INFO_CREATE_SUPPORTS_STARTUP_NOTIFICATION, nullptr);
   if (info == nullptr) return {};
   GdkAppLaunchContext* context = gdk_display_get_app_launch_context(display);
   char* id =
@@ -3149,7 +3149,7 @@ std::string ActivationToken() {
 
 bool StartNightcap(SettingsWindow* window, const std::string& link, bool vr) {
   if (window->play_program.empty()) {
-    ShowError(window, "Start Nightcap from its menu entry to play.");
+    ShowError(window, "Start Ayaz from its menu entry to play.");
     return false;
   }
   if (!link.empty() && !nightcap::launcher::Launchable(link)) {
@@ -3168,7 +3168,7 @@ bool StartNightcap(SettingsWindow* window, const std::string& link, bool vr) {
   if (!mocktail::runtime::StartDetached(
           window->play_program, &error,
           {std::move(play.arguments), std::move(play.environment), {}})) {
-    ShowError(window, "Nightcap didn't start: " + error);
+    ShowError(window, "Ayaz didn't start: " + error);
     return false;
   }
   return true;
@@ -3191,7 +3191,7 @@ bool TryLaunchGame(SettingsWindow* window, const std::string& link, bool vr) {
   }
   // Mid-restart there is no game holding the lock to send a join to yet.
   if (window->restarting) {
-    Toast(window, "Nightcap is restarting. Join once it is back.");
+    Toast(window, "Ayaz is restarting. Join once it is back.");
     return false;
   }
   SaveStepped(window);
@@ -3559,7 +3559,7 @@ void OnActivate(GtkApplication* application, gpointer user_data) {
 
   GtkWidget* window_widget = adw_application_window_new(application);
   window->widget = window_widget;
-  gtk_window_set_title(GTK_WINDOW(window_widget), "Nightcap");
+  gtk_window_set_title(GTK_WINDOW(window_widget), "Ayaz");
   // Taller than a 1366x768 screen; window managers shrink it to fit there.
   gtk_window_set_default_size(GTK_WINDOW(window_widget), 1090, 790);
   gtk_widget_set_size_request(window_widget, 360, 420);
@@ -3676,8 +3676,8 @@ int main(int argc, char* argv[]) {
   const nightcap::SoftwareRendering rendering = nightcap::UseSoftwareRendering();
   const char* renderer = std::getenv("GSK_RENDERER");
   std::cerr << "  [launcher] GTK renderer=" << (renderer != nullptr ? renderer : "gtk-default")
-            << (rendering.applied ? " (Nightcap default)" : "") << '\n';
-  g_set_application_name("Nightcap");
+            << (rendering.applied ? " (Ayaz default)" : "") << '\n';
+  g_set_application_name("Ayaz");
   const mocktail::runtime::RuntimePaths paths =
       mocktail::runtime::RuntimePaths::FromEnvironment(
           mocktail::runtime::ProcessEnvironment());
