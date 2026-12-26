@@ -84,7 +84,7 @@ jobs:
             .ci-build/**/contracts.log
 
   native-build:
-    name: Native build (${{ matrix.arch }}, VR ${{ matrix.vr }})
+    name: Native build (${{ matrix.arch }}, VR ${{ matrix.vr }}${{ matrix.compiler == 'clang-thinlto' && ', clang-thinlto' || '' }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -95,13 +95,20 @@ jobs:
           - arch: x86_64
             runner: ubuntu-26.04
             vr: 'ON'
+            compiler: gcc
           - arch: aarch64
             runner: ubuntu-26.04-arm
             vr: 'ON'
+            compiler: gcc
           # Keep the non-VR configuration compiling and passing on its own.
           - arch: x86_64
             runner: ubuntu-26.04
             vr: 'OFF'
+            compiler: gcc
+          - arch: x86_64
+            runner: ubuntu-26.04
+            vr: 'OFF'
+            compiler: clang-thinlto
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,24 +120,31 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-${{ matrix.arch }}-${{ hashFiles('Dockerfile.ci') }}-${{ github.sha }}
-          restore-keys: ccache-${{ matrix.arch }}-${{ hashFiles('Dockerfile.ci') }}-
+          key: ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}-${{ hashFiles('Dockerfile.ci') }}-${{ github.sha }}
+          restore-keys: ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}-${{ hashFiles('Dockerfile.ci') }}-
 
       - name: Build and run the complete native suite in the shared container
         shell: bash
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
-          scripts/test-ci.sh --suite native --profile ci --vr "${{ matrix.vr }}"
+          args=()
+          if [[ "${{ matrix.compiler }}" == clang-thinlto ]]; then
+            args+=(--thin-lto)
+          fi
+          scripts/test-ci.sh --suite native --profile ci --vr "${{ matrix.vr }}" "${args[@]}"
       - name: Save native test evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: native-evidence-${{ matrix.arch }}-vr-${{ matrix.vr }}
+          name: native-evidence-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
           path: |
             .ci-build/**/environment.txt
             .ci-build/**/packages.tsv
+            .ci-build/**/ccache-stats.txt
+            .ci-build/**/configure.log
+            .ci-build/**/build.log
             .ci-build/**/native-junit.xml
             .ci-build/**/native-ctest.log

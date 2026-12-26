@@ -30,6 +30,8 @@ if(MOCKTAIL_USE_CCACHE)
   endif()
 endif()
 
+include(cmake/MocktailNinjaThinLTO.cmake)
+
 include(GNUInstallDirs)
 find_package(Threads REQUIRED)
 

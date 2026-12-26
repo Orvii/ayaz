@@ -8,6 +8,7 @@ Usage: scripts/test-ci.sh [options]
   --suite contracts|native|hardware   Default: native (all CTest tests)
   --backend docker|host              Default: docker; hardware requires host
   --profile low|ci                   Low: build 2/test 1; ci: build 4/test 4
+  --thin-lto                         Clang/LLD Ninja Release (native only)
   --vr ON|OFF                        Default: OFF
   --jobs N                           Override build parallelism
   --test-jobs N                      Override CTest parallelism
@@ -20,13 +21,14 @@ EOF
 die() { printf 'Ayaz CI: %s\n' "$*" >&2; exit 2; }
 need_value() { [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "missing value for $1"; }
 
-suite=native backend=docker profile=low vr=OFF jobs= test_jobs= test_timeout=120 filter= image=
+suite=native backend=docker profile=low vr=OFF jobs= test_jobs= test_timeout=120 filter= image= thin_lto=OFF
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --suite) need_value "$@"; suite=$2; shift 2 ;;
     --backend) need_value "$@"; backend=$2; shift 2 ;;
     --profile) need_value "$@"; profile=$2; shift 2 ;;
+    --thin-lto) thin_lto=ON; shift ;;
     --vr) need_value "$@"; vr=$2; shift 2 ;;
     --jobs) need_value "$@"; jobs=$2; shift 2 ;;
     --test-jobs) need_value "$@"; test_jobs=$2; shift 2 ;;
@@ -46,6 +48,7 @@ esac
 [[ $vr == ON || $vr == OFF ]] || die "VR must be ON or OFF"
 [[ $jobs =~ ^[1-9][0-9]*$ && $test_jobs =~ ^[1-9][0-9]*$ && $test_timeout =~ ^[1-9][0-9]*$ ]] || die "parallelism and timeout must be positive integers"
 [[ $suite != hardware || $backend == host ]] || die "hardware suite requires --backend host"
+[[ $thin_lto == OFF || $suite == native ]] || die "--thin-lto is for native builds"
 [[ $suite == native || -z $filter ]] || die "--filter is for native CTest diagnostics"
 [[ $backend == docker || -z $image ]] || die "--image requires Docker"
 
@@ -69,6 +72,7 @@ if [[ $backend == docker ]]; then
   case "$common/" in "$root/"*) ;; *) mounts+=(--volume "$common:$common:ro") ;; esac
   args=(--backend host --suite "$suite" --vr "$vr" --profile "$profile"
         --jobs "$jobs" --test-jobs "$test_jobs" --timeout "$test_timeout")
+  [[ $thin_lto == OFF ]] || args+=(--thin-lto)
   [[ -z $filter ]] || args+=(--filter "$filter")
   printf 'CI image: %s\n' "$image_id"
   # No host home, display socket, credentials, Docker socket or /dev/dri mount.
@@ -98,6 +102,11 @@ fi
 arch=$(uname -m)
 out="$root/.ci-build/$platform/$arch"
 if [[ $suite != contracts ]]; then out="$out/vr-$vr"; else out="$out/contracts"; fi
+if [[ $thin_lto == ON ]]; then
+  out="$out/clang-thinlto"
+  command -v clang >/dev/null && command -v clang++ >/dev/null &&
+    command -v ld.lld >/dev/null || die "ThinLTO requires clang, clang++ and ld.lld"
+fi
 mkdir -p "$out"
 commit=$(git rev-parse HEAD)
 worktree=clean
@@ -106,11 +115,16 @@ worktree=clean
   printf 'commit=%s\nworktree=%s\nsuite=%s\nimage=%s\narch=%s\nvr=%s\nbuild_jobs=%s\ntest_jobs=%s\ntimeout=%s\nfilter=%s\n' \
     "$commit" "$worktree" "$suite" "${AYAZ_CI_IMAGE_ID:-host (not container parity)}" \
     "$arch" "$vr" "$jobs" "$test_jobs" "$test_timeout" "$filter"
+  printf 'thin_lto=%s\n' "$thin_lto"
   uname -sr
   cat /etc/os-release
   python3 --version
   if command -v cmake >/dev/null; then cmake --version; fi
-  if command -v c++ >/dev/null; then c++ --version; fi
+  if [[ $thin_lto == ON ]]; then
+    clang++ --version
+    ld.lld --version
+  elif command -v c++ >/dev/null; then c++ --version; fi
+  if command -v ccache >/dev/null; then ccache --version; fi
   if command -v dpkg-query >/dev/null; then
     dpkg-query -W -f='${Package}\t${Version}\n' > "$out/packages.tsv"
   fi
@@ -153,8 +167,15 @@ if grep -Eq '^[-+U]' <<<"$submodules"; then
 fi
 export CCACHE_DIR="$root/.ccache" CCACHE_BASEDIR="$root"
 export CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=1G
-cmake_args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "-DMOCKTAIL_ENABLE_VR=$vr")
+cmake_args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "-DMOCKTAIL_ENABLE_VR=$vr" "-DMOCKTAIL_NINJA_THINLTO=$thin_lto")
+if [[ $thin_lto == ON ]]; then
+  cmake_args+=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
+fi
 if command -v ccache >/dev/null; then
+  export CCACHE_STATSLOG="$out/ccache-stats.log"
+  : > "$CCACHE_STATSLOG"
+  # Save per-run statistics even if configuration, compilation or tests fail.
+  trap 'ccache --show-log-stats > "$out/ccache-stats.txt" 2>&1 || true; rm -rf -- "$sandbox"' EXIT
   cmake_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 fi
 cmake -S . -B "$out/build" "${cmake_args[@]}" 2>&1 | tee "$out/configure.log"
