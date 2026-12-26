@@ -59,7 +59,7 @@ cp my-cursor.png "$dir/ArrowCursor.png"
 
 Restart the game. The layout matches Sober's `asset_overlay` folder, so a file
 set made for Sober can be copied in as it is. The Flatpak build keeps the
-folder at `~/.var/app/io.github.CoderDayton.nightcap/data/mocktail/asset_overlay`.
+folder at `~/.var/app/io.github.Orvii.Ayaz/data/mocktail/asset_overlay`.
 
 Roblox downloads some of these files, such as the shift lock and text cursors,
 and reads no local file for them. A file under `content/` in the overlay folder

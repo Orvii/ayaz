@@ -19,11 +19,11 @@ an FPS counter or no grass.
    | Install | File |
    |---|---|
    | AppImage, AUR, DEB, RPM, pacman, source | `~/.config/mocktail/fflags.json` |
-   | Flatpak | `~/.var/app/io.github.CoderDayton.nightcap/config/mocktail/fflags.json` |
+   | Flatpak | `~/.var/app/io.github.Orvii.Ayaz/config/mocktail/fflags.json` |
 
    Or use **Advanced → FFlag overrides** in the settings window
    (`mocktail --settings`, or
-   `flatpak run io.github.CoderDayton.nightcap --settings`).
+   `flatpak run io.github.Orvii.Ayaz --settings`).
 
 2. Add flags:
 
@@ -102,7 +102,7 @@ On a weak PC, also add:
 | `DFFlagEnableMeshPreloading`, `DFFlagEnableTexturePreloading`, `DFFlagEnableSoundPreloading` | Loads what a game asks for up front. Less pop-in, longer loading, more RAM. | ⚠️ 16 GB RAM or more |
 | `DFIntAnimationLodThrottleMaxFramesToSkip` | `0` stops far animations skipping frames. Default `8`. Costs CPU. | ⚠️ Strong CPUs |
 | `DFIntMaxFrameBufferSize` | Frames queued ahead. Causes stutter or input lag. | ❌ |
-| `DFIntTaskSchedulerTargetFps` | Frame rate limit. A different value stops Nightcap starting. | ❌ Use **Frame rate limit** in settings |
+| `DFIntTaskSchedulerTargetFps` | Frame rate limit. A different value stops Nightcap starting. | ❌ Use **FPS limit** in settings |
 
 ### Menus and sound
 
@@ -238,7 +238,7 @@ file is `$XDG_CONFIG_HOME/mocktail/fflags.json`.
 
 Logs: **Settings → About → Copy Log**, or the newest file in
 `~/.local/state/mocktail/logs/sessions/` (Flatpak:
-`~/.var/app/io.github.CoderDayton.nightcap/.local/state/mocktail/logs/sessions/`).
+`~/.var/app/io.github.Orvii.Ayaz/.local/state/mocktail/logs/sessions/`).
 They show how many flags loaded:
 
 ```text

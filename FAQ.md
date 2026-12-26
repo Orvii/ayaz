@@ -38,7 +38,7 @@ To do it by hand, launch Nightcap once to create the config, then close
 it. Open `config.yaml`:
 
 - Native / AppImage: `~/.config/mocktail/config.yaml`
-- Flatpak: `~/.var/app/io.github.CoderDayton.nightcap/config/mocktail/config.yaml`
+- Flatpak: `~/.var/app/io.github.Orvii.Ayaz/config/mocktail/config.yaml`
 
 For native installs, a custom `$XDG_CONFIG_HOME` replaces `~/.config`.
 
@@ -75,7 +75,7 @@ shown.
 To see the location again during a game, pick **Show Server Location** from
 Nightcap's menu in the taskbar or app launcher, or run
 `mocktail --show-location`
-(`flatpak run io.github.CoderDayton.nightcap --show-location`). Bind that
+(`flatpak run io.github.Orvii.Ayaz --show-location`). Bind that
 command in your desktop's shortcut settings to show it with a key.
 
 While the ping is shown, Nightcap times a small STUN request once a second to
@@ -100,7 +100,7 @@ Nightcap saves logs automatically. Reproduce the issue, close Nightcap, and
 attach `latest.log`:
 
 - Native / AppImage: `~/.local/state/mocktail/logs/latest.log`
-- Flatpak: `~/.var/app/io.github.CoderDayton.nightcap/.local/state/mocktail/logs/latest.log`
+- Flatpak: `~/.var/app/io.github.Orvii.Ayaz/.local/state/mocktail/logs/latest.log`
 
 For native installs, a custom `$XDG_STATE_HOME` replaces `~/.local/state`.
 
@@ -157,9 +157,9 @@ update.
 
 ## Some textures are black
 
-Open Settings (`mocktail --settings`), turn off **Smooth Texture Loading**
+Open Settings (`mocktail --settings`), turn off **Smooth texture loading**
 under Graphics, and restart Nightcap. New textures may stutter briefly while
-they load. If textures are still black, turn off **Compress Textures** too;
+they load. If textures are still black, turn off **Texture compression** too;
 that uses more video memory, and Nightcap still compresses new textures while
 the GPU is low on it.
 
