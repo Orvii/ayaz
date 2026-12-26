@@ -1468,7 +1468,25 @@ struct VulkanEtc2Emulation::State {
   // application records, so it has a lock of its own. `top_images` lets a
   // session without upscaled images skip the lock.
   std::shared_mutex top_mutex;
-  std::unordered_map<VkImage, std::uint32_t> top_levels;
+  struct TopImageKey {
+    VkDevice device;
+    VkImage image;
+    bool operator==(const TopImageKey& other) const {
+      return device == other.device && image == other.image;
+    }
+  };
+  struct TopImageHash {
+    std::size_t operator()(const TopImageKey& key) const {
+      return std::hash<VkImage>{}(key.image) ^
+             (std::hash<VkDevice>{}(key.device) << 1);
+    }
+  };
+  struct TopImageInfo {
+    std::uint32_t top;
+    std::uint32_t mip_levels;
+    std::uint32_t array_layers;
+  };
+  std::unordered_map<TopImageKey, TopImageInfo, TopImageHash> top_levels;
   std::atomic<std::size_t> top_images{0};
   // Counts of `top_levels` keys per hash slot, read without the lock: a
   // barrier on an image whose slot is 0 has no top levels. 128 KiB; with 4k
@@ -1483,9 +1501,12 @@ struct VulkanEtc2Emulation::State {
     return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ull) >> 48);
   }
 
-  void AddTopLevels(VkImage image, std::uint32_t top) {
+  void AddTopLevels(VkDevice device, VkImage image, std::uint32_t top,
+                    std::uint32_t mip_levels, std::uint32_t array_layers) {
     std::unique_lock<std::shared_mutex> lock(top_mutex);
-    if (top_levels.insert_or_assign(image, top).second) {
+    if (top_levels.insert_or_assign(
+            TopImageKey{device, image},
+            TopImageInfo{top, mip_levels, array_layers}).second) {
       top_filter[TopSlot(image)].fetch_add(1, std::memory_order_release);
     }
     top_images.store(top_levels.size(), std::memory_order_release);
@@ -1792,24 +1813,33 @@ struct VulkanEtc2Emulation::State {
   }
 
   // Top level count of `image`, 0 for an image without any.
-  std::uint32_t TopLevelsOf(VkImage image) {
+  std::uint32_t TopLevelsOf(VkDevice device, VkImage image) {
     if (top_filter[TopSlot(image)].load(std::memory_order_acquire) == 0) {
       return 0;
     }
     std::shared_lock<std::shared_mutex> lock(top_mutex);
-    const auto it = top_levels.find(image);
-    return it == top_levels.end() ? 0 : it->second;
+    const auto it = top_levels.find({device, image});
+    return it == top_levels.end() ? 0 : it->second.top;
   }
 
-  void EraseTopLevels(const VkImage* images, std::size_t count) {
-    if (count == 0 || top_images.load(std::memory_order_acquire) == 0) {
-      return;
-    }
+  void EraseTopLevels(VkDevice device, VkImage image) {
+    if (top_images.load(std::memory_order_acquire) == 0) return;
     std::unique_lock<std::shared_mutex> lock(top_mutex);
-    for (std::size_t index = 0; index < count; ++index) {
-      if (top_levels.erase(images[index]) != 0) {
-        top_filter[TopSlot(images[index])].fetch_sub(
+    if (top_levels.erase({device, image}) != 0) {
+      top_filter[TopSlot(image)].fetch_sub(1, std::memory_order_release);
+    }
+    top_images.store(top_levels.size(), std::memory_order_release);
+  }
+
+  void EraseDeviceTopLevels(VkDevice device) {
+    std::unique_lock<std::shared_mutex> lock(top_mutex);
+    for (auto it = top_levels.begin(); it != top_levels.end();) {
+      if (it->first.device == device) {
+        top_filter[TopSlot(it->first.image)].fetch_sub(
             1, std::memory_order_release);
+        it = top_levels.erase(it);
+      } else {
+        ++it;
       }
     }
     top_images.store(top_levels.size(), std::memory_order_release);
@@ -2153,7 +2183,8 @@ struct VulkanEtc2Emulation::State {
   // The application's barriers, or a copy in `scratch` whose barriers on
   // upscaled images cover their host levels.
   template <typename Barrier>
-  const Barrier* RemapBarriers(std::uint32_t count, const Barrier* barriers,
+  const Barrier* RemapBarriers(VkDevice device, VkCommandBuffer command_buffer,
+                               std::uint32_t count, const Barrier* barriers,
                                std::vector<Barrier>* scratch) {
     if (count == 0 || barriers == nullptr ||
         top_images.load(std::memory_order_acquire) == 0) {
@@ -2168,20 +2199,41 @@ struct VulkanEtc2Emulation::State {
       return barriers;
     }
     std::uint64_t remapped = 0;
+    bool invalid = false;
     {
       std::shared_lock<std::shared_mutex> lock(top_mutex);
       for (std::uint32_t index = 0; index < count; ++index) {
-        const auto it = top_levels.find(barriers[index].image);
+        const auto it = top_levels.find({device, barriers[index].image});
         if (it == top_levels.end()) {
           continue;
+        }
+        const auto& info = it->second;
+        const auto& range = barriers[index].subresourceRange;
+        const auto in_range = [](std::uint32_t base, std::uint32_t count,
+                                 std::uint32_t limit, std::uint32_t remaining) {
+          return count != 0 && base < limit &&
+                 (count == remaining || count <= limit - base);
+        };
+        if (!in_range(range.baseMipLevel, range.levelCount, info.mip_levels,
+                      VK_REMAINING_MIP_LEVELS) ||
+            !in_range(range.baseArrayLayer, range.layerCount, info.array_layers,
+                      VK_REMAINING_ARRAY_LAYERS)) {
+          invalid = true;
+          break;
         }
         if (scratch->empty()) {
           scratch->assign(barriers, barriers + count);
         }
-        VkImageSubresourceRange& range = (*scratch)[index].subresourceRange;
-        HostLevels(it->second, &range.baseMipLevel, &range.levelCount);
+        auto& host_range = (*scratch)[index].subresourceRange;
+        HostLevels(info.top, &host_range.baseMipLevel, &host_range.levelCount);
         ++remapped;
       }
+    }
+    if (invalid) {
+      // Drop the top-level lock before taking the command-record mutex.
+      LogFailure("invalid ETC2 image barrier subresource range");
+      RecordPreparationError(device, command_buffer, VK_ERROR_UNKNOWN);
+      return nullptr;
     }
     if (remapped != 0) {
       remapped_barriers.fetch_add(remapped, std::memory_order_relaxed);
@@ -3683,7 +3735,7 @@ struct VulkanEtc2Emulation::State {
     }
     std::lock_guard<std::mutex> lock(mutex);
     const auto found = images.find(image);
-    if (found == images.end()) {
+    if (found == images.end() || found->second.device != dev.device) {
       return false;
     }
     *record = found->second;
@@ -4600,7 +4652,6 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
     }
   }
   std::vector<std::unique_ptr<StagingBlock>> doomed;
-  std::vector<VkImage> destroyed;
   EmulatedTextureBytes totals;
   std::uint64_t now = 0;
   {
@@ -4664,9 +4715,6 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
         if (it->second.scale > 1) {
           state_->upscaled_bytes -= it->second.bytes.decoded;
         }
-        if (it->second.top != 0) {
-          destroyed.push_back(it->first);
-        }
         it = state_->images.erase(it);
       } else {
         ++it;
@@ -4683,7 +4731,7 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
                                std::memory_order_release);
   }
   TraceTextureBytes(totals, now);
-  state_->EraseTopLevels(destroyed.data(), destroyed.size());
+  state_->EraseDeviceTopLevels(device);
   // Another device's submit may have trimmed one of these blocks just before.
   state_->FinishStagingWork();
   if (const HostDevice* dev = state_->Find(device); dev != nullptr) {
@@ -4916,7 +4964,8 @@ VkResult VulkanEtc2Emulation::CreateImage(VkDevice device,
       std::fputs(memory_log.c_str(), stderr);
     }
     if (top > 0) {
-      state_->AddTopLevels(*image, top);
+      state_->AddTopLevels(device, *image, top, create_info->mipLevels,
+                           create_info->arrayLayers);
     }
     if (ShouldLog(transcoded ? &g_transcoded_image_logs : &g_image_logs, 4)) {
       std::fprintf(stderr,
@@ -4958,7 +5007,7 @@ void VulkanEtc2Emulation::DestroyImage(VkDevice device, VkImage image,
         }
       }
       const auto it = state_->images.find(image);
-      if (it != state_->images.end()) {
+      if (it != state_->images.end() && it->second.device == device) {
         if (it->second.ticket > completed) {
           retired[image] = it->second.ticket;
         }
@@ -4977,7 +5026,7 @@ void VulkanEtc2Emulation::DestroyImage(VkDevice device, VkImage image,
     if (changed) {
       TraceTextureBytes(totals, now);
     }
-    state_->EraseTopLevels(&image, 1);
+    state_->EraseTopLevels(device, image);
   }
   dev->destroy_image(device, image, allocator);
 }
@@ -6167,7 +6216,7 @@ void VulkanEtc2Emulation::CmdCopyImageToBuffer(
   if (dev == nullptr || dev->copy_image_to_buffer == nullptr) {
     return;
   }
-  const std::uint32_t top = state_->TopLevelsOf(source);
+  const std::uint32_t top = state_->TopLevelsOf(device, source);
   std::vector<VkBufferImageCopy> shifted;
   dev->copy_image_to_buffer(
       command_buffer, source, layout, destination, region_count,
@@ -6185,7 +6234,7 @@ void VulkanEtc2Emulation::CmdCopyImageToBuffer2(
     return;
   }
   const std::uint32_t top =
-      info == nullptr ? 0 : state_->TopLevelsOf(info->srcImage);
+      info == nullptr ? 0 : state_->TopLevelsOf(device, info->srcImage);
   if (top == 0) {
     dev->copy_image_to_buffer2(command_buffer, info);
     return;
@@ -6208,8 +6257,8 @@ void VulkanEtc2Emulation::CmdBlitImage(
   if (dev == nullptr || dev->blit_image == nullptr) {
     return;
   }
-  const std::uint32_t source_top = state_->TopLevelsOf(source);
-  const std::uint32_t destination_top = state_->TopLevelsOf(destination);
+  const std::uint32_t source_top = state_->TopLevelsOf(device, source);
+  const std::uint32_t destination_top = state_->TopLevelsOf(device, destination);
   std::vector<VkImageBlit> shifted;
   dev->blit_image(
       command_buffer, source, source_layout, destination, destination_layout,
@@ -6231,9 +6280,9 @@ void VulkanEtc2Emulation::CmdBlitImage2(VkDevice device,
     return;
   }
   const std::uint32_t source_top =
-      info == nullptr ? 0 : state_->TopLevelsOf(info->srcImage);
+      info == nullptr ? 0 : state_->TopLevelsOf(device, info->srcImage);
   const std::uint32_t destination_top =
-      info == nullptr ? 0 : state_->TopLevelsOf(info->dstImage);
+      info == nullptr ? 0 : state_->TopLevelsOf(device, info->dstImage);
   if (source_top == 0 && destination_top == 0) {
     dev->blit_image2(command_buffer, info);
     return;
@@ -6261,15 +6310,19 @@ void VulkanEtc2Emulation::CmdPipelineBarrier(
     return;
   }
   std::vector<VkImageMemoryBarrier> remapped;
+  const auto* host_images = state_->RemapBarriers(
+      device, command_buffer, image_count, images, &remapped);
+  if (images != nullptr && host_images == nullptr) return;
   dev->pipeline_barrier(command_buffer, source_stage, destination_stage, flags,
                         memory_count, memory, buffer_count, buffers,
-                        image_count,
-                        state_->RemapBarriers(image_count, images, &remapped));
+                        image_count, host_images);
 }
 
 namespace {
 
 const VkDependencyInfo* RemapDependency(VulkanEtc2Emulation::State* state,
+                                        VkDevice device,
+                                        VkCommandBuffer command_buffer,
                                         const VkDependencyInfo* dependency,
                                         VkDependencyInfo* scratch,
                                         std::vector<VkImageMemoryBarrier2>* barriers);
@@ -6285,9 +6338,10 @@ void VulkanEtc2Emulation::CmdPipelineBarrier2(
   }
   VkDependencyInfo remapped{};
   std::vector<VkImageMemoryBarrier2> barriers;
-  dev->pipeline_barrier2(
-      command_buffer,
-      RemapDependency(state_, dependency, &remapped, &barriers));
+  const auto* host = RemapDependency(
+      state_, device, command_buffer, dependency, &remapped, &barriers);
+  if (dependency != nullptr && host == nullptr) return;
+  dev->pipeline_barrier2(command_buffer, host);
 }
 
 void VulkanEtc2Emulation::CmdWaitEvents(
@@ -6302,10 +6356,12 @@ void VulkanEtc2Emulation::CmdWaitEvents(
     return;
   }
   std::vector<VkImageMemoryBarrier> remapped;
+  const auto* host_images = state_->RemapBarriers(
+      device, command_buffer, image_count, images, &remapped);
+  if (images != nullptr && host_images == nullptr) return;
   dev->wait_events(command_buffer, event_count, events, source_stage,
                    destination_stage, memory_count, memory, buffer_count,
-                   buffers, image_count,
-                   state_->RemapBarriers(image_count, images, &remapped));
+                   buffers, image_count, host_images);
 }
 
 void VulkanEtc2Emulation::CmdWaitEvents2(
@@ -6326,8 +6382,10 @@ void VulkanEtc2Emulation::CmdWaitEvents2(
   for (std::uint32_t index = 0; index < event_count; ++index) {
     VkDependencyInfo remapped{};
     std::vector<VkImageMemoryBarrier2> local;
-    if (RemapDependency(state_, &dependencies[index], &remapped, &local) ==
-        &dependencies[index]) {
+    const auto* host = RemapDependency(
+        state_, device, command_buffer, &dependencies[index], &remapped, &local);
+    if (host == nullptr) return;
+    if (host == &dependencies[index]) {
       continue;
     }
     if (infos.empty()) {
@@ -6352,13 +6410,17 @@ void VulkanEtc2Emulation::CmdSetEvent2(VkDevice device,
   }
   VkDependencyInfo remapped{};
   std::vector<VkImageMemoryBarrier2> barriers;
-  dev->set_event2(command_buffer, event,
-                  RemapDependency(state_, dependency, &remapped, &barriers));
+  const auto* host = RemapDependency(
+      state_, device, command_buffer, dependency, &remapped, &barriers);
+  if (dependency != nullptr && host == nullptr) return;
+  dev->set_event2(command_buffer, event, host);
 }
 
 namespace {
 
 const VkDependencyInfo* RemapDependency(VulkanEtc2Emulation::State* state,
+                                        VkDevice device,
+                                        VkCommandBuffer command_buffer,
                                         const VkDependencyInfo* dependency,
                                         VkDependencyInfo* scratch,
                                         std::vector<VkImageMemoryBarrier2>* barriers) {
@@ -6366,8 +6428,10 @@ const VkDependencyInfo* RemapDependency(VulkanEtc2Emulation::State* state,
     return dependency;
   }
   const VkImageMemoryBarrier2* remapped = state->RemapBarriers(
-      dependency->imageMemoryBarrierCount, dependency->pImageMemoryBarriers,
-      barriers);
+      device, command_buffer, dependency->imageMemoryBarrierCount,
+      dependency->pImageMemoryBarriers, barriers);
+  if (dependency->pImageMemoryBarriers != nullptr && remapped == nullptr)
+    return nullptr;
   if (remapped == dependency->pImageMemoryBarriers) {
     return dependency;
   }
