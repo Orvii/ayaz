@@ -195,11 +195,29 @@ profiles = [
 ]
 targets = [30, 45, 50, 60, 75, 90, 100, 120, 144, 165, 240]
 WORKERS = ["auto", "1", "2", "3", "4", "5", "6", "7", "8"]
-SCALES = ["native", "900-fsr", "720-fsr", "720-nis", "900-linear", "720-linear", "540-fsr", "540-linear"]
+SCALES = [
+    "native",
+    "900-fsr",
+    "720-fsr",
+    "720-nis",
+    "900-linear",
+    "720-linear",
+    "540-fsr",
+    "540-linear",
+]
 TEXTURES = ["auto", "quality", "memory"]
 TEXTURE_NAMES = ["Profil varsayılanı", "Önce doku kalitesi", "Önce FPS / bellek"]
 WORKER_NAMES = ["Otomatik", *WORKERS[1:]]
-SCALE_NAMES = ["Yerel (kapalı)", "900p FSR", "720p FSR", "720p NIS", "900p Linear", "720p Linear", "540p FSR", "540p Linear"]
+SCALE_NAMES = [
+    "Yerel (kapalı)",
+    "900p FSR",
+    "720p FSR",
+    "720p NIS",
+    "900p Linear",
+    "720p Linear",
+    "540p FSR",
+    "540p Linear",
+]
 RECORD_MODES = {
     "perf": "perf-record",
     "share": "record",
@@ -1497,7 +1515,13 @@ class Panel(QWidget):
             hint.setWordWrap(True)
             c.addWidget(hint)
             if widget is self.scale:
-                quality_hint = label(t("Düşük çözünürlük daha az piksel işler fakat arayüz dahil keskinliği azaltabilir. 540p, 1080p piksel sayısının dörtte biridir."), 13, muted)
+                quality_hint = label(
+                    t(
+                        "Düşük çözünürlük daha az piksel işler fakat arayüz dahil keskinliği azaltabilir. 540p, 1080p piksel sayısının dörtte biridir."
+                    ),
+                    13,
+                    muted,
+                )
                 quality_hint.setWordWrap(True)
                 c.addWidget(quality_hint)
             widget.currentIndexChanged.connect(self.refresh)
@@ -1506,9 +1530,17 @@ class Panel(QWidget):
         texture_layout = layout(texture_box, space=10, margin=16)
         texture_layout.addWidget(label(t("Doku kalitesi"), 17, weight=650))
         self.texture.addItems([t(item) for item in TEXTURE_NAMES])
-        self.texture.setCurrentIndex(TEXTURES.index(saved_texture) if saved_texture in TEXTURES else 0)
+        self.texture.setCurrentIndex(
+            TEXTURES.index(saved_texture) if saved_texture in TEXTURES else 0
+        )
         texture_layout.addWidget(self.texture)
-        hint = label(t("Kalite modu BC sıkıştırmayı yalnızca VRAM düşükken kullanır. FPS/bellek modu BC sıkıştırmayı tercih eder; doku kalitesi azalabilir."), 13, muted)
+        hint = label(
+            t(
+                "Kalite modu BC sıkıştırmayı yalnızca VRAM düşükken kullanır. FPS/bellek modu BC sıkıştırmayı tercih eder; doku kalitesi azalabilir."
+            ),
+            13,
+            muted,
+        )
         hint.setWordWrap(True)
         texture_layout.addWidget(hint)
         self.texture.currentIndexChanged.connect(self.refresh)
