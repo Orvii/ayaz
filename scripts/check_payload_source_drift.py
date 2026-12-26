@@ -57,9 +57,12 @@ def supported_profiles(catalog: dict) -> list[dict]:
         if isinstance(profile, dict)
         and profile.get("status") == "supported"
         and profile.get("default_allowed") is True
+        and profile.get("allow_legacy_binary_patches") is False
         and profile.get("abi", ARCHITECTURE) == ARCHITECTURE
         and isinstance(profile.get("version_name"), str)
-        and isinstance(profile.get("version_code"), int)
+        and bool(profile["version_name"])
+        and type(profile.get("version_code")) is int
+        and profile["version_code"] > 0
     ]
 
 
@@ -121,6 +124,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check-latest", action="store_true",
         help="also ask the provider which version is published")
+    parser.add_argument(
+        "--upstream-catalog", type=Path,
+        help="compare with a downloaded upstream Nightcap compatibility catalog")
     arguments = parser.parse_args(argv)
 
     try:
@@ -131,12 +137,23 @@ def main(argv: list[str] | None = None) -> int:
             else None
         )
         reported = findings(catalog, latest)
-    except DriftError as error:
+        if arguments.upstream_catalog is not None:
+            upstream = preferred_profile(_load(arguments.upstream_catalog))
+            local = preferred_profile(catalog)
+            if upstream["version_code"] > local["version_code"]:
+                reported.append(
+                    f"Nightcap supports Roblox {upstream['version_name']} "
+                    f"({upstream['version_code']}), newer than Ayaz "
+                    f"{local['version_name']} ({local['version_code']}). "
+                    "Review and test the upstream compatibility update.")
+    except (DriftError, subprocess.TimeoutExpired, OSError) as error:
         print(f"payload source drift: {error}", file=sys.stderr)
         return 2
 
     if not reported:
-        print("Pinned Roblox payload metadata is current.")
+        print("No newer version found in the requested sources." if
+              arguments.check_latest or arguments.upstream_catalog is not None
+              else "Local Roblox compatibility catalog is valid.")
         return 0
     for finding in reported:
         print(f"- {finding}")

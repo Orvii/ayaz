@@ -2182,7 +2182,14 @@ add_test(
 )
 
 # Ayaz ships only its Flatpak and launcher archive, so the upstream
-# AppImage/deb/rpm/AUR contract (native_packaging_test.sh) is not run.
+# No updater command may reach upstream's releases.
+add_test(NAME SelfUpdateDisabledContract
+  COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/self_update_disabled_contract.py"
+    "$<TARGET_FILE:mocktail_updater>")
+set_tests_properties(SelfUpdateDisabledContract PROPERTIES TIMEOUT 60)
+
+# The deb/Arch package contract (native_packaging_test.sh) is not run.
 
 if(MOCKTAIL_BUILD_FREEBSD_SOCKET_HELPER)
 add_test(

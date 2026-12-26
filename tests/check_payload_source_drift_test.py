@@ -28,6 +28,7 @@ def catalog(*profiles: tuple[str, int, bool]) -> dict:
                 "version_code": code,
                 "status": "supported" if allowed else "legacy-researched",
                 "default_allowed": allowed,
+                "allow_legacy_binary_patches": False,
             }
             for name, code, allowed in profiles
         ],
@@ -56,6 +57,12 @@ class PreferredProfileTest(unittest.TestCase):
             catalog(("2.725.1142", 2546, True), ("2.740.1", 2900, False))
         )
         self.assertEqual(preferred["version_name"], "2.725.1142")
+
+    def test_ignores_legacy_patch_and_invalid_version_profiles(self) -> None:
+        doc = catalog(("2.725.1142", 2546, True), ("new", 9999, True),
+                      ("bad", True, True), ("zero", 0, True))
+        doc["profiles"][1]["allow_legacy_binary_patches"] = True
+        self.assertEqual(drift.preferred_profile(doc)["version_code"], 2546)
 
     def test_rejects_a_catalog_without_a_supported_profile(self) -> None:
         with self.assertRaises(drift.DriftError):
@@ -108,6 +115,20 @@ class MainTest(unittest.TestCase):
                 ),
                 1,
             )
+
+    def test_upstream_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "local.json"
+            upstream = root / "upstream.json"
+            local.write_text(json.dumps(catalog(("2.749", 24086, True))))
+            upstream.write_text(json.dumps(catalog(("2.750", 25104, True))))
+            args = ["--catalog", str(local), "--upstream-catalog", str(upstream)]
+            self.assertEqual(drift.main(args), 1)
+            upstream.write_text(local.read_text())
+            self.assertEqual(drift.main(args), 0)
+            upstream.write_text("{")
+            self.assertEqual(drift.main(args), 2)
 
     def test_reports_a_broken_manifest_separately(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

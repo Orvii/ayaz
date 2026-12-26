@@ -599,7 +599,7 @@ NightcapGate RequireNightcapThatCanJoin(
   if (!need.required) return NightcapGate::kPlay;
   std::cerr << "  [update] Roblox stopped letting " << need.installed_roblox
             << " join, and " << need.newest_roblox
-            << " failed its test launch with this Nightcap\n";
+            << " failed its test launch with this Ayaz\n";
   if (!mocktail::runtime::FailureDialogsEnabled(environment)) {
     return NightcapGate::kPlay;
   }
@@ -612,19 +612,19 @@ NightcapGate RequireNightcapThatCanJoin(
     status = mocktail::runtime::ReadNightcapUpdaterStatus(
         environment, paths, mocktail::runtime::NightcapCheck::kForce);
   }
-  const std::string heading = "Update Nightcap";
+  const std::string heading = "Update Ayaz";
   std::string body = "Roblox no longer lets version " + need.installed_roblox +
                      " join games, and Roblox " + need.newest_roblox +
-                     " needs a newer Nightcap.";
+                     " needs a newer Ayaz.";
   if (!status.error.empty() || !status.newer) {
-    std::cerr << "  [update] no newer Nightcap to install"
+    std::cerr << "  [update] no newer Ayaz to install"
               << (status.error.empty() ? "" : ": " + status.error) << '\n';
     (void)mocktail::runtime::ShowWarningDialog(
         environment,
         body + (status.error.empty()
-                    ? "\n\nThat Nightcap isn't out yet. You can still open "
+                    ? "\n\nThat Ayaz isn't out yet. You can still open "
                       "Roblox, but joining games may fail until it is."
-                    : "\n\nNightcap could not check for that update: " +
+                    : "\n\nAyaz could not check for that update: " +
                           status.error +
                           "\n\nYou can still open Roblox, but joining games "
                           "may fail."),
@@ -632,7 +632,7 @@ NightcapGate RequireNightcapThatCanJoin(
     return NightcapGate::kPlay;
   }
   if (!status.can_install) {
-    body += "\n\nNightcap " + status.latest + " is out. ";
+    body += "\n\nAyaz " + status.latest + " is out. ";
     body += status.command.empty() ? status.note : "Update it with:";
     (void)mocktail::runtime::ShowWarningDialog(environment, body, heading,
                                                status.command, /*quits=*/true);
@@ -640,18 +640,18 @@ NightcapGate RequireNightcapThatCanJoin(
   }
   const std::optional<bool> update = mocktail::runtime::AskYesNo(
       environment, heading,
-      body + "\n\nNightcap " + status.latest + " is ready to install.", "Quit",
+      body + "\n\nAyaz " + status.latest + " is ready to install.", "Quit",
       "Update");
   if (!update.value_or(false)) return NightcapGate::kExit;
   const mocktail::runtime::PayloadUpdatePreflightResult installed =
       mocktail::runtime::RunNightcapInstall(environment, paths);
   if (!installed) {
-    std::cerr << "  [update] Nightcap update failed: "
+    std::cerr << "  [update] Ayaz update failed: "
               << (installed.details.empty() ? installed.error
                                             : installed.details)
               << '\n';
     (void)mocktail::runtime::ShowFailureDialog(
-        environment, "Nightcap could not update itself.\n\n" +
+        environment, "Ayaz could not update itself.\n\n" +
                          (installed.details.empty() ? installed.error
                                                     : installed.details));
     return NightcapGate::kFailed;
@@ -663,7 +663,7 @@ NightcapGate RequireNightcapThatCanJoin(
       mocktail::runtime::ReadLaunchCommand(getpid());
   if (status.kind == "appimage" && appimage && !appimage->empty() && launch &&
       !launch->environment.empty()) {
-    std::cerr << "  [update] starting Nightcap " << status.latest << '\n';
+    std::cerr << "  [update] starting Ayaz " << status.latest << '\n';
     // exec drops whatever stdio still buffers.
     std::cout.flush();
     std::fflush(nullptr);
@@ -681,8 +681,8 @@ NightcapGate RequireNightcapThatCanJoin(
   }
   (void)mocktail::runtime::ShowWarningDialog(
       environment,
-      "Nightcap " + status.latest + " is installed. Start Nightcap again to play.",
-      "Nightcap updated", {}, /*quits=*/true);
+      "Ayaz " + status.latest + " is installed. Start Ayaz again to play.",
+      "Ayaz updated", {}, /*quits=*/true);
   return NightcapGate::kExit;
 }
 

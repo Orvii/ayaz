@@ -1975,7 +1975,7 @@ std::string NightcapSubtitle(const mocktail::runtime::NightcapUpdaterStatus& sta
     return status.note.empty() ? text : text + " " + status.note;
   }
   if (!status.latest.empty()) return "You have the newest release.";
-  return "Not checked yet.";
+  return status.note.empty() ? "Not checked yet." : status.note;
 }
 
 void StartNightcapJob(SettingsWindow* window, NightcapJob::Action action);
