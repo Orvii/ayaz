@@ -2,6 +2,7 @@
 #include "developer-telemetry.h"
 
 #include "vulkan_etc2_policy.h"
+#include "etc2_gpu_decode_session.h"
 #include "mocktail/graphics/bc_decoder.h"
 #include "mocktail/graphics/chrome_trace_writer.h"
 #include "mocktail/graphics/etc2_gpu_decoder.h"
@@ -223,6 +224,7 @@ std::string TakeEncodeLog(EncodeStats* stats, std::uint64_t now) {
 
 struct HostDevice {
   VkDevice device = VK_NULL_HANDLE;
+  VkPhysicalDevice physical_device = VK_NULL_HANDLE;
   bool emulated = false;
   bool bc_textures = false;
   bool decode_wave32 = false;
@@ -1389,6 +1391,7 @@ struct VulkanEtc2Emulation::State {
   std::mutex mutex;
   std::mutex devices_mutex;
   std::unordered_map<VkPhysicalDevice, bool> physical_devices;
+  Etc2GpuDecodeSession gpu_decode_session;
   std::vector<std::unique_ptr<HostDevice>> devices;
   // A ready decoder whose VkDevice the adapter kept for the next rejoin.
   // Guarded by devices_mutex.
@@ -4236,13 +4239,13 @@ void VulkanEtc2Emulation::RegisterDevice(
     const VkPhysicalDeviceMemoryProperties& memory,
     PFN_vkGetDeviceProcAddr get_device_proc_addr, bool timeline_semaphore,
     bool bc_textures, bool bc_fallback, bool decode_wave32) {
-  static_cast<void>(physical_device);
   if (device == VK_NULL_HANDLE || get_device_proc_addr == nullptr) {
     return;
   }
   auto dev = std::make_unique<HostDevice>();
   const auto get = get_device_proc_addr;
   dev->device = device;
+  dev->physical_device = physical_device;
   dev->emulated = emulated;
   dev->decode_wave32 = emulated && decode_wave32;
   dev->bc_textures = emulated && bc_textures;
@@ -6395,6 +6398,12 @@ bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
                  "  [vulkan] ETC2 GPU decode off (MOCKTAIL_ETC2_GPU_DECODE=0)\n");
     return false;
   }
+  if (!state_->gpu_decode_session.MayTry(dev->physical_device)) {
+    std::fprintf(stderr,
+                 "  [vulkan] ETC2 GPU decode remains off after failed "
+                 "self-test on this physical device; decoding on the CPU\n");
+    return false;
+  }
   if (dev->copy_buffer == nullptr || dev->create_command_pool == nullptr ||
       dev->destroy_command_pool == nullptr ||
       dev->allocate_command_buffers == nullptr ||
@@ -6433,7 +6442,9 @@ bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
     return candidate;
   };
   std::unique_ptr<Etc2GpuDecoder> decoder = make_decoder(dev->decode_wave32);
+  bool self_test_failed = false;
   if (decoder && !decoder->SelfTest(queue, queue_family, dev->memory, &error)) {
+    self_test_failed = true;
     // A valid optional pipeline that fails the existing correctness check
     // must not be used. Try the normal GPU path before CPU fallback.
     const bool retry = decoder->DecodeWave32();
@@ -6452,6 +6463,11 @@ bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
                          "kept as BC on this device\n");
   }
   if (decoder == nullptr) {
+    // A failed self-test is not undone by recreating only the logical device.
+    // A successful driver-default retry after Wave32 failure is still allowed.
+    if (self_test_failed) {
+      state_->gpu_decode_session.RecordFailedSelfTest(dev->physical_device);
+    }
     std::fprintf(stderr,
                  "  [vulkan] ETC2 GPU decode unavailable (%s); decoding on "
                  "the CPU\n",
