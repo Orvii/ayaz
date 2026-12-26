@@ -220,7 +220,7 @@ overlay:
 
 integrations:
   discord_rpc:
-    # Boolean (default: true): publish Nightcap activity to Discord Desktop.
+    # Boolean (default: true): publish Ayaz activity to Discord Desktop.
     # This never signs in to Discord and never reads an account token.
     enabled: true
     # Boolean (default: true): show the current Roblox experience name.
@@ -269,7 +269,7 @@ window:
   # Boolean (default: false): render at physical display-pixel density instead
   # of the logical desktop resolution. Enable only for sharper high-DPI output.
   high_dpi: false
-  # Boolean (default: false): close Nightcap when you leave a game, instead of
+  # Boolean (default: false): close Ayaz when you leave a game, instead of
   # going back to the Roblox home screen. Switching games does not count.
   close_on_leave: false
 
@@ -300,10 +300,10 @@ updates:
   # accepted values resolve the provider chain, which currently starts with
   # APKPure. Supported values: auto, apk-pure.
   source: apk-pure
-  # String (default: auto): Nightcap's own updates. auto checks GitHub at
+  # String (default: auto): Ayaz's own updates. auto checks GitHub at
   # most every 6 hours and an AppImage installs a new release by itself;
   # notify only checks; off never asks GitHub. A Roblox build that needs
-  # a newer Nightcap still shows the update dialog.
+  # a newer Ayaz still shows the update dialog.
   nightcap: auto
 )yaml";
 

@@ -867,7 +867,7 @@ void StartRestart(SettingsWindow* window) {
   window->saved_while_restarting = false;
   gtk_widget_set_sensitive(window->restart, FALSE);
   StopNoticeTimer(window);
-  gtk_label_set_text(window->notice_label, "Restarting Nightcap…");
+  gtk_label_set_text(window->notice_label, "Restarting Ayaz…");
   g_application_hold(g_application_get_default());
   auto* job = new RestartJob{window->instance_lock, window->restart_program,
                              std::string()};
@@ -892,8 +892,8 @@ void OnRestartResponse(AdwAlertDialog*, const char* response,
 
 void AskRestart(SettingsWindow* window) {
   AdwDialog* question = nightcap::ui::NewAlertDialog(
-      "Restart Nightcap?",
-      "Nightcap is running, so the changes apply after it restarts. "
+      "Restart Ayaz?",
+      "Ayaz is running, so the changes apply after it restarts. "
       "Restarting leaves the game you are in.",
       "later", "Later", "restart", "Restart Now", ADW_RESPONSE_SUGGESTED,
       "restart");
@@ -2868,7 +2868,7 @@ GtkWidget* BuildAboutHero(const SettingsWindow& window) {
   return hero;
 }
 
-constexpr char kRepositoryUrl[] = "https://github.com/CoderDayton/nightcap";
+constexpr char kRepositoryUrl[] = "https://github.com/Orvii/ayaz";
 
 void OnLinkActivated(AdwActionRow* row, gpointer user_data) {
   auto* window = static_cast<SettingsWindow*>(user_data);
@@ -2876,9 +2876,7 @@ void OnLinkActivated(AdwActionRow* row, gpointer user_data) {
       static_cast<const char*>(g_object_get_data(G_OBJECT(row), "link"));
   std::string url = kRepositoryUrl;
   if (g_strcmp0(link, "notes") == 0) {
-    url += window->nightcap_latest.empty()
-               ? "/releases"
-               : "/releases/tag/v" + window->nightcap_latest;
+    url += "/releases";
   } else if (g_strcmp0(link, "issues") == 0) {
     url += "/issues";
   }
@@ -2896,8 +2894,8 @@ GtkWidget* BuildLinksGroup(SettingsWindow* window) {
     const char* title;
     const char* subtitle;
   } links[] = {
-      {"notes", "What's new", "The newest release's notes on GitHub"},
-      {"source", "Source code", "github.com/CoderDayton/nightcap"},
+      {"notes", "What's new", "Ayaz release notes on GitHub"},
+      {"source", "Source code", "github.com/Orvii/ayaz"},
       {"issues", "Report a bug", "Attach the log copied below"},
   };
   for (const auto& link : links) {

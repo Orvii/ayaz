@@ -723,7 +723,7 @@ Status ExternalLaunchBroker::ShowLocationInOwner(
       socket_path, RemainingMilliseconds(deadline), &connect_error);
   if (descriptor < 0) {
     return connect_error == ENOENT || connect_error == ECONNREFUSED
-               ? Unavailable("Nightcap is not running")
+               ? Unavailable("Ayaz is not running")
                : Platform(ErrnoMessage("cannot reach the running game",
                                        connect_error));
   }
