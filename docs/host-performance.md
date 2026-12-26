@@ -33,3 +33,31 @@ The old `nightcap-perf` launcher and its commands are gone. [native-launcher-mig
 - Host submit, present, acquire and fence areas cover the host API calls, not GPU execution. Preparation includes encoder work and ETC2 submit rewrites. Overlay includes composition and its internal bridge/recovery calls; overlay lock timing covers selected queue and compositor acquisitions.
 - Texture decode covers synchronous decode and emit on the presenting thread, not asynchronous workers. JNI state covers sections protected by the global JNI state mutex, not every JNI call. Nested operations are charged to the innermost measured area.
 - Unattributed time includes client work, uninstrumented host and driver calls, and measurement overhead. Do not assign it to the engine alone. Leave `AYAZ_HOST_PROFILE` unset for FPS comparisons.
+
+## Direct Vulkan hang diagnostics
+
+After the first present, look for `[vulkan] progress watchdog` in the session
+log. No profiling variable is needed. `source=event_thread` requires a
+visible window and a responsive SDL event loop. `source=stall_thread` comes
+from the separate, rate-limited thread-dump watchdog and does not need the SDL
+event loop to make progress.
+The stall thread can identify a call that entered after the last present even
+if the individual call has not reached the frame-gap threshold. For a named
+primary call, `stalled_for` is its sampled age, not proof that it caused the
+frame gap.
+
+- `inside_host_present` identifies the observed host `vkQueuePresentKHR`.
+- `inside_vulkan_call` identifies a tracked adapter call on the last present
+  thread. It does not distinguish driver execution from earlier work in that
+  wrapper. `before_host_present` means no qualifying primary call was observed.
+- `last_call` describes a completed call, not necessarily the one that stalled.
+  `secondary_call` is the oldest qualifying active call sampled across tracked
+  threads; it may be the same as the primary call. Untracked calls and calls
+  beyond the bounded tracking table can be absent.
+
+For [#28](https://github.com/Orvii/ayaz/issues/28), share the exact embedded
+build revision, hardware/driver and settings, sanitized watchdog and thread
+dump lines, and any corresponding i915 reset or returned Vulkan error. A DRM
+wait stack alone does not identify the Vulkan API, and an outstanding call
+may never return `VK_ERROR_DEVICE_LOST`. The watchdog reports evidence only:
+it does not cancel waits, change timeouts, synthesize results, or free resources.
