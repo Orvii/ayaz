@@ -1751,7 +1751,7 @@ VkResult VKAPI_CALL ProfiledCreatePipelineCache(
   return result;
 }
 
-VkResult VKAPI_CALL ProfiledAllocateMemory(
+VkResult VKAPI_CALL TrackedAllocateMemory(
     VkDevice device, const VkMemoryAllocateInfo* allocate_info,
     const VkAllocationCallbacks* allocator, VkDeviceMemory* memory) {
   const auto host = reinterpret_cast<PFN_vkAllocateMemory>(
@@ -1777,11 +1777,13 @@ VkResult VKAPI_CALL ProfiledAllocateMemory(
   return result;
 }
 
-// Null unless profiling is on and `name` is a profiled device command.
-// These take precedence over the ETC2 wrappers, so a command both wrap is
-// timed inside its adapter function instead.
+// Allocation tracking is needed for ETC2 source validation even without
+// profiling. Other entries are profiling-only wrappers.
 PFN_vkVoidFunction ProfileAdapterProc(const char* name) {
   if (name == nullptr) return nullptr;
+  if (std::strcmp(name, "vkAllocateMemory") == 0) {
+    return reinterpret_cast<PFN_vkVoidFunction>(TrackedAllocateMemory);
+  }
   const bool detailed = mocktail::graphics::ActiveProfileTrace() != nullptr;
   const auto* telemetry = mocktail::telemetry::AdapterCounters();
   if (!detailed && !(telemetry && telemetry->active.load(std::memory_order_relaxed)))
@@ -1799,9 +1801,6 @@ PFN_vkVoidFunction ProfileAdapterProc(const char* name) {
   }
   if (std::strcmp(name, "vkCreatePipelineCache") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(ProfiledCreatePipelineCache);
-  }
-  if (detailed && std::strcmp(name, "vkAllocateMemory") == 0) {
-    return reinterpret_cast<PFN_vkVoidFunction>(ProfiledAllocateMemory);
   }
   return nullptr;
 }

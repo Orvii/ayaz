@@ -1834,6 +1834,7 @@ struct VulkanEtc2Emulation::State {
   struct Allocation {
     VkDevice device = VK_NULL_HANDLE;
     VkMemoryPropertyFlags flags = 0;
+    VkDeviceSize size = 0;
   };
   std::unordered_map<VkDeviceMemory, Allocation> allocation_flags;
   std::unordered_map<VkDeviceMemory, std::uint64_t> deferred_reads;
@@ -5239,7 +5240,7 @@ void VulkanEtc2Emulation::TrackAllocation(VkDevice device,
   }
   const auto flags = dev->memory.memoryTypes[info->memoryTypeIndex].propertyFlags;
   std::lock_guard<std::mutex> lock(state_->mutex);
-  state_->allocation_flags[memory] = {device, flags};
+  state_->allocation_flags[memory] = {device, flags, info->allocationSize};
 }
 
 VkResult VulkanEtc2Emulation::BindBufferMemory(VkDevice device, VkBuffer buffer,
@@ -6711,8 +6712,19 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         item.upload = upload;
         item.upload.order += base;
         item.source_memory = binding->second.memory;
+        constexpr auto max_offset = std::numeric_limits<VkDeviceSize>::max();
+        if (upload.source_offset > max_offset - binding->second.offset) {
+          LogFailure("upload source offset overflows");
+          if (!upload.keep_only) result.status = VK_ERROR_UNKNOWN;
+          continue;
+        }
         const VkDeviceSize absolute =
             binding->second.offset + upload.source_offset;
+        if (upload.source_span > max_offset - absolute) {
+          LogFailure("upload source span overflows");
+          if (!upload.keep_only) result.status = VK_ERROR_UNKNOWN;
+          continue;
+        }
         auto mapping = state_->mappings.find(binding->second.memory);
         if (mapping != state_->mappings.end() &&
             mapping->second.device != upload.device) {
@@ -6722,6 +6734,13 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         if (allocation != state_->allocation_flags.end() &&
             allocation->second.device != upload.device) {
           allocation = state_->allocation_flags.end();
+        }
+        if (allocation != state_->allocation_flags.end() &&
+            (absolute > allocation->second.size ||
+             upload.source_span > allocation->second.size - absolute)) {
+          LogFailure("upload source lies outside its memory allocation");
+          if (!upload.keep_only) result.status = VK_ERROR_UNKNOWN;
+          continue;
         }
         const auto flags = allocation == state_->allocation_flags.end()
                                ? VkMemoryPropertyFlags{0}
@@ -6739,7 +6758,8 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         if (mapping == state_->mappings.end()) {
           item.memory = binding->second.memory;
           item.memory_offset = absolute;
-        } else if (absolute >= mapping->second.offset &&
+        } else if (mapping->second.data != nullptr &&
+                   absolute >= mapping->second.offset &&
                    (mapping->second.size == VK_WHOLE_SIZE ||
                     (absolute - mapping->second.offset <=
                          mapping->second.size &&
