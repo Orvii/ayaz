@@ -674,6 +674,7 @@ FakeSignalSemaphore(VkDevice, const VkSemaphoreSignalInfo* info) {
     g_signal_changed.wait(lock, [] { return !g_hold_signals; });
   }
   g_signalled.push_back(info->value);
+  g_signal_changed.notify_all();
   return VK_SUCCESS;
 }
 
@@ -2776,38 +2777,49 @@ TEST(VulkanEtc2EmulationTest, DISABLED_BenchmarkStagingFragmentation) {
 TEST(VulkanEtc2EmulationTest, ReusesInteriorHolesWithoutTouchingLiveRanges) {
   const auto device = FakeHandle<VkDevice>(0x78);
   const auto source = FakeHandle<VkBuffer>(0x278);
-  VulkanEtc2Emulation emulation(2048);
-  const auto image = SetUpStagingTest(emulation, device, source, {16, 16, 1});
-  std::array<VkCommandBuffer, 4> buffers;
-  for (std::size_t i = 0; i < buffers.size(); ++i) {
-    buffers[i] = FakeHandle<VkCommandBuffer>(0x780 + i);
-    RecordUpload(emulation, device, buffers[i], source, image, {16, 16, 1});
+  for (bool background : {false, true}) {
+    SCOPED_TRACE(background);
+    VulkanEtc2Emulation emulation(2048, kEtc2StagingIdleNs, background);
+    const auto image = SetUpStagingTest(emulation, device, source, {16, 16, 1});
+    std::array<VkCommandBuffer, 4> buffers;
+    for (std::size_t i = 0; i < buffers.size(); ++i) {
+      buffers[i] = FakeHandle<VkCommandBuffer>(0x780 + i);
+      RecordUpload(emulation, device, buffers[i], source, image, {16, 16, 1});
+    }
+    emulation.FinishStagingWork();
+    // A full block requests one spare only in background mode. Wait for it
+    // before reading the fake driver's allocation counters.
+    ASSERT_EQ(g_create_buffer_calls, background ? 2u : 1u);
+    ASSERT_EQ(g_staged_copies.size(), 4u);
+    for (std::size_t i = 0; i < buffers.size(); ++i) {
+      EXPECT_EQ(g_staged_copies[i].buffer, g_staged_copies[0].buffer);
+      EXPECT_EQ(g_staged_copies[i].offset, i * 512u);
+    }
+    emulation.ReleaseCommandBuffer(buffers[1]);
+    emulation.ReleaseCommandBuffer(buffers[2]);
+    // Two adjacent 512-byte holes should coalesce. A 16x32 EAC upload uses
+    // 1024 bytes; create a separate image without replacing the device.
+    VkImageCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    info.format = VK_FORMAT_EAC_R11_UNORM_BLOCK;
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.extent = {16, 32, 1};
+    info.mipLevels = 1;
+    info.arrayLayers = 1;
+    VkImage large = VK_NULL_HANDLE;
+    ASSERT_EQ(emulation.CreateImage(device, &info, nullptr, &large), VK_SUCCESS);
+    const auto merged = FakeHandle<VkCommandBuffer>(0x789);
+    RecordUpload(emulation, device, merged, source, large, {16, 32, 1});
+    ASSERT_EQ(g_staged_copies.size(), 5u);
+    emulation.FinishStagingWork();
+    EXPECT_EQ(g_create_buffer_calls, background ? 2u : 1u);
+    EXPECT_EQ(g_staged_copies[4].buffer, g_staged_copies[0].buffer);
+    EXPECT_EQ(g_staged_copies[4].offset, 512u);
+    EXPECT_EQ(g_staged_copies[3].offset, 1536u);
+    emulation.ReleaseCommandBuffer(merged);
+    emulation.ReleaseCommandBuffer(buffers[0]);
+    emulation.ReleaseCommandBuffer(buffers[3]);
   }
-  ASSERT_EQ(g_create_buffer_calls, 1u);
-  ASSERT_EQ(g_staged_copies.size(), 4u);
-  emulation.ReleaseCommandBuffer(buffers[1]);
-  emulation.ReleaseCommandBuffer(buffers[2]);
-  // Two adjacent 512-byte holes should coalesce. A 16x32 EAC upload uses
-  // 1024 bytes; create a separate image without replacing the device.
-  VkImageCreateInfo info{};
-  info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-  info.format = VK_FORMAT_EAC_R11_UNORM_BLOCK;
-  info.imageType = VK_IMAGE_TYPE_2D;
-  info.extent = {16, 32, 1};
-  info.mipLevels = 1;
-  info.arrayLayers = 1;
-  VkImage large = VK_NULL_HANDLE;
-  ASSERT_EQ(emulation.CreateImage(device, &info, nullptr, &large), VK_SUCCESS);
-  const auto merged = FakeHandle<VkCommandBuffer>(0x789);
-  RecordUpload(emulation, device, merged, source, large, {16, 32, 1});
-  ASSERT_EQ(g_staged_copies.size(), 5u);
-  EXPECT_EQ(g_create_buffer_calls, 1u);
-  EXPECT_EQ(g_staged_copies[4].buffer, g_staged_copies[0].buffer);
-  EXPECT_EQ(g_staged_copies[4].offset, 512u);
-  EXPECT_EQ(g_staged_copies[3].offset, 1536u);
-  emulation.ReleaseCommandBuffer(merged);
-  emulation.ReleaseCommandBuffer(buffers[0]);
-  emulation.ReleaseCommandBuffer(buffers[3]);
 }
 
 TEST(VulkanEtc2EmulationTest, RecyclingTailCoalescesInteriorHoles) {
@@ -3208,8 +3220,8 @@ TEST(VulkanEtc2EmulationTest, ReadsCompressedRowsAtTheRequestedStride) {
   emulation.ReleaseCommandBuffer(command_buffer);
 }
 
-// Records one 4x4 ETC2 upload whose every texel decodes to 134, and returns
-// the image it targets.
+// Records one 4x4 ETC2 differential block (first texel 134, second
+// sub-block 142), and returns the image it targets.
 VkImage RecordDecodeOf134(VulkanEtc2Emulation* emulation, VkDevice device,
                           VkBuffer source, VkDeviceMemory source_memory,
                           VkCommandBuffer command_buffer) {
@@ -3279,34 +3291,93 @@ TEST(VulkanEtc2EmulationTest, CachedMappedUploadPreservesBytesAndLifetime) {
   const VkBuffer source = FakeHandle<VkBuffer>(0x268);
   const VkDeviceMemory source_memory = FakeHandle<VkDeviceMemory>(kSourceMemory);
   const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x768);
-  for (bool async : {false, true}) {
-    g_source.fill(0);
-    g_staging.fill(0xAA);
-    ResetSignalledValues();
-    auto memory = HostVisibleMemory();
-    memory.memoryTypes[0].propertyFlags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-    VulkanEtc2Emulation emulation;
-    emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x69), true,
-                             memory, FakeGetDeviceProcAddr, async);
-    VkMemoryAllocateInfo allocation{};
-    allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocation.memoryTypeIndex = 0;
-    allocation.allocationSize = g_source.size();
-    emulation.TrackAllocation(device, &allocation, source_memory);
-    // Exercise both a fresh batch and a recycled one; neither may read from
-    // unallocated/stale scratch storage on the cached direct-source path.
-    for (int iteration = 0; iteration < 2; ++iteration) {
+  for (const char* upscale : {"1", "4"}) {
+    SCOPED_TRACE(upscale);
+    for (bool async : {false, true}) {
+      g_source.fill(0);
       g_staging.fill(0xAA);
-      RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
-      const auto wait = emulation.PrepareSubmit(&command_buffer, 1, async);
-      EXPECT_EQ(wait.semaphore != VK_NULL_HANDLE, async);
-      emulation.UnmapMemory(device, source_memory);
-      EXPECT_EQ(g_staging[0], 134);
-      if (async) {
-        ASSERT_FALSE(SignalledValues().empty());
-        EXPECT_GE(SignalledValues().back(), wait.value);
+      ResetSignalledValues();
+      auto memory = HostVisibleMemory();
+      memory.memoryTypes[0].propertyFlags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+      // At 1x the single packed upload can read cached memory directly.
+      // At 4x synthetic top levels require an owned gathered copy instead.
+      ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", upscale, 1), 0);
+      VulkanEtc2Emulation emulation;
+      ASSERT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+      emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x69), true,
+                               memory, FakeGetDeviceProcAddr, async);
+      VkMemoryAllocateInfo allocation{};
+      allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+      allocation.memoryTypeIndex = 0;
+      allocation.allocationSize = g_source.size();
+      emulation.TrackAllocation(device, &allocation, source_memory);
+      // Exercise both a fresh batch and a recycled one; neither may read from
+      // unallocated/stale scratch storage on the cached direct-source path.
+      for (int iteration = 0; iteration < 2; ++iteration) {
+        SCOPED_TRACE(async);
+        SCOPED_TRACE(iteration);
+        g_staging.fill(0xAA);
+        g_uploaded_regions.clear();
+        RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
+        ASSERT_FALSE(g_uploaded_regions.empty());
+        // A release can park the previous range until completed_ticket is
+        // published. The next upload need not start at offset zero, even
+        // after the previous timeline signal. Inspect the recorded copies.
+        const auto decoded = DecodeSquare(g_source.data(), 8, 4);
+        ASSERT_EQ(decoded.front(), 134);
+        const auto expect_bytes = [&] {
+          for (const auto& copy : g_uploaded_regions) {
+            const auto width = copy.imageExtent.width;
+            ASSERT_EQ(copy.imageExtent.height, width);
+            ASSERT_GE(width, 4u);
+            ASSERT_EQ(copy.imageExtent.depth, 1u);
+            ASSERT_EQ(copy.imageSubresource.layerCount, 1u);
+            const auto expected = width == 4 ? decoded
+                                             : UpscaleSquare(decoded, 4, width);
+            ExpectStaged(copy, expected);
+          }
+        };
+        if (async) HoldDecodeSignals(true);
+        const auto wait = emulation.PrepareSubmit(&command_buffer, 1, async);
+        EXPECT_EQ(wait.semaphore != VK_NULL_HANDLE, async);
+        if (async) {
+          // Unmap must wait for the direct cached source read, not for the
+          // later timeline signal. Hold that signal to exercise the boundary
+          // deterministically, then verify it separately after releasing it.
+          auto unmap = std::async(std::launch::async, [&] {
+            emulation.UnmapMemory(device, source_memory);
+          });
+          const bool returned = unmap.wait_for(std::chrono::seconds(2)) ==
+                                std::future_status::ready;
+          if (returned) {
+            if (std::strcmp(upscale, "1") == 0) {
+              // Direct reads and emission are finished at the unmap boundary.
+              expect_bytes();
+            }
+            // The copied path may still be decoding after unmap. The held
+            // signal is reached only after all output bytes are available.
+            const bool held = WaitForHeldSignal();
+            EXPECT_TRUE(held);
+            if (held) {
+              expect_bytes();
+            }
+            const auto signalled = SignalledValues();
+            EXPECT_TRUE(signalled.empty() || signalled.back() < wait.value);
+          }
+          // Always release the fake driver before joining or asserting.
+          HoldDecodeSignals(false);
+          unmap.get();
+          ASSERT_TRUE(returned) << "unmap waited for the timeline signal";
+          ASSERT_TRUE(WaitForSignalled(wait.value));
+          expect_bytes();
+          ASSERT_FALSE(SignalledValues().empty());
+          EXPECT_GE(SignalledValues().back(), wait.value);
+        } else {
+          emulation.UnmapMemory(device, source_memory);
+          expect_bytes();
+        }
+        emulation.ReleaseCommandBuffer(command_buffer);
       }
-      emulation.ReleaseCommandBuffer(command_buffer);
     }
   }
 }
