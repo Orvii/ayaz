@@ -49,6 +49,17 @@ std::optional<GameServerEndpoint> ParseGameServerLog(std::string_view message) {
   return endpoint;
 }
 
+std::optional<std::uint32_t> ParseDatacenterIdLog(std::string_view message) {
+  constexpr std::string_view kKey = "DatacenterId=";
+  const std::size_t begin = message.find(kKey);
+  if (begin == std::string_view::npos) return std::nullopt;
+  const std::string_view digits = message.substr(begin + kKey.size());
+  std::uint32_t id = 0;
+  const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), id);
+  if (error != std::errc() || end == digits.data() || id == 0) return std::nullopt;
+  return id;
+}
+
 std::string ParseIpInfoPlace(const nlohmann::json& document) {
   if (!document.is_object()) {
     return {};
@@ -64,6 +75,10 @@ std::string ParseIpInfoPlace(const nlohmann::json& document) {
     return {};
   }
   std::string place = text("city");
+  // Roblox's head office, given for blocks ipinfo cannot place.
+  if (place == "San Mateo" && text("org").rfind("AS22697 ", 0) == 0) {
+    return {};
+  }
   if (place.empty()) {
     place = text("region");
   }
@@ -74,79 +89,23 @@ std::string ParseIpInfoPlace(const nlohmann::json& document) {
   return country.empty() ? place : place + ", " + country;
 }
 
-void AckPingEstimator::OnSend(std::int64_t now_us) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  sends_[send_next_] = now_us;
-  send_next_ = (send_next_ + 1) % kSendHistory;
-  send_count_ = std::min(send_count_ + 1, kSendHistory);
-}
-
-void AckPingEstimator::OnReceive(std::int64_t now_us, std::size_t bytes) {
-  if (bytes != kAckBytes) {
-    return;
+FlaggedPlace SplitCountryFlag(std::string_view place) {
+  constexpr std::string_view kSeparator = ", ";
+  const std::size_t separator = place.rfind(kSeparator);
+  const bool named = separator != std::string_view::npos;
+  const std::string_view code =
+      named ? place.substr(separator + kSeparator.size()) : place;
+  const auto is_letter = [](char c) { return c >= 'A' && c <= 'Z'; };
+  if (code.size() != 2 || !is_letter(code[0]) || !is_letter(code[1])) {
+    return {std::string(place), {}};
   }
-  constexpr std::int64_t kBinUs = kBinMs * 1000;
-  const std::int64_t index = now_us / 1000000;
-  std::lock_guard<std::mutex> lock(mutex_);
-  Second& second = seconds_[static_cast<std::size_t>(index % kWindowSeconds)];
-  if (second.index != index) {
-    second.index = index;
-    second.bins.fill(0);
+  FlaggedPlace split{std::string(named ? place.substr(0, separator) : ""), {}};
+  for (const char letter : code) {
+    // U+1F1E6, the first regional indicator, is F0 9F 87 A6.
+    split.flag += "\xF0\x9F\x87";
+    split.flag += static_cast<char>(0xA6 + (letter - 'A'));
   }
-  for (std::size_t slot = 0; slot < send_count_; ++slot) {
-    const std::int64_t delay = now_us - sends_[slot];
-    if (delay <= 0 || delay >= kBins * kBinUs) {
-      continue;
-    }
-    std::uint16_t& bin = second.bins[static_cast<std::size_t>(delay / kBinUs)];
-    if (bin != UINT16_MAX) {
-      ++bin;
-    }
-  }
-}
-
-std::optional<int> AckPingEstimator::EstimateMs(std::int64_t now_us) const {
-  const std::int64_t current = now_us / 1000000;
-  std::array<int, kBins> totals{};
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (const Second& second : seconds_) {
-      if (second.index < 0 || second.index > current ||
-          second.index <= current - kWindowSeconds) {
-        continue;
-      }
-      for (int bin = 0; bin < kBins; ++bin) {
-        totals[bin] += second.bins[bin];
-      }
-    }
-  }
-  int best = 0;
-  int best_total = 0;
-  for (int bin = 1; bin + 1 < kBins; ++bin) {
-    const int total = totals[bin - 1] + totals[bin] + totals[bin + 1];
-    if (total > best_total) {
-      best = bin;
-      best_total = total;
-    }
-  }
-  if (best_total < kMinimumPeak) {
-    return std::nullopt;
-  }
-  double weighted = 0.0;
-  for (int bin = best - 1; bin <= best + 1; ++bin) {
-    weighted += static_cast<double>(totals[bin]) * (bin * kBinMs + kBinMs / 2.0);
-  }
-  return static_cast<int>(weighted / best_total + 0.5);
-}
-
-void AckPingEstimator::Reset() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  send_count_ = 0;
-  send_next_ = 0;
-  for (Second& second : seconds_) {
-    second.index = -1;
-    second.bins.fill(0);
-  }
+  return split;
 }
 
 PingRating RatePing(int ping_ms) {
@@ -256,7 +215,16 @@ class NoEnvironment final : public Environment {
   }
 };
 
-OverlayConfigReloader::Stamp StampOf(const std::filesystem::path& file) {
+bool SameOverlay(const OverlayConfig& a, const OverlayConfig& b) {
+  return a.location == b.location && a.location_flag == b.location_flag &&
+         a.location_offset == b.location_offset && a.fps == b.fps &&
+         a.ping == b.ping && a.position == b.position;
+}
+
+}
+
+OverlayConfigReloader::Stamp OverlayConfigReloader::StampOf(
+    const std::filesystem::path& file) {
   struct stat status {};
   if (stat(file.c_str(), &status) != 0) {
     return {};
@@ -265,14 +233,6 @@ OverlayConfigReloader::Stamp StampOf(const std::filesystem::path& file) {
           static_cast<std::int64_t>(status.st_mtim.tv_nsec),
           static_cast<std::int64_t>(status.st_size),
           static_cast<std::uint64_t>(status.st_ino)};
-}
-
-bool SameOverlay(const OverlayConfig& a, const OverlayConfig& b) {
-  return a.location == b.location &&
-         a.location_offset == b.location_offset && a.fps == b.fps &&
-         a.ping == b.ping && a.position == b.position;
-}
-
 }
 
 OverlayConfigReloader::OverlayConfigReloader(std::filesystem::path file,
@@ -333,6 +293,7 @@ std::optional<OverlayConfig> OverlayConfigReloader::Reload(
     }
   };
   take_changed(&OverlayConfig::location);
+  take_changed(&OverlayConfig::location_flag);
   take_changed(&OverlayConfig::location_offset);
   take_changed(&OverlayConfig::fps);
   take_changed(&OverlayConfig::ping);

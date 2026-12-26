@@ -13,6 +13,7 @@
 #include "runtime/external_launch_broker.h"
 #include "runtime/roblox_launch_uri.h"
 #include "runtime/roblox_lua_app_restart.h"
+#include "runtime/status_factories.h"
 #include "runtime/webview_helper_launcher.h"
 #include "window/window.h"
 
@@ -31,18 +32,6 @@ constexpr std::chrono::milliseconds kWebSurfaceReadyTimeout{5000};
 // RobloxWebViewOpenRequest::close_when_challenge_solved).
 constexpr std::chrono::milliseconds kSolvedChallengeCloseGrace{3000};
 constexpr char kRobloxBaseUrl[] = "https://www.roblox.com/";
-
-Status Invalid(std::string message) {
-  return Status::Error(StatusCode::kInvalidArgument, std::move(message));
-}
-
-Status Unavailable(std::string message) {
-  return Status::Error(StatusCode::kUnavailable, std::move(message));
-}
-
-Status FailedPrecondition(std::string message) {
-  return Status::Error(StatusCode::kFailedPrecondition, std::move(message));
-}
 
 GameSurface SnapshotProductionSurface(void*) {
   const window::WindowSurfaceSnapshot snapshot =
@@ -447,7 +436,7 @@ Status RobloxExperienceComposition::InitializePlatformProtocols() {
       jni_factory_.clear_raw_callback,
       jni_factory_.create_async_request_handler,
       jni_factory_.clear_async_request_handler};
-  auto permissions_bridge = std::make_unique<RobloxPermissionsBridge>(
+  auto permissions_bridge = MakeRobloxPermissionsBridge(
       environment_, permissions_symbols_, permissions_objects,
       microphone_enabled_);
   status = permissions_bridge->Initialize();
@@ -457,7 +446,7 @@ Status RobloxExperienceComposition::InitializePlatformProtocols() {
     (void)ReleaseGlobalObjects();
     return status;
   }
-  auto call_protocol_bridge = std::make_unique<RobloxCallProtocolBridge>(
+  auto call_protocol_bridge = MakeRobloxCallProtocolBridge(
       environment_, permissions_symbols_, permissions_objects);
   status = call_protocol_bridge->Initialize();
   if (!status.ok()) {
@@ -466,6 +455,20 @@ Status RobloxExperienceComposition::InitializePlatformProtocols() {
     (void)web_view_bridge->Shutdown();
     (void)ReleaseGlobalObjects();
     return status;
+  }
+  std::unique_ptr<RobloxHapticProtocolBridge> haptic_protocol_bridge;
+  if (RobloxHapticProtocolBridge::EnabledForThisSession()) {
+    haptic_protocol_bridge = std::make_unique<RobloxHapticProtocolBridge>(
+        environment_, permissions_symbols_, permissions_objects);
+    status = haptic_protocol_bridge->Initialize();
+    if (!status.ok()) {
+      (void)call_protocol_bridge->Shutdown();
+      (void)permissions_bridge->Shutdown();
+      (void)browser_service_bridge->Shutdown();
+      (void)web_view_bridge->Shutdown();
+      (void)ReleaseGlobalObjects();
+      return status;
+    }
   }
   // AccountProtocol only shortens a device-integrity login challenge that
   // cannot succeed here, so its absence or failure never blocks startup.
@@ -494,6 +497,7 @@ Status RobloxExperienceComposition::InitializePlatformProtocols() {
     browser_service_bridge_ = std::move(browser_service_bridge);
     permissions_bridge_ = std::move(permissions_bridge);
     call_protocol_bridge_ = std::move(call_protocol_bridge);
+    haptic_protocol_bridge_ = std::move(haptic_protocol_bridge);
     account_bridge_ = std::move(account_bridge);
     platform_protocols_initialized_ = true;
   }
@@ -887,7 +891,7 @@ Status RobloxExperienceComposition::AcceptWebViewRobloxCookie(
   if (vm == nullptr) {
     return FailedPrecondition("WebView login has no active VM");
   }
-  const bool was_guest = vm->GetRobloxAuthIdentitySnapshot().user_id <= 0;
+  const bool guest = vm->GetRobloxAuthIdentitySnapshot().user_id <= 0;
   if (!vm->DispatchRobloxCredential(credential.c_str(), credential.size())) {
     return Unavailable("could not store WebView login credential");
   }
@@ -896,21 +900,32 @@ Status RobloxExperienceComposition::AcceptWebViewRobloxCookie(
     web_view_cookie_ = std::move(prepared.cookie);
     web_view_cookie_synchronized_ = true;
     clear_persisted_web_view_cookie_ = false;
-  }
-
-  if (was_guest && vm->GetRobloxAuthIdentitySnapshot().user_id > 0) {
-    const Status close_status = CloseWebSurface();
-    if (!close_status.ok()) {
-      std::fprintf(stderr,
-                   "  [auth] browser sign-in accepted; WebView close failed: "
-                   "%s\n",
-                   close_status.message().c_str());
-    } else {
-      std::fprintf(stderr,
-                   "  [auth] browser sign-in accepted into the running VM\n");
-    }
+    if (guest) sign_in_logical_generation_ = web_surface_logical_generation_;
   }
   return Status::Ok();
+}
+
+void RobloxExperienceComposition::CloseSignedInWebSurface() {
+  uint64_t generation = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (sign_in_logical_generation_ == 0) return;
+    jnivm::VM* vm = jnivm::VM::FromJavaVM(environment_.java_vm);
+    if (vm == nullptr || vm->GetRobloxAuthIdentitySnapshot().user_id <= 0) {
+      return;
+    }
+    generation = std::exchange(sign_in_logical_generation_, 0);
+  }
+  const Status close_status = CloseWebSurface(generation);
+  if (!close_status.ok()) {
+    std::fprintf(stderr,
+                 "  [auth] browser sign-in accepted; WebView close failed: "
+                 "%s\n",
+                 close_status.message().c_str());
+  } else {
+    std::fprintf(stderr,
+                 "  [auth] browser sign-in accepted into the running VM\n");
+  }
 }
 
 Status RobloxExperienceComposition::DispatchBrowserServiceOpen(
@@ -1007,16 +1022,9 @@ Status RobloxExperienceComposition::RouteWebSurfaceEvent(
     RobloxWebViewBridge* web_view_bridge) {
   switch (event.type) {
     case WebViewHelperEventType::kExecuteRoblox:
+    case WebViewHelperEventType::kRobloxWkHybrid:
       // WebViewProtocol listens on the shared gi.a fragment. Preserve the raw
       // command, including RequestGameJob instance and attempt IDs.
-      if (route == WebSurfaceRoute::kNone) {
-        return FailedPrecondition(
-            "WebView helper event has no active logical route");
-      }
-      return web_view_bridge != nullptr
-                 ? web_view_bridge->SignalJavascriptCallback(event.payload)
-                 : FailedPrecondition("WebViewProtocol bridge is unavailable");
-    case WebViewHelperEventType::kRobloxWkHybrid:
       if (route == WebSurfaceRoute::kNone) {
         return FailedPrecondition(
             "WebView helper event has no active logical route");
@@ -1141,6 +1149,7 @@ Status RobloxExperienceComposition::DrainPlatformEvents() {
                           logical_generation);
   }
   if (status.ok()) {
+    CloseSignedInWebSurface();
     status = CloseUnclaimedSolvedChallenge();
   }
   if (status.ok() && browser_service_bridge != nullptr) {
@@ -1378,6 +1387,11 @@ void RobloxExperienceComposition::DispatchLaunchKeptByMessageBus() {
   }
 }
 
+bool RobloxExperienceComposition::CloseOnLeave() {
+  const char* value = std::getenv("NIGHTCAP_CLOSE_ON_LEAVE");
+  return value != nullptr && std::string_view(value) == "1";
+}
+
 Status RobloxExperienceComposition::DrainExternalLaunchRequests() {
   std::size_t available = 0;
   {
@@ -1476,6 +1490,20 @@ Status RobloxExperienceComposition::DrainLaunchRequests() {
     }
     NotifyPresence(RobloxExperiencePresencePhase::kBrowsing, nullptr);
     DispatchLaunchKeptByMessageBus();
+    if (CloseOnLeave()) {
+      bool launching = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        launching = launch_in_progress_ || active_launch_ != nullptr ||
+                    !pending_launch_requests_.empty();
+      }
+      if (!launching) {
+        std::fprintf(stderr,
+                     "[experience] left the game; closing "
+                     "(window.close_on_leave)\n");
+        window::RequestQuit();
+      }
+    }
   }
 
   Status external_launch_status = DrainExternalLaunchRequests();
@@ -1749,8 +1777,9 @@ Status RobloxExperienceComposition::Shutdown() {
   std::unique_ptr<RobloxExperienceLaunchBridge> bridge;
   std::unique_ptr<RobloxWebViewBridge> web_view_bridge;
   std::unique_ptr<RobloxBrowserServiceBridge> browser_service_bridge;
-  std::unique_ptr<RobloxPermissionsBridge> permissions_bridge;
-  std::unique_ptr<RobloxCallProtocolBridge> call_protocol_bridge;
+  std::unique_ptr<RobloxMessageBusRequestBridge> permissions_bridge;
+  std::unique_ptr<RobloxMessageBusRequestBridge> call_protocol_bridge;
+  std::unique_ptr<RobloxHapticProtocolBridge> haptic_protocol_bridge;
   std::unique_ptr<RobloxAccountBridge> account_bridge;
   std::shared_ptr<WebViewHelperProcess> web_surface_process;
   jnivm::VM* late_lifecycle_vm = nullptr;
@@ -1777,6 +1806,7 @@ Status RobloxExperienceComposition::Shutdown() {
     browser_service_bridge = std::move(browser_service_bridge_);
     permissions_bridge = std::move(permissions_bridge_);
     call_protocol_bridge = std::move(call_protocol_bridge_);
+    haptic_protocol_bridge = std::move(haptic_protocol_bridge_);
     account_bridge = std::move(account_bridge_);
     web_surface_process = std::move(web_surface_process_);
     web_surface_logical_exit_observer_ = {};
@@ -1794,9 +1824,14 @@ Status RobloxExperienceComposition::Shutdown() {
   if (web_surface_process != nullptr) {
     (void)web_surface_process->RequestClose();
   }
-  Status status = call_protocol_bridge != nullptr
-                      ? call_protocol_bridge->Shutdown()
+  Status status = haptic_protocol_bridge != nullptr
+                      ? haptic_protocol_bridge->Shutdown()
                       : Status::Ok();
+  const Status call_status = call_protocol_bridge != nullptr
+                                 ? call_protocol_bridge->Shutdown()
+                                 : Status::Ok();
+  if (status.ok())
+    status = call_status;
   const Status account_status =
       account_bridge != nullptr ? account_bridge->Shutdown() : Status::Ok();
   if (status.ok())

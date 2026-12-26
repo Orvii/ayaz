@@ -12,9 +12,18 @@
 #include "runtime/environment.h"
 #include "runtime/frame_rate_policy.h"
 #include "runtime/performance_policy.h"
+#include "runtime/server_history.h"
 
 namespace mocktail {
 namespace runtime {
+
+// VR is opt-in in every build (--vr or vr.enabled: true). A VR-capable build
+// must not try to reach an OpenXR runtime on a normal desktop launch.
+inline constexpr bool kDefaultVrEnabled = false;
+
+// vr.mode: on and off force VR or the desktop. auto starts in VR only when
+// SteamVR is running with a headset, which main() checks before launch.
+enum class VrMode { kOff, kOn, kAuto };
 
 enum class GraphicsBackend {
   kAuto,
@@ -65,8 +74,25 @@ enum class OverlayPosition {
 
 inline constexpr int kMaximumOverlayLocationOffset = 200;
 
+// Ranges config.yaml accepts for the numeric vr.* keys.
+inline constexpr double kMinimumVrRenderScale = 0.25;
+inline constexpr double kMaximumVrRenderScale = 2.0;
+inline constexpr double kMinimumVrWorldScale = 0.1;
+inline constexpr double kMaximumVrWorldScale = 10.0;
+inline constexpr double kMaximumVrHandPitchOffset = 90.0;
+
+// Variables the VR code reads itself. vr.* keys in config.yaml set them.
+inline constexpr std::string_view kVrOptionVariables[] = {
+    "MOCKTAIL_VR_RUNTIME",          "MOCKTAIL_VR_SRGB",
+    "MOCKTAIL_VR_RENDER_SCALE",     "MOCKTAIL_VR_DESKTOP_MIRROR",
+    "MOCKTAIL_VR_KEYBOARD",         "MOCKTAIL_VR_WORLD_SCALE",
+    "MOCKTAIL_VR_HAND_POSE_SOURCE", "MOCKTAIL_VR_HAND_PITCH_OFFSET",
+    "XR_RUNTIME_JSON",
+};
+
 struct OverlayConfig {
   bool location = false;
+  bool location_flag = false;
   int location_offset = 12;
   bool fps = false;
   bool ping = false;
@@ -139,6 +165,15 @@ class RuntimeConfig {
   static RuntimeConfig FromEnvironment(const Environment& environment);
 
   bool headless() const { return headless_; }
+  bool vr_enabled() const { return vr_enabled_; }
+  // MOCKTAIL_VR_ENABLED (--vr, --no-vr) wins over MOCKTAIL_VR_MODE.
+  VrMode vr_mode() const { return vr_mode_; }
+  bool vr_valid() const { return vr_valid_; }
+  // Servers kept in servers.json; 0 keeps none.
+  int server_history() const { return server_history_; }
+  // Skips the launcher and starts the game.
+  bool open_game_directly() const { return open_game_directly_; }
+  bool close_on_leave() const { return close_on_leave_; }
   bool use_libsecret() const { return use_libsecret_; }
   const std::filesystem::path& roblox_library_path() const {
     return roblox_library_path_;
@@ -169,12 +204,26 @@ class RuntimeConfig {
     return roblox_http_user_agent_;
   }
   const FrameRatePolicy& frame_rate() const { return frame_rate_; }
+  // Replaces frame_rate() while VR is enabled. Defaults to unlimited so the
+  // OpenXR runtime's xrWaitFrame paces Roblox at the headset refresh rate.
+  const FrameRatePolicy& vr_frame_rate() const { return vr_frame_rate_; }
+  // vr.anti_aliasing: fxaa, smaa or off. The VR backend reads it from the
+  // exported MOCKTAIL_VR_ANTI_ALIASING.
+  const std::string& vr_anti_aliasing() const { return vr_anti_aliasing_; }
+  // vr.spatial_toolbar: use Quest's floating in-game toolbar in VR.
+  bool vr_spatial_toolbar() const { return vr_spatial_toolbar_; }
+  const std::vector<std::pair<std::string, std::string>>& vr_options() const {
+    return vr_options_;
+  }
+  const FrameRatePolicy& active_frame_rate() const {
+    return vr_enabled_ ? vr_frame_rate_ : frame_rate_;
+  }
   const std::string& vsync_mode() const { return vsync_mode_; }
   // Keep ETC2/EAC textures compressed as BC7/BC4/BC5 on the GPU.
   bool texture_compression() const { return texture_compression_; }
   // Budget BC encodes, switching to the fast encoder when it runs dry.
   bool smooth_texture_loading() const { return smooth_texture_loading_; }
-  // Off, the asset_overlay folder and the texture override PNGs are ignored.
+  // Off, the asset_overlay folder is ignored.
   bool asset_overlay() const { return asset_overlay_; }
   bool texture_overrides() const { return texture_overrides_; }
   const std::string& present_mode() const { return present_mode_; }
@@ -199,16 +248,6 @@ class RuntimeConfig {
   }
   bool ca_bundle_valid() const { return ca_bundle_valid_; }
   bool use_system_proxy() const { return use_system_proxy_; }
-  bool fleasion_enabled() const { return fleasion_enabled_; }
-  bool fleasion_valid() const { return fleasion_valid_; }
-  const std::string& fleasion_proxy_mode() const { return fleasion_proxy_mode_; }
-  int fleasion_proxy_port() const { return fleasion_proxy_port_; }
-  bool fleasion_clear_cache_on_launch() const {
-    return fleasion_clear_cache_on_launch_;
-  }
-  const std::optional<std::filesystem::path>& fleasion_ca_certificate() const {
-    return fleasion_ca_certificate_;
-  }
   const DiscordRpcConfig& discord_rpc() const { return discord_rpc_; }
   bool discord_rpc_valid() const { return discord_rpc_valid_; }
   const OverlayConfig& overlay() const { return overlay_; }
@@ -226,6 +265,12 @@ class RuntimeConfig {
 
  private:
   bool headless_ = false;
+  bool vr_enabled_ = kDefaultVrEnabled;
+  VrMode vr_mode_ = kDefaultVrEnabled ? VrMode::kOn : VrMode::kOff;
+  bool vr_valid_ = true;
+  int server_history_ = nightcap::session::kServerHistoryDefault;
+  bool open_game_directly_ = false;
+  bool close_on_leave_ = false;
   bool use_libsecret_ = false;
   std::filesystem::path roblox_library_path_ = "rbx_bin/libroblox.so";
   GraphicsBackend graphics_backend_ = GraphicsBackend::kVulkan;
@@ -237,6 +282,10 @@ class RuntimeConfig {
   bool device_profile_valid_ = true;
   std::optional<std::string> roblox_http_user_agent_;
   FrameRatePolicy frame_rate_;
+  FrameRatePolicy vr_frame_rate_{FrameRateLimitMode::kUnlimited, 0};
+  std::string vr_anti_aliasing_ = "fxaa";
+  bool vr_spatial_toolbar_ = true;
+  std::vector<std::pair<std::string, std::string>> vr_options_;
   std::string vsync_mode_ = "auto";
   bool texture_compression_ = true;
   bool smooth_texture_loading_ = true;
@@ -250,12 +299,6 @@ class RuntimeConfig {
   std::string audio_input_device_ = "default";
   bool audio_input_device_valid_ = true;
   bool use_system_proxy_ = false;
-  bool fleasion_enabled_ = false;
-  bool fleasion_valid_ = true;
-  std::string fleasion_proxy_mode_ = "env";
-  int fleasion_proxy_port_ = 58443;
-  bool fleasion_clear_cache_on_launch_ = false;
-  std::optional<std::filesystem::path> fleasion_ca_certificate_;
   std::optional<NetworkProxyConfig> network_proxy_;
   std::optional<std::filesystem::path> ca_bundle_;
   bool ca_bundle_valid_ = true;

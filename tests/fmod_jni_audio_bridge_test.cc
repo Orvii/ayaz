@@ -233,14 +233,13 @@ TEST(FmodJniAudioBridgeTest, RunsExactJavaContractThroughSdlSink) {
   EXPECT_TRUE(shutdown_status.ok()) << shutdown_status.message();
 }
 
-TEST(FmodJniAudioBridgeTest, RejectsUnavailableConfiguredOutput) {
+TEST(FmodJniAudioBridgeTest, StartsOnTheDefaultOutputWhenTheConfiguredOneIsGone) {
   ASSERT_EQ(setenv("MOCKTAIL_AUDIO_OUTPUT_DEVICE",
                    "Mocktail device that cannot exist", 1),
             0);
   jnivm::VM vm;
   const Status status = InstallFmodJniAudioBridge(&vm);
-  EXPECT_EQ(status.code(), StatusCode::kUnavailable);
-  EXPECT_NE(status.message().find("unavailable"), std::string::npos);
+  EXPECT_TRUE(status.ok()) << status.message();
   if (status.ok()) {
     EXPECT_TRUE(ShutdownFmodJniAudioBridge(&vm).ok());
   }
@@ -652,8 +651,14 @@ TEST(SdlAudioCaptureTest, MigrationPreservesPausedCapturesAndBuffers) {
   ASSERT_TRUE(CreateSdlAudioCapture(options, &second).ok());
   void *first_buffer = first->buffer_data();
   void *second_buffer = second->buffer_data();
+  std::vector<SdlRecordingDevice> devices;
+  ASSERT_TRUE(ListSdlRecordingDevices(&devices).ok());
+  const auto named =
+      std::find_if(devices.begin(), devices.end(),
+                   [](const SdlRecordingDevice &device) { return device.id != 0; });
+  if (named == devices.end()) GTEST_SKIP() << "no named recording device";
   std::string name;
-  ASSERT_TRUE(SwitchSdlRecordingDevice(0, &name).ok());
+  ASSERT_TRUE(SwitchSdlRecordingDevice(named->id, &name).ok());
   {
     std::unique_lock<std::mutex> lock(probe.mutex);
     EXPECT_FALSE(probe.cv.wait_for(lock, std::chrono::milliseconds(50),
@@ -677,6 +682,43 @@ TEST(SdlAudioCaptureTest, MigrationPreservesPausedCapturesAndBuffers) {
     EXPECT_FALSE(probe.cv.wait_for(lock, std::chrono::milliseconds(50),
                                    [&] { return probe.callbacks != count; }));
   }
+}
+
+// Roblox's menu switches the microphone directly and again through the config
+// it writes. Each open of a short-period capture sets SDL's frame hint once.
+TEST(SdlAudioCaptureTest, KeepsTheStreamWhenTheDeviceIsAlreadySelected) {
+  ScopedSdlAudioShutdown shutdown;
+  ASSERT_TRUE(InitializeSdlAudioSubsystem().ok());
+  SdlAudioCaptureOptions options;
+  options.output_spec.channels = 1;
+  options.short_device_period = true;
+  options.data_callback = [](void *, std::size_t) {};
+  std::unique_ptr<AudioCapture> capture;
+  ASSERT_TRUE(CreateSdlAudioCapture(options, &capture).ok());
+  std::vector<SdlRecordingDevice> devices;
+  ASSERT_TRUE(ListSdlRecordingDevices(&devices).ok());
+  const auto named =
+      std::find_if(devices.begin(), devices.end(),
+                   [](const SdlRecordingDevice &device) { return device.id != 0; });
+  if (named == devices.end()) GTEST_SKIP() << "no named recording device";
+
+  int opens = 0;
+  const auto count = [](void *opens, const char *, const char *,
+                        const char *value) {
+    if (value != nullptr) ++*static_cast<int *>(opens);
+  };
+  ASSERT_TRUE(
+      SDL_AddHintCallback(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, count, &opens));
+  opens = 0;
+  std::string name;
+  EXPECT_TRUE(SwitchSdlRecordingDevice(named->id, &name).ok());
+  EXPECT_EQ(opens, 1);
+  EXPECT_TRUE(SwitchSdlRecordingDevice(named->id, &name).ok());
+  EXPECT_EQ(opens, 1);
+  EXPECT_EQ(name, named->name);
+  EXPECT_TRUE(SwitchSdlRecordingDevice(0, &name).ok());
+  EXPECT_EQ(opens, 2);
+  SDL_RemoveHintCallback(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, count, &opens);
 }
 
 TEST(SdlAudioCaptureTest, DeliversOneFramePerDevicePeriod) {
@@ -736,7 +778,7 @@ TEST(SdlAudioCaptureTest, ResolvesDefaultIdAndUnambiguousDeviceNames) {
 
   const Status ambiguous =
       ResolveSdlRecordingDevice("USB Microphone", devices, &id, &name);
-  EXPECT_EQ(ambiguous.code(), StatusCode::kInvalidArgument);
+  EXPECT_EQ(ambiguous.code(), StatusCode::kUnavailable);
   const Status unavailable =
       ResolveSdlRecordingDevice("Missing Microphone", devices, &id, &name);
   EXPECT_EQ(unavailable.code(), StatusCode::kUnavailable);

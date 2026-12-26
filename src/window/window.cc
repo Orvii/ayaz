@@ -4,17 +4,22 @@
 #include <SDL3/SDL_video.h>
 #include <SDL3/SDL_vulkan.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <mutex>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -32,6 +37,7 @@
 #include "window/host_surface_commit_gate.h"
 #include "window/input_pump_pacer.h"
 #include "window/main_thread_command_gate.h"
+#include "window/nightcap_stall_report.h"
 #include "window/right_drag_motion_trace.h"
 #include "window/roblox_fullscreen_menu_request_gate.h"
 #include "window/video_driver_policy.h"
@@ -47,6 +53,9 @@
 
 namespace mocktail {
 namespace window {
+namespace {
+bool AttachVrEgl();
+}
 
 // Local EGL declarations avoid conflicts with the stub headers.
 
@@ -144,7 +153,6 @@ struct WindowState {
   // Written on the main thread. The render thread reads it to decide whether
   // to ask for the window to be shown.
   std::atomic<bool> visible{false};
-  bool software_window = false;
   bool direct_vulkan = false;
   bool input_test_sequence_queued = false;
   bool fullscreen_readiness_requested = false;
@@ -179,6 +187,9 @@ static bool g_first_present_announced = false;
 static std::mutex g_first_present_listener_mutex;
 static FirstPresentListener g_first_present_listener = nullptr;
 static void* g_first_present_listener_context = nullptr;
+// Main thread only.
+static void (*g_shown_listener)(void*) = nullptr;
+static void* g_shown_listener_context = nullptr;
 static InputPumpPacer g_input_pump_pacer;
 static PresentLifecycleGate g_present_lifecycle;
 static VulkanPresentProgressGate g_vulkan_present_progress_gate;
@@ -193,6 +204,18 @@ static WindowFullscreenStateSync g_fullscreen_state_sync;
 static std::unique_ptr<WindowResizeReadinessGate> g_resize_readiness_gate;
 static std::unique_ptr<SdlTextInputBackend> g_text_input_backend;
 static std::unique_ptr<WindowTextInputOwner> g_text_input_owner;
+// Generation of the showKeyboard request still awaiting its hideKeyboard;
+// 0 when Roblox wants no keyboard.
+static std::atomic<uint64_t> g_text_input_requested_generation{0};
+struct VirtualInput {
+  std::string text;      // committed text when non-empty
+  uint32_t scancode = 0; // otherwise one key press
+  bool ctrl = false;     // with Ctrl held, for Ctrl+A and Ctrl+V
+};
+static std::mutex g_virtual_input_mutex;
+static std::deque<VirtualInput> g_virtual_input;
+// Set while the queue may hold input, so a pump with none takes no lock.
+static std::atomic<bool> g_virtual_input_pending{false};
 static std::unique_ptr<SdlPointerCaptureBackend> g_pointer_capture_backend;
 // The owner is created and destroyed on the SDL thread, but the experience
 // composition reaches it from its own thread. The mutex guards the pointer
@@ -257,25 +280,6 @@ void ApplyWindowIcon(SDL_Window* window) {
   }
 }
 
-bool TraceFlagEnabled(const char* name) {
-  const char* value = std::getenv(name);
-  return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
-}
-
-bool WindowTraceEnabled() {
-  static const bool enabled = TraceFlagEnabled("MOCKTAIL_WINDOW_TRACE") ||
-                              TraceFlagEnabled("MOCKTAIL_TRACE_ALL") ||
-                              TraceFlagEnabled("MOCKTAIL_FULL_TRACE");
-  return enabled;
-}
-
-bool SdlEventTraceEnabled() {
-  static const bool enabled = TraceFlagEnabled("MOCKTAIL_SDL_EVENT_TRACE") ||
-                              TraceFlagEnabled("MOCKTAIL_TRACE_ALL") ||
-                              TraceFlagEnabled("MOCKTAIL_FULL_TRACE");
-  return enabled;
-}
-
 const char* GetEnvNonEmpty(const char* name) {
   if (name == nullptr) {
     return nullptr;
@@ -289,6 +293,19 @@ bool IsEnabledEnv(const char* name) {
   return value != nullptr && std::strcmp(value, "0") != 0;
 }
 
+bool WindowTraceEnabled() {
+  static const bool enabled = IsEnabledEnv("MOCKTAIL_WINDOW_TRACE") ||
+                              IsEnabledEnv("MOCKTAIL_TRACE_ALL") ||
+                              IsEnabledEnv("MOCKTAIL_FULL_TRACE");
+  return enabled;
+}
+
+bool SdlEventTraceEnabled() {
+  static const bool enabled = IsEnabledEnv("MOCKTAIL_SDL_EVENT_TRACE") ||
+                              IsEnabledEnv("MOCKTAIL_TRACE_ALL") ||
+                              IsEnabledEnv("MOCKTAIL_FULL_TRACE");
+  return enabled;
+}
 bool IsDisabledEnv(const char* name) {
   const char* value = GetEnvNonEmpty(name);
   return value != nullptr &&
@@ -611,7 +628,7 @@ GraphicsLibraries FindInstalledAngleLibraries() {
         FileExists(libraries.gles_path.c_str()) &&
         graphics::InspectAngleLibraries(
             {libraries.egl_path, libraries.gles_path})
-                .state == graphics::CapabilityState::kLoadable) {
+            .ok()) {
       return libraries;
     }
   }
@@ -722,10 +739,10 @@ bool ConfigureGraphicsBackendBeforeSDL() {
   }
 
   if (ShouldUseAngleVulkanBackend()) {
-    const auto capability =
+    const Status status =
         graphics::InspectAngleLibraries({egl_library, gles_library});
-    if (capability.state != graphics::CapabilityState::kLoadable) {
-      SDL_SetError("ANGLE unavailable: %s", capability.detail.c_str());
+    if (!status.ok()) {
+      SDL_SetError("ANGLE unavailable: %s", status.message().c_str());
       fprintf(stderr, "  [window] %s\n", SDL_GetError());
       return false;
     }
@@ -827,7 +844,7 @@ bool ConfigureGraphicsBackendAfterSDLInit() {
       fprintf(stderr, "  [window] SDL_GL_LoadLibrary(%s) succeeded\n",
               gles_library);
     }
-    if (WindowTraceEnabled() || TraceFlagEnabled("MOCKTAIL_EGL_TRACE")) {
+    if (WindowTraceEnabled() || IsEnabledEnv("MOCKTAIL_EGL_TRACE")) {
       EnableEglErrorLogging();
     }
   }
@@ -835,11 +852,18 @@ bool ConfigureGraphicsBackendAfterSDLInit() {
   return true;
 }
 
+void MarkWindowVisible() {
+  g_state.visible = true;
+  if (g_shown_listener != nullptr) {
+    g_shown_listener(g_shown_listener_context);
+  }
+}
+
 void ShowWindowAccordingToStartupMode() {
   if (ShouldShowWindowImmediately()) {
     SDL_ShowWindow(g_state.sdl_window);
     SDL_RaiseWindow(g_state.sdl_window);
-    g_state.visible = true;
+    MarkWindowVisible();
   } else {
     fprintf(stderr, "  [window] hidden until first Roblox frame\n");
   }
@@ -1004,6 +1028,9 @@ bool ActivateWindowEventLifecycles() {
         },
         // SDL's clock, so releases compare with event timestamps.
         [] { return static_cast<std::uint64_t>(SDL_GetTicks()); });
+    // main() exports the resolved VR state before the window exists.
+    const char* vr = GetEnvNonEmpty("MOCKTAIL_VR_ENABLED");
+    g_pointer_capture_owner->SetVrActive(StringEquals(vr, "1"));
   }
   fprintf(stderr,
           "  [input] SDL event pump target=%llu Hz raw-motion, no smoothing\n",
@@ -1046,7 +1073,6 @@ bool CreateSoftwareWaitingWindow(int width, int height, const char* title) {
   ApplyRestoredWindowPosition();
   ApplyRestoredWindowMaximization(g_state.sdl_window, presentation);
 
-  g_state.software_window = true;
   fprintf(stderr, "  [window] software SDL waiting window created (%dx%d)\n",
           width, height);
   ResolveNativeWindowHandle();
@@ -1179,8 +1205,7 @@ bool Init(int width, int height, const char* title) {
     return false;
   }
 
-  if (StringEquals(GetEnvNonEmpty("MOCKTAIL_GRAPHICS_BACKEND"),
-                   "direct-vulkan")) {
+  if (ShouldUseNativeVulkanBackend()) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
       fprintf(stderr, "  [window] SDL_Init failed: %s\n", SDL_GetError());
       return false;
@@ -1221,14 +1246,18 @@ bool Init(int width, int height, const char* title) {
     // SDL_SyncWindow can time out there while waiting for an unrelated WM
     // state request (notably restored maximization) even though the native
     // window is already valid for Vulkan WSI.
-    if (!SDL_ShowWindow(g_state.sdl_window)) {
-      fprintf(stderr, "  [window] SDL_ShowWindow failed: %s\n", SDL_GetError());
+    const auto destroy_window = [] {
       SDL_DestroyWindow(g_state.sdl_window);
       g_state.sdl_window = nullptr;
       SDL_Quit();
+      g_state.native_window = nullptr;
       g_state.direct_vulkan = false;
       g_state.initialised = false;
       return false;
+    };
+    if (!SDL_ShowWindow(g_state.sdl_window)) {
+      fprintf(stderr, "  [window] SDL_ShowWindow failed: %s\n", SDL_GetError());
+      return destroy_window();
     }
     const char* active_video_driver = SDL_GetCurrentVideoDriver();
     if (DirectVulkanWindowRequiresInitialSync(
@@ -1255,7 +1284,7 @@ bool Init(int width, int height, const char* title) {
     int pixel_width = 0;
     int pixel_height = 0;
     SDL_GetWindowSizeInPixels(g_state.sdl_window, &pixel_width, &pixel_height);
-    g_state.visible = true;
+    MarkWindowVisible();
     fprintf(stderr,
             "  [window] direct Vulkan window mapped for WSI configure "
             "(%dx%d pixels)\n",
@@ -1265,26 +1294,14 @@ bool Init(int width, int height, const char* title) {
     if (!g_present_lifecycle.Activate()) {
       fprintf(stderr, "  [window] host present lifecycle is already active\n");
       g_present_lifecycle.Deactivate();
-      SDL_DestroyWindow(g_state.sdl_window);
-      g_state.sdl_window = nullptr;
-      SDL_Quit();
-      g_state.native_window = nullptr;
-      g_state.direct_vulkan = false;
-      g_state.initialised = false;
-      return false;
+      return destroy_window();
     }
     if (!g_vulkan_surface_recovery_gate.Activate()) {
       fprintf(stderr,
               "  [window] direct Vulkan surface recovery is already active\n");
       g_vulkan_surface_recovery_gate.Deactivate();
       g_present_lifecycle.Deactivate();
-      SDL_DestroyWindow(g_state.sdl_window);
-      g_state.sdl_window = nullptr;
-      SDL_Quit();
-      g_state.native_window = nullptr;
-      g_state.direct_vulkan = false;
-      g_state.initialised = false;
-      return false;
+      return destroy_window();
     }
     if (!g_vulkan_present_progress_gate.Activate()) {
       fprintf(stderr,
@@ -1292,25 +1309,13 @@ bool Init(int width, int height, const char* title) {
       g_vulkan_present_progress_gate.Deactivate();
       g_vulkan_surface_recovery_gate.Deactivate();
       g_present_lifecycle.Deactivate();
-      SDL_DestroyWindow(g_state.sdl_window);
-      g_state.sdl_window = nullptr;
-      SDL_Quit();
-      g_state.native_window = nullptr;
-      g_state.direct_vulkan = false;
-      g_state.initialised = false;
-      return false;
+      return destroy_window();
     }
     if (!ActivateWindowEventLifecycles()) {
       g_vulkan_present_progress_gate.Deactivate();
       g_vulkan_surface_recovery_gate.Deactivate();
       g_present_lifecycle.Deactivate();
-      SDL_DestroyWindow(g_state.sdl_window);
-      g_state.sdl_window = nullptr;
-      SDL_Quit();
-      g_state.native_window = nullptr;
-      g_state.direct_vulkan = false;
-      g_state.initialised = false;
-      return false;
+      return destroy_window();
     }
     return true;
   }
@@ -1360,12 +1365,10 @@ bool Init(int width, int height, const char* title) {
     window_flags |= SDL_WINDOW_HIDDEN;
   }
 
-  g_state.sdl_window = SDL_CreateWindow(title ? title : "Mocktail — Roblox",
-                                        width, height, window_flags);
-  if (!g_state.sdl_window) {
-    fprintf(stderr, "  [window] SDL_CreateWindow failed: %s\n", SDL_GetError());
+  // Called with no window or context left.
+  const auto fall_back = [&](const char* failed_step) {
     if (RetryWithAutoAngleFallback(requested_width, requested_height, title,
-                                   "SDL_CreateWindow")) {
+                                   failed_step)) {
       return true;
     }
     if (IsDisabledEnv("MOCKTAIL_SOFTWARE_WINDOW_FALLBACK")) {
@@ -1373,6 +1376,13 @@ bool Init(int width, int height, const char* title) {
       return false;
     }
     return CreateSoftwareWaitingWindow(width, height, title);
+  };
+
+  g_state.sdl_window = SDL_CreateWindow(title ? title : "Mocktail — Roblox",
+                                        width, height, window_flags);
+  if (!g_state.sdl_window) {
+    fprintf(stderr, "  [window] SDL_CreateWindow failed: %s\n", SDL_GetError());
+    return fall_back("SDL_CreateWindow");
   }
   ApplyWindowIcon(g_state.sdl_window);
   ApplyMinimumWindowSize(g_state.sdl_window);
@@ -1394,15 +1404,7 @@ bool Init(int width, int height, const char* title) {
             SDL_GetError());
     SDL_DestroyWindow(g_state.sdl_window);
     g_state.sdl_window = nullptr;
-    if (RetryWithAutoAngleFallback(requested_width, requested_height, title,
-                                   "SDL_GL_CreateContext")) {
-      return true;
-    }
-    if (IsDisabledEnv("MOCKTAIL_SOFTWARE_WINDOW_FALLBACK")) {
-      SDL_Quit();
-      return false;
-    }
-    return CreateSoftwareWaitingWindow(width, height, title);
+    return fall_back("SDL_GL_CreateContext");
   }
 
   if (!SDL_GL_MakeCurrent(g_state.sdl_window, sdl_context)) {
@@ -1411,15 +1413,7 @@ bool Init(int width, int height, const char* title) {
     SDL_GL_DestroyContext(sdl_context);
     SDL_DestroyWindow(g_state.sdl_window);
     g_state.sdl_window = nullptr;
-    if (RetryWithAutoAngleFallback(requested_width, requested_height, title,
-                                   "SDL_GL_MakeCurrent")) {
-      return true;
-    }
-    if (IsDisabledEnv("MOCKTAIL_SOFTWARE_WINDOW_FALLBACK")) {
-      SDL_Quit();
-      return false;
-    }
-    return CreateSoftwareWaitingWindow(width, height, title);
+    return fall_back("SDL_GL_MakeCurrent");
   }
   if (WindowTraceEnabled()) {
     fprintf(stderr, "  [window] SDL_GL_MakeCurrent succeeded (context=%p)\n",
@@ -1446,15 +1440,7 @@ bool Init(int width, int height, const char* title) {
     SDL_GL_DestroyContext(sdl_context);
     SDL_DestroyWindow(g_state.sdl_window);
     g_state.sdl_window = nullptr;
-    if (RetryWithAutoAngleFallback(requested_width, requested_height, title,
-                                   "OpenGL ES version check")) {
-      return true;
-    }
-    if (IsDisabledEnv("MOCKTAIL_SOFTWARE_WINDOW_FALLBACK")) {
-      SDL_Quit();
-      return false;
-    }
-    return CreateSoftwareWaitingWindow(width, height, title);
+    return fall_back("OpenGL ES version check");
   }
 
   g_state.egl_display = SDL_EGL_GetCurrentDisplay();
@@ -1474,15 +1460,17 @@ bool Init(int width, int height, const char* title) {
     g_state.egl_config = nullptr;
     g_state.egl_surface = nullptr;
     g_state.egl_context = nullptr;
-    if (RetryWithAutoAngleFallback(requested_width, requested_height, title,
-                                   "SDL_EGL handle query")) {
-      return true;
-    }
-    if (IsDisabledEnv("MOCKTAIL_SOFTWARE_WINDOW_FALLBACK")) {
-      SDL_Quit();
-      return false;
-    }
-    return CreateSoftwareWaitingWindow(width, height, title);
+    return fall_back("SDL_EGL handle query");
+  }
+  if (!AttachVrEgl()) {
+    SDL_GL_DestroyContext(sdl_context);
+    SDL_DestroyWindow(g_state.sdl_window);
+    g_state.sdl_window = nullptr;
+    g_state.egl_context = nullptr;
+    g_state.egl_display = nullptr;
+    g_state.egl_config = nullptr;
+    g_state.egl_surface = nullptr;
+    return false;
   }
   fprintf(stderr, "  [window] EGL context and surface initialized via SDL3\n");
   if (WindowTraceEnabled()) {
@@ -1547,6 +1535,23 @@ bool Init(int width, int height, const char* title) {
   return true;
 }
 
+namespace {
+bool AttachVrEgl() {
+  using Attach =
+      bool (*)(void *, void *, void *, void *, void *(*)(const char *));
+  auto attach =
+      reinterpret_cast<Attach>(dlsym(RTLD_DEFAULT, "mocktail_vr_attach_egl"));
+  if (!attach)
+    return true;
+  return attach(
+      g_state.egl_display, g_state.egl_config, g_state.egl_context,
+      reinterpret_cast<void *>(SDL_EGL_GetProcAddress("eglGetProcAddress")),
+      +[](const char *name) -> void * {
+        return reinterpret_cast<void *>(SDL_GL_GetProcAddress(name));
+      });
+}
+} // namespace
+
 bool MakeCurrentOnThread() {
   if (!g_state.initialised || !g_state.egl_context) {
     if (WindowTraceEnabled()) {
@@ -1564,7 +1569,7 @@ bool MakeCurrentOnThread() {
     return false;
   }
   fprintf(stderr, "  [window] EGL context now current on engine thread\n");
-  return true;
+  return AttachVrEgl();
 }
 
 bool ReleaseCurrentOnThread() {
@@ -1579,6 +1584,11 @@ bool ReleaseCurrentOnThread() {
             SDL_GetError());
     return false;
   }
+  using Release = void (*)();
+  auto release =
+      reinterpret_cast<Release>(dlsym(RTLD_DEFAULT, "mocktail_vr_release_egl"));
+  if (release)
+    release();
   if (WindowTraceEnabled()) {
     fprintf(stderr, "  [window] EGL context released on current thread\n");
   }
@@ -1587,6 +1597,12 @@ bool ReleaseCurrentOnThread() {
 
 bool IsInitialised() { return g_state.initialised; }
 bool HasPresentedFrame() { return g_real_swap_count.load() > 0; }
+
+namespace {
+std::atomic<bool> g_app_exiting{false};
+}
+
+void NoteAppExiting() { g_app_exiting.store(true, std::memory_order_release); }
 
 std::uint64_t PresentedFrameCount() {
   return static_cast<std::uint64_t>(
@@ -1622,6 +1638,79 @@ void MaybeLogProcessSample(std::uint64_t now_ns) {
   });
 }
 
+// By time, not frame count, so an uncapped session doesn't log several lines
+// a second. Frame 1 always logs so the first interval has a start.
+constexpr std::uint64_t kNightcapPresentSampleIntervalNs = 5'000'000'000ULL;
+std::atomic<std::uint64_t> g_next_present_sample_ns{0};
+std::atomic<std::uint64_t> g_nightcap_last_present_ns{0};
+std::atomic<std::uint64_t> g_nightcap_worst_frame_ns{0};
+NightcapDrawingGate g_nightcap_drawing_gate;
+std::atomic<int> g_nightcap_render_tid{0};
+
+void WatchForStalls() {
+  pthread_setname_np(pthread_self(), "nightcap-stall");
+  NightcapStallTrigger trigger;
+  while (!g_app_exiting.load(std::memory_order_acquire)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const std::uint64_t last_ns =
+        g_nightcap_last_present_ns.load(std::memory_order_relaxed);
+    const std::uint64_t now_ns = SDL_GetTicksNS();
+    if (!trigger.ShouldReport(
+            last_ns, g_nightcap_drawing_gate.IsDrawing(last_ns), now_ns)) {
+      continue;
+    }
+    const std::string threads = DescribeNightcapThreads(
+        g_nightcap_render_tid.load(std::memory_order_relaxed));
+    fprintf(stderr,
+            "  [stall] no frame for %.0f ms, threads read in %.1f ms\n%s",
+            static_cast<double>(now_ns - last_ns) / 1e6,
+            static_cast<double>(SDL_GetTicksNS() - now_ns) / 1e6,
+            threads.c_str());
+  }
+}
+
+// worst_ms is the longest gap between two presents since the last sample, so
+// an ordinary log shows hitches that the average hides.
+void MaybeLogPresentSample(int frame, std::uint64_t now_ns) {
+  const std::uint64_t last_ns =
+      g_nightcap_last_present_ns.exchange(now_ns, std::memory_order_relaxed);
+  g_nightcap_drawing_gate.RecordPresent(now_ns);
+  static thread_local const int render_tid =
+      static_cast<int>(syscall(SYS_gettid));
+  g_nightcap_render_tid.store(render_tid, std::memory_order_relaxed);
+  if (last_ns != 0 && now_ns > last_ns &&
+      now_ns - last_ns >
+          g_nightcap_worst_frame_ns.load(std::memory_order_relaxed)) {
+    g_nightcap_worst_frame_ns.store(now_ns - last_ns,
+                                    std::memory_order_relaxed);
+  }
+  std::uint64_t due = g_next_present_sample_ns.load(std::memory_order_relaxed);
+  if (frame != 1 &&
+      (now_ns < due || !g_next_present_sample_ns.compare_exchange_strong(
+                           due, now_ns + kNightcapPresentSampleIntervalNs,
+                           std::memory_order_relaxed))) {
+    return;
+  }
+  if (frame == 1) {
+    (void)runtime::StartDetachedThread(WatchForStalls);
+    g_next_present_sample_ns.store(now_ns + kNightcapPresentSampleIntervalNs,
+                                   std::memory_order_relaxed);
+  }
+  const std::uint64_t worst_ns =
+      g_nightcap_worst_frame_ns.exchange(0, std::memory_order_relaxed);
+  fprintf(stderr,
+          "  [perf] present_sample frame=%d monotonic_ns=%llu worst_ms=%.1f\n",
+          frame, static_cast<unsigned long long>(now_ns),
+          static_cast<double>(worst_ns) / 1e6);
+  MaybeLogProcessSample(now_ns);
+}
+
+// The fast engine poll takes a whole core, so only a drawing window gets it.
+bool EngineNeedsFastPump(std::uint64_t now_ns) {
+  return UnthrottledPresentationRequested() &&
+         g_nightcap_drawing_gate.IsDrawing(now_ns);
+}
+
 }  // namespace
 
 void SetFirstPresentListener(FirstPresentListener listener, void* context) {
@@ -1632,6 +1721,11 @@ void SetFirstPresentListener(FirstPresentListener listener, void* context) {
 
 void ClearFirstPresentListener() {
   SetFirstPresentListener(nullptr, nullptr);
+}
+
+void SetShownListener(void (*listener)(void* context), void* context) {
+  g_shown_listener = listener;
+  g_shown_listener_context = context;
 }
 
 void RecordFirstPresentTime(int present_count) {
@@ -1746,11 +1840,26 @@ bool SetMouseLockQueryCallback(MouseLockQueryCallback callback, void* context) {
   return owner != nullptr && owner->RegisterQuery(callback, context);
 }
 
+static std::atomic<bool> g_nightcap_game_session_active{false};
+
+bool GameSessionActive() {
+  return g_nightcap_game_session_active.load(std::memory_order_relaxed);
+}
+
 void SetGameSessionActive(bool active) {
+  g_nightcap_game_session_active.store(active, std::memory_order_relaxed);
   const std::shared_ptr<WindowPointerCaptureOwner> owner =
       SharedPointerCaptureOwner();
   if (owner != nullptr) {
     owner->SetGameSessionActive(active);
+  }
+}
+
+void RequestQuit() {
+  SDL_Event quit{};
+  quit.type = SDL_EVENT_QUIT;
+  if (!SDL_PushEvent(&quit)) {
+    fprintf(stderr, "  [window] could not request quit: %s\n", SDL_GetError());
   }
 }
 
@@ -1781,24 +1890,63 @@ bool SetPreTextInputPumpCallback(PreTextInputPumpCallback callback,
 }
 void ClearPreTextInputPumpCallback() { g_pre_text_input_pump_gate.Clear(); }
 void SetWindowTextInputOwnerEnabled(bool enabled) {
+  if (!enabled) {
+    g_text_input_requested_generation.store(0, std::memory_order_release);
+  }
   if (g_text_input_owner != nullptr) {
     g_text_input_owner->SetEnabled(enabled);
   }
 }
 bool RequestShowTextInput(uint64_t generation, const TextInputArea& area,
                           const TextInputOptions& options) {
-  return g_text_input_owner != nullptr &&
-         g_text_input_owner->RequestShowTextInput(generation, area, options);
+  const bool accepted =
+      g_text_input_owner != nullptr &&
+      g_text_input_owner->RequestShowTextInput(generation, area, options);
+  if (accepted) {
+    g_text_input_requested_generation.store(generation,
+                                            std::memory_order_release);
+  }
+  return accepted;
 }
 bool RequestHideTextInput(uint64_t generation) {
-  return g_text_input_owner != nullptr &&
-         g_text_input_owner->RequestHideTextInput(generation);
+  const bool accepted = g_text_input_owner != nullptr &&
+                        g_text_input_owner->RequestHideTextInput(generation);
+  if (accepted) {
+    uint64_t expected = generation;
+    g_text_input_requested_generation.compare_exchange_strong(
+        expected, 0, std::memory_order_acq_rel);
+  }
+  return accepted;
+}
+bool TextInputRequested() {
+  return g_text_input_requested_generation.load(std::memory_order_acquire) !=
+         0;
+}
+void QueueVirtualTextInput(const char* utf8) {
+  if (utf8 == nullptr || utf8[0] == '\0') {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_virtual_input_mutex);
+  g_virtual_input.push_back(VirtualInput{utf8, 0});
+  g_virtual_input_pending.store(true, std::memory_order_release);
+}
+void QueueVirtualKeyPress(uint32_t scancode, bool ctrl) {
+  if (scancode == 0) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_virtual_input_mutex);
+  g_virtual_input.push_back(VirtualInput{{}, scancode, ctrl});
+  g_virtual_input_pending.store(true, std::memory_order_release);
 }
 void* GetGLProcAddress(const char* name) {
   if (!g_state.initialised || name == nullptr || name[0] == '\0') {
     return nullptr;
   }
-  return reinterpret_cast<void*>(SDL_GL_GetProcAddress(name));
+  void *raw = reinterpret_cast<void *>(SDL_GL_GetProcAddress(name));
+  using Wrap = void *(*)(const char *, void *);
+  static auto wrap =
+      reinterpret_cast<Wrap>(dlsym(RTLD_DEFAULT, "mocktail_vr_wrap_gles_proc"));
+  return wrap ? wrap(name, raw) : raw;
 }
 
 void HideForShutdown() {
@@ -1844,11 +1992,9 @@ void ApplyShowWindowRequest() {
       ProcessHostSurfaceCommitGate());
   SDL_ShowWindow(g_state.sdl_window);
   SDL_RaiseWindow(g_state.sdl_window);
-  g_state.visible = true;
+  MarkWindowVisible();
   fprintf(stderr, "  [window] shown on first Roblox frame\n");
 }
-
-extern "C" void mocktail_window_show_if_hidden() { ShowIfHidden(); }
 
 extern "C" bool mocktail_window_swap_buffers() { return SwapBuffers(); }
 
@@ -1862,8 +2008,8 @@ extern "C" bool mocktail_window_release_current() {
   return ReleaseCurrentOnThread();
 }
 
-extern "C" bool mocktail_window_has_presented_frame() {
-  return HasPresentedFrame();
+extern "C" bool nightcap_window_app_exiting() {
+  return g_app_exiting.load(std::memory_order_acquire);
 }
 
 extern "C" int mocktail_window_width() {
@@ -1917,6 +2063,30 @@ bool SetSwapInterval(int interval) {
   return true;
 }
 
+namespace {
+
+void RecordResizePresent(const char* backend, int frame) {
+  if (g_resize_readiness_gate == nullptr) {
+    return;
+  }
+  const WindowResizeReadinessState before =
+      g_resize_readiness_gate->Snapshot().state;
+  const Status status =
+      g_resize_readiness_gate->RecordPresent(static_cast<uint64_t>(frame));
+  if (!status.ok()) {
+    fprintf(stderr, "  [resize] present evidence rejected: %s\n",
+            status.message().c_str());
+  } else if (before == WindowResizeReadinessState::kSurfaceCommitted &&
+             g_resize_readiness_gate->Snapshot().state ==
+                 WindowResizeReadinessState::kPostRebindPresented) {
+    fprintf(stderr,
+            "  [resize] post-rebind host present backend=%s frame=%d\n",
+            backend, frame);
+  }
+}
+
+}  // namespace
+
 bool SwapBuffers() {
   auto present_scope = g_present_lifecycle.EnterPresent();
   if (!present_scope) {
@@ -1939,6 +2109,16 @@ bool SwapBuffers() {
     }
     return false;
   }
+
+  using Notify = void (*)();
+  static auto vr_begin = reinterpret_cast<Notify>(
+      dlsym(RTLD_DEFAULT, "mocktail_vr_note_host_present_begin"));
+  static auto vr_present =
+      reinterpret_cast<Notify>(dlsym(RTLD_DEFAULT, "mocktail_vr_gles_present"));
+  if (vr_begin)
+    vr_begin();
+  if (vr_present)
+    vr_present();
 
   if (g_gles_text_overlay == nullptr) {
     graphics::GlesTextOverlaySource source;
@@ -1964,35 +2144,14 @@ bool SwapBuffers() {
   const int swap_count =
       g_real_swap_count.fetch_add(1, std::memory_order_relaxed) + 1;
   const uint64_t now_ticks_ns = SDL_GetTicksNS();
-  WindowResizeReadinessState resize_state_before =
-      WindowResizeReadinessState::kDisabled;
-  if (g_resize_readiness_gate != nullptr) {
-    resize_state_before = g_resize_readiness_gate->Snapshot().state;
-    const Status resize_status = g_resize_readiness_gate->RecordPresent(
-        static_cast<uint64_t>(swap_count));
-    if (!resize_status.ok()) {
-      fprintf(stderr, "  [resize] present evidence rejected: %s\n",
-              resize_status.message().c_str());
-    } else if (resize_state_before ==
-                   WindowResizeReadinessState::kSurfaceCommitted &&
-               g_resize_readiness_gate->Snapshot().state ==
-                   WindowResizeReadinessState::kPostRebindPresented) {
-      fprintf(stderr,
-              "  [resize] post-rebind host present backend=opengl frame=%d\n",
-              swap_count);
-    }
-  }
+  RecordResizePresent("opengl", swap_count);
   RecordFirstPresentTime(swap_count);
   present_scope.NotifyObserver(static_cast<uint64_t>(swap_count));
   ShowIfHidden();
   if (swap_count == 1) {
     fprintf(stderr, "  [window] first Roblox frame presented\n");
   }
-  if (swap_count == 1 || swap_count % 240 == 0) {
-    fprintf(stderr, "  [perf] present_sample frame=%d monotonic_ns=%llu\n",
-            swap_count, static_cast<unsigned long long>(now_ticks_ns));
-    MaybeLogProcessSample(now_ticks_ns);
-  }
+  MaybeLogPresentSample(swap_count, now_ticks_ns);
   if (WindowTraceEnabled() && (swap_count <= 20 || swap_count % 60 == 0)) {
     fprintf(stderr,
             "  [window] SwapBuffers #%d window=%p surface=%p context=%p\n",
@@ -2018,35 +2177,14 @@ void NoteVulkanPresent() {
   g_vulkan_present_progress_gate.NotifyFramePresented(
       now_ticks_ns, static_cast<uint64_t>(present_count),
       SDL_GetCurrentThreadID());
-  WindowResizeReadinessState resize_state_before =
-      WindowResizeReadinessState::kDisabled;
-  if (g_resize_readiness_gate != nullptr) {
-    resize_state_before = g_resize_readiness_gate->Snapshot().state;
-    const Status resize_status = g_resize_readiness_gate->RecordPresent(
-        static_cast<uint64_t>(present_count));
-    if (!resize_status.ok()) {
-      fprintf(stderr, "  [resize] present evidence rejected: %s\n",
-              resize_status.message().c_str());
-    } else if (resize_state_before ==
-                   WindowResizeReadinessState::kSurfaceCommitted &&
-               g_resize_readiness_gate->Snapshot().state ==
-                   WindowResizeReadinessState::kPostRebindPresented) {
-      fprintf(stderr,
-              "  [resize] post-rebind host present backend=vulkan frame=%d\n",
-              present_count);
-    }
-  }
+  RecordResizePresent("vulkan", present_count);
   RecordFirstPresentTime(present_count);
   present_scope.NotifyObserver(static_cast<uint64_t>(present_count));
   ShowIfHidden();
   if (present_count == 1) {
     fprintf(stderr, "  [window] first Roblox Vulkan frame presented\n");
   }
-  if (present_count == 1 || present_count % 240 == 0) {
-    fprintf(stderr, "  [perf] present_sample frame=%d monotonic_ns=%llu\n",
-            present_count, static_cast<unsigned long long>(now_ticks_ns));
-    MaybeLogProcessSample(now_ticks_ns);
-  }
+  MaybeLogPresentSample(present_count, now_ticks_ns);
   if (WindowTraceEnabled() &&
       (present_count <= 20 || present_count % 60 == 0)) {
     fprintf(stderr, "  [window] vkQueuePresentKHR #%d window=%p\n",
@@ -2122,14 +2260,8 @@ extern "C" void mocktail_window_note_vulkan_surface_out_of_date() {
 }
 
 bool ShouldIgnoreCloseRequest() {
-  const char* explicit_ignore = std::getenv("MOCKTAIL_IGNORE_WINDOW_CLOSE");
-  if (explicit_ignore && explicit_ignore[0] != '\0' &&
-      std::strcmp(explicit_ignore, "0") != 0) {
-    return true;
-  }
-  const char* keepalive_ms = std::getenv("MOCKTAIL_KEEPALIVE_MS");
-  return keepalive_ms && keepalive_ms[0] != '\0' &&
-         std::strcmp(keepalive_ms, "0") != 0;
+  return IsEnabledEnv("MOCKTAIL_IGNORE_WINDOW_CLOSE") ||
+         IsEnabledEnv("MOCKTAIL_KEEPALIVE_MS");
 }
 
 void MaybeQueueInputReadinessSequence() {
@@ -2501,6 +2633,33 @@ bool PumpEvents() {
                                      g_text_input_owner->active())) {
     fprintf(stderr, "  [input] SDL pointer capture state update failed\n");
   }
+  if (g_virtual_input_pending.exchange(false, std::memory_order_acq_rel)) {
+    std::deque<VirtualInput> virtual_input;
+    {
+      std::lock_guard<std::mutex> lock(g_virtual_input_mutex);
+      virtual_input.swap(g_virtual_input);
+    }
+    for (const VirtualInput& input : virtual_input) {
+      platform::PlatformEvent event{};
+      event.timestamp_ns = SDL_GetTicksNS();
+      if (!input.text.empty()) {
+        event.payload = platform::TextInputEvent{input.text};
+        g_platform_event_observer.Notify(event);
+        continue;
+      }
+      const auto scancode = static_cast<SDL_Scancode>(input.scancode);
+      const auto keycode = static_cast<uint32_t>(
+          SDL_GetKeyFromScancode(scancode, SDL_KMOD_NONE, false));
+      const uint32_t modifiers =
+          input.ctrl ? static_cast<uint32_t>(SDL_KMOD_LCTRL) : 0U;
+      event.payload = platform::KeyEvent{true, false, input.scancode, keycode,
+                                         modifiers};
+      g_platform_event_observer.Notify(event);
+      event.payload = platform::KeyEvent{false, false, input.scancode, keycode,
+                                         modifiers};
+      g_platform_event_observer.Notify(event);
+    }
+  }
   NotifyPointerRecenter();
   platform::PlatformEvent pending_motion{};
   bool has_pending_motion = false;
@@ -2513,18 +2672,17 @@ bool PumpEvents() {
     }
   };
 
-  SDL_Event event;
-  // Pump + PeepEvents drains without SDL_WaitEventTimeoutNS. Unthrottled
-  // ticks only ingest OS events every 4ms so the leader does not contend
-  // with the render thread on wl_display thousands of times per second.
-  constexpr uint64_t kUnthrottledPumpIntervalNs = 4000000ULL;
+  // Unthrottled, the main loop polls the engine about every 100 us. Input
+  // doesn't need that, and reading the display connection each pass contends
+  // with the render thread.
   static uint64_t last_os_pump_ns = 0;
   const uint64_t now_ns = SDL_GetTicksNS();
-  if (!UnthrottledPresentationRequested() || last_os_pump_ns == 0 ||
-      now_ns - last_os_pump_ns >= kUnthrottledPumpIntervalNs) {
+  if (!EngineNeedsFastPump(now_ns) || last_os_pump_ns == 0 ||
+      now_ns - last_os_pump_ns >= kProductionInputPumpIntervalNs) {
     SDL_PumpEvents();
     last_os_pump_ns = now_ns;
   }
+  SDL_Event event;
   while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FIRST,
                         SDL_EVENT_LAST) > 0) {
     if (event.type != SDL_EVENT_MOUSE_MOTION) {
@@ -2737,10 +2895,9 @@ bool UnthrottledPresentationRequested() {
 }
 
 uint64_t PaceInputPump() {
-  if (!g_state.initialised) {
-    return 0;
-  }
-  if (UnthrottledPresentationRequested()) {
+  // While drawing unthrottled, RestAfterEnginePump() sets the pace; 240 Hz is
+  // too coarse.
+  if (!g_state.initialised || EngineNeedsFastPump(SDL_GetTicksNS())) {
     return 0;
   }
   if (__builtin_expect(SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST), 0)) {
@@ -2795,6 +2952,14 @@ void Shutdown() {
   // resources below.
   g_gles_text_overlay.reset();
   if (!g_state.direct_vulkan && g_state.egl_context != nullptr) {
+    // Drain the XR session while its EGL context still exists and is current.
+    SDL_GL_MakeCurrent(g_state.sdl_window,
+                       static_cast<SDL_GLContext>(g_state.egl_context));
+    using Detach = void (*)(void *);
+    auto detach =
+        reinterpret_cast<Detach>(dlsym(RTLD_DEFAULT, "mocktail_vr_detach_egl"));
+    if (detach)
+      detach(g_state.egl_context);
     SDL_GL_MakeCurrent(g_state.sdl_window, nullptr);
   }
   if (!g_state.direct_vulkan && g_state.egl_context) {
@@ -2811,7 +2976,6 @@ void Shutdown() {
   g_state.egl_swap_interval = nullptr;
   g_state.min_swap_interval = 1;
   g_state.max_swap_interval = 1;
-  g_state.software_window = false;
   g_state.direct_vulkan = false;
   g_state.display_refresh = {};
   g_state.input_test_sequence_queued = false;

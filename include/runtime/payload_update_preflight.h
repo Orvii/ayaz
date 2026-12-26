@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -28,9 +29,28 @@ struct PayloadUpdatePreflightResult {
   explicit operator bool() const { return error.empty(); }
 };
 
+// Startup keeps a runnable Roblox unless `install_waiting`, set when Roblox
+// refuses the installed build.
 PayloadUpdatePreflightResult RunPayloadUpdatePreflight(
     const Environment& environment, const RuntimePaths& paths,
-    bool force_run_latest = false);
+    bool force_run_latest = false, bool install_waiting = false);
+
+struct LatestRoblox {
+  std::string version_name;
+  std::uint64_t version_code = 0;
+};
+
+// MOCKTAIL_SKIP_UPDATE_CHECK, or a Roblox of the user's own.
+bool RobloxUpdateChecksOff(const Environment& environment);
+
+// Asks the mirror for its newest Roblox. Downloads nothing and takes no update
+// lock. Empty on failure, or when update checks are off.
+LatestRoblox CheckLatestRoblox(const Environment& environment,
+                               const RuntimePaths& paths);
+
+// Home's Update: checks, downloads, installs and tests the newest Roblox.
+PayloadUpdatePreflightResult RunRobloxUpdate(const Environment& environment,
+                                             const RuntimePaths& paths);
 
 // Turns the updater's failure into dialog text: its FAQ hint as a sentence
 // first, then the underlying error without the updater's internal prefixes.

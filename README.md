@@ -110,12 +110,11 @@ side by side.
 - **Mouse and keyboard.** The PC home screen and side menu, raw mouse input,
   and your own cursor theme.
 - **Performance.** Less idle CPU use and faster texture loading.
-- **Custom assets.** Cursors, fonts, sounds and skies go in
+- **Custom assets.** Cursors, fonts and sounds go in
   `~/.local/share/mocktail/asset_overlay`, same layout as Sober's. Settings >
-  Appearance imports sky packs, zips included, switches between them, swaps
-  Roblox's fonts for one of yours, and sets the arrow, pointer and text
-  cursors from any PNG. Settings > Sounds swaps the death, jump and other
-  character sounds. Fleasion works too.
+  Appearance swaps Roblox's fonts for one of yours and sets the arrow, pointer
+  and text cursors from any PNG. Settings > Sounds swaps the death, jump and
+  other character sounds.
 - **Overlays.** FPS, ping, and the server's location when you join.
 - **Discord.** Shows the game you're playing.
 - **Plugins.** Small JavaScript add-ons, such as a Now Playing panel, each in
@@ -208,11 +207,11 @@ The APK is checked before any native code is loaded. It is downloaded on first
 launch and is not bundled with Nightcap. The last working copy is kept in case
 an update fails.
 
-A leftover `.previous_good-recovery.json` in the payload store marks pending
-recovery after a publication or restoration failure and blocks further payload
-publication and garbage collection. Check `current.json` and `previous_good.json`
-against the saved recovery state and fix the underlying problem before manually
-removing the marker.
+An interrupted update leaves `.previous_good-recovery.json` or
+`.previous_good-recovery.absent` in the payload store. The next update cleans it
+up if the installed Roblox is intact, and old versions are kept until then. If it
+is not intact, updates stay blocked: check `current.json` and
+`previous_good.json` against the saved recovery state, then remove the marker.
 
 <details>
 <summary>Screenshots</summary>
@@ -268,11 +267,6 @@ desktop side panel menu. An explicit override takes precedence.
 Ayaz leaves dynamic resolution to the client by default. An existing explicit
 user override is not removed. See [host performance profiles](docs/host-performance.md).
 
-PC profiles compile the app's menus to native code with
-`FFlagDebugLuauCodegenAll`, and turn it off while you are in a game. Setting
-it yourself turns the switching off and your value applies everywhere. See
-[docs/PERFORMANCE.md](docs/PERFORMANCE.md#native-code-in-the-menus).
-
 ```json
 {
   "FFlagExample": "True",
@@ -305,6 +299,9 @@ You can also edit the file by hand. Useful options:
 
 - `graphics.frame_rate_limit: display` to unlock FPS to your monitor's rate.
 - `graphics.vsync: off` for the lowest lag, at the cost of tearing.
+- `vr.frame_rate_limit` sets the cap in VR. It defaults to `unlimited`, and the
+  headset shows the newest frame at each refresh; use `-1` for Roblox's 60 FPS
+  cap, or the headset's refresh rate to skip frames it never shows.
 - `graphics.backend: opengl` if Vulkan does not work on your GPU.
 
 ## Building
@@ -393,6 +390,52 @@ To run the same checks as CI before each commit and push, install
 ```bash
 lefthook install
 ```
+
+## Experimental VR
+
+Experimental OpenXR VR support on Linux `x86_64` using WiVRn or SteamVR/ALVR.
+
+VR finds the Roblox addresses it needs at start-up, so it follows Roblox
+updates without a new Nightcap. If they can't be found, `--vr` stops with the
+reason and `vr.mode: auto` starts on the desktop.
+
+Every release package includes VR. The Flatpak can only use the Flathub
+WiVRn (`io.github.wivrn.wivrn`).
+
+### Run
+
+Start WiVRn or SteamVR/ALVR and connect your headset first:
+
+```bash
+mocktail --vr
+```
+
+The VR tab of the settings window can instead start every launch in VR, or add
+a **Play VR** button next to **Play**. `vr.mode: auto` starts in VR only when
+SteamVR is running with a headset connected.
+
+The OpenXR runtime is detected automatically. To pick one manually:
+
+```bash
+MOCKTAIL_VR_RUNTIME=wivrn mocktail --vr
+# or
+MOCKTAIL_VR_RUNTIME=alvr MOCKTAIL_GRAPHICS_BACKEND=direct-vulkan mocktail --vr
+```
+
+### Build with VR
+
+Source builds compile VR when the `third_party/OpenXR-SDK` and
+`third_party/smaa` submodules are checked out (`MOCKTAIL_ENABLE_VR` defaults
+to `AUTO`). `-DMOCKTAIL_ENABLE_VR=ON` makes a missing submodule an error, `OFF`
+leaves VR out, and `-DMOCKTAIL_USE_SYSTEM_OPENXR=ON` links the system OpenXR
+loader instead of the submodule.
+
+If you previously set `XR_RUNTIME_JSON`, unset it before switching runtimes.
+Use `--no-vr` for desktop mode.
+
+A keyboard opens in the headset when a text box takes focus. The rest is in
+[docs/VR.md](docs/VR.md): menus and typing, every VR environment variable,
+adding a Roblox build, and testing without a headset.
 
 ## License
 

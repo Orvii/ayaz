@@ -1,5 +1,3 @@
-// Without the Bionic linker, loading falls back to host dlopen/dlsym.
-
 #include "linker/linker.h"
 
 #include "compat/bionic_atfork_runtime.h"
@@ -26,15 +24,12 @@
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
 #include <mcpelauncher/linker.h>
 
 namespace linker::libdl {
 std::unordered_map<std::string, void*> get_dl_symbols();
 }  // namespace linker::libdl
-#endif
 
 namespace linker {
 
@@ -45,7 +40,6 @@ std::unordered_map<std::string, LibraryHandle> g_symbol_table;
 // Synthetic exports retain ownership per Android SONAME.
 std::unordered_map<std::string, SymbolMap> g_synthetic_symbols;
 std::unordered_map<std::string, LibraryHandle> g_synthetic_libraries;
-std::unordered_set<LibraryHandle> g_synthetic_handles;
 
 SymbolMap g_legacy_bionic_symbols;
 
@@ -79,7 +73,6 @@ bool HasPrefix(std::string_view value, std::string_view prefix) {
          value.compare(0, prefix.size(), prefix) == 0;
 }
 
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
 bool LinkerTraceEnabled() {
   static const bool enabled = std::getenv("MOCKTAIL_TRACE_LINKER") != nullptr;
   return enabled;
@@ -113,7 +106,6 @@ int BionicDlcloseBoundary(void* handle) {
 }
 
 char* BionicDlerrorBoundary() { return ::linker::dlerror(); }
-#endif
 
 // Numbers and dates Android always formats in the C locale.
 bool IsBionicCLocaleSymbol(std::string_view symbol) {
@@ -205,21 +197,16 @@ const SymbolMap& GetBionicSymbols() {
 }
 
 void* BionicDlIteratePhdrAddress() {
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   using Callback = int (*)(dl_phdr_info*, size_t, void*);
   using Function = int (*)(Callback, void*);
   return reinterpret_cast<void*>(
       static_cast<Function>(&::linker::dl_iterate_phdr));
-#else
-  return reinterpret_cast<void*>(&::dl_iterate_phdr);
-#endif
 }
 
 ProgramHeaderValidation ValidateBionicProgramHeaders(LibraryHandle handle) {
   if (handle == nullptr) {
     return {false, "null Android library handle"};
   }
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   const uintptr_t base = ::linker::get_library_base(handle);
   if (base == 0) {
     return {false, "Bionic linker returned a zero load base"};
@@ -252,9 +239,6 @@ ProgramHeaderValidation ValidateBionicProgramHeaders(LibraryHandle handle) {
     return {false, "loaded Android ELF has no PT_GNU_EH_FRAME"};
   }
   return {true, {}};
-#else
-  return {false, "Bionic linker support is disabled"};
-#endif
 }
 
 std::uintptr_t FindLoadedAndroidLibraryBase(
@@ -264,12 +248,8 @@ std::uintptr_t FindLoadedAndroidLibraryBase(
   if (loaded == g_symbol_table.end() || loaded->second == nullptr) {
     return 0;
   }
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   return static_cast<std::uintptr_t>(
       ::linker::get_library_base(loaded->second));
-#else
-  return 0;
-#endif
 }
 
 void RegisterSyntheticSymbol(const std::string& soname,
@@ -284,13 +264,9 @@ void RegisterSyntheticSymbol(const std::string& soname,
     }
   }
 
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   if (loaded_handle != nullptr) {
     ::linker::relocate(loaded_handle, SymbolMap{{name, address}});
   }
-#else
-  static_cast<void>(loaded_handle);
-#endif
 }
 
 void RegisterBionicPthreadKeyRuntimeForLibc() {
@@ -379,6 +355,9 @@ void RegisterBionicHostLibcRuntimeForLibc() {
   RegisterSyntheticSymbol(
       "libc.so", "gethostbyname",
       reinterpret_cast<void*>(mocktail_bionic_gethostbyname));
+  RegisterSyntheticSymbol(
+      "libc.so", "getnameinfo",
+      reinterpret_cast<void*>(mocktail_bionic_getnameinfo));
   // Replace legacy DNS wrappers before libc.so snapshots the global map, so
   // every payload crosses the upload deny boundary.
   RegisterSymbol("getaddrinfo",
@@ -387,6 +366,8 @@ void RegisterBionicHostLibcRuntimeForLibc() {
                  reinterpret_cast<void*>(mocktail_bionic_freeaddrinfo));
   RegisterSymbol("gethostbyname",
                  reinterpret_cast<void*>(mocktail_bionic_gethostbyname));
+  RegisterSymbol("getnameinfo",
+                 reinterpret_cast<void*>(mocktail_bionic_getnameinfo));
   RegisterSyntheticSymbol("libc.so", "__cmsg_nxthdr",
                           reinterpret_cast<void*>(
                               mocktail_bionic_cmsg_nxthdr));
@@ -535,7 +516,6 @@ void RegisterBionicStdioRuntimeForLibc() {
 }
 
 void RegisterBionicDynamicLoaderForLibdl() {
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   for (const auto& [name, address] : libdl::get_dl_symbols()) {
     RegisterSyntheticSymbol("libdl.so", name, address);
   }
@@ -551,7 +531,6 @@ void RegisterBionicDynamicLoaderForLibdl() {
   RegisterSyntheticSymbol("libdl.so", "dlerror",
                           reinterpret_cast<void*>(BionicDlerrorBoundary));
   RegisterSymbol("dlerror", reinterpret_cast<void*>(BionicDlerrorBoundary));
-#endif
 }
 
 SymbolMap GetSyntheticLibrarySymbols(const std::string& soname) {
@@ -578,15 +557,12 @@ LibraryHandle AddSyntheticLibrary(const std::string& soname,
   }
 
   if (existing_handle != nullptr) {
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
     if (!exports.empty()) {
       ::linker::relocate(existing_handle, exports);
     }
-#endif
     return existing_handle;
   }
 
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   const char* persistent_soname = nullptr;
   {
     std::lock_guard<std::mutex> lock(g_registry_mutex);
@@ -595,24 +571,15 @@ LibraryHandle AddSyntheticLibrary(const std::string& soname,
   }
   LibraryHandle handle =
       ::linker::load_library(persistent_soname, owned_exports);
-#else
-  LibraryHandle handle = ::dlopen(soname.c_str(), RTLD_LAZY | RTLD_GLOBAL);
-#endif
   if (!handle) {
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
     std::cerr << "  [bionic-linker] failed to register synthetic library '"
               << soname << "': " << ::linker::dlerror() << '\n';
-#else
-    std::cerr << "  [linker] failed to load synthetic library '" << soname
-              << "': " << ::dlerror() << '\n';
-#endif
     return nullptr;
   }
 
   {
     std::lock_guard<std::mutex> lock(g_registry_mutex);
     g_synthetic_libraries[soname] = handle;
-    g_synthetic_handles.insert(handle);
     g_symbol_table[soname] = handle;
   }
   std::cout << "  [linker] Registered synthetic library '" << soname
@@ -621,13 +588,9 @@ LibraryHandle AddSyntheticLibrary(const std::string& soname,
 }
 
 void UpdateAndroidLibraryPath(const std::string& search_path) {
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   if (!search_path.empty()) {
     ::linker::update_LD_LIBRARY_PATH(search_path.c_str());
   }
-#else
-  static_cast<void>(search_path);
-#endif
 }
 
 bool SetAndroidLibraryLoadObserver(AndroidLibraryLoadObserver observer,
@@ -661,19 +624,10 @@ LibraryHandle OpenAndroidLibrary(const std::string& real_path,
                                              : real_path.substr(0, separator));
   }
 
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   LibraryHandle handle = ::linker::dlopen(real_path.c_str(), RTLD_NOW);
-#else
-  LibraryHandle handle = ::dlopen(real_path.c_str(), RTLD_LAZY | RTLD_GLOBAL);
-#endif
   if (!handle) {
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
     std::cerr << "  [bionic-linker] failed to load '" << real_path
               << "': " << ::linker::dlerror() << '\n';
-#else
-    std::cerr << "  [linker] dlopen failed for '" << real_path
-              << "': " << ::dlerror() << '\n';
-#endif
     return nullptr;
   }
 
@@ -688,21 +642,15 @@ LibraryHandle OpenAndroidLibrary(const std::string& real_path,
     observer_context = g_library_load_observer_context;
   }
 
-  std::uintptr_t image_base = 0;
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
-  image_base = static_cast<std::uintptr_t>(::linker::get_library_base(handle));
-#endif
+  const std::uintptr_t image_base =
+      static_cast<std::uintptr_t>(::linker::get_library_base(handle));
   if (observer != nullptr &&
       !observer(observer_context, registry_name, image_base)) {
     {
       std::lock_guard<std::mutex> lock(g_registry_mutex);
       RemoveHandleFromRegistry(handle);
     }
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
     ::linker::dlclose(handle);
-#else
-    ::dlclose(handle);
-#endif
     std::cerr << "  [linker] Android image observer rejected '" << real_path
               << "'\n";
     return nullptr;
@@ -774,51 +722,14 @@ void* ResolveSymbol(LibraryHandle handle, const std::string& symbol_name) {
     return nullptr;
   }
 
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   void* sym = ::linker::dlsym(handle, symbol_name.c_str());
   if (!sym) {
     char* err = ::linker::dlerror();
     std::cerr << "  [linker] symbol '" << symbol_name << "' not found. dlerror: "
               << (err ? err : "unknown error") << '\n';
   }
-#else
-  void* sym = ::dlsym(handle, symbol_name.c_str());
-  if (!sym) {
-    char* err = ::dlerror();
-    std::cerr << "  [linker] symbol '" << symbol_name << "' not found. dlerror: "
-              << (err ? err : "unknown error") << '\n';
-  }
-#endif
 
   return sym;
-}
-
-void UnloadLibrary(LibraryHandle handle) {
-  if (!handle) {
-    return;
-  }
-
-  bool synthetic = false;
-  {
-    std::lock_guard<std::mutex> lock(g_registry_mutex);
-    synthetic = g_synthetic_handles.erase(handle) != 0;
-    RemoveHandleFromRegistry(handle);
-  }
-
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
-  if (synthetic) {
-    ::linker::unload_library(handle);
-  } else {
-    ::linker::dlclose(handle);
-  }
-#else
-  static_cast<void>(synthetic);
-  ::dlclose(handle);
-#endif
-}
-
-const std::unordered_map<std::string, LibraryHandle>& GetSymbolTable() {
-  return g_symbol_table;
 }
 
 }  // namespace linker

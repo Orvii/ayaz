@@ -1,6 +1,8 @@
 // Modified by vii from komaruworld/mocktail. See README "About this fork".
 #include "runtime/runtime_config.h"
 
+#include "runtime/server_history.h"
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -264,7 +266,25 @@ std::string BuildNetworkProxyUrl(const NetworkProxyConfig& proxy,
 RuntimeConfig RuntimeConfig::FromEnvironment(const Environment& environment) {
   RuntimeConfig config;
   config.headless_ = LegacyEnabled(environment, "MOCKTAIL_HEADLESS");
+  if (environment.Get("MOCKTAIL_VR_ENABLED").has_value()) {
+    config.vr_enabled_ = ReadBoolean(environment, "MOCKTAIL_VR_ENABLED",
+                                     kDefaultVrEnabled, &config.vr_valid_);
+    config.vr_mode_ = config.vr_enabled_ ? VrMode::kOn : VrMode::kOff;
+  } else if (const auto mode = environment.Get("MOCKTAIL_VR_MODE");
+             mode.has_value()) {
+    if (*mode == "auto") {
+      config.vr_mode_ = VrMode::kAuto;
+    } else {
+      config.vr_enabled_ = ReadBoolean(environment, "MOCKTAIL_VR_MODE",
+                                       kDefaultVrEnabled, &config.vr_valid_);
+      config.vr_mode_ = config.vr_enabled_ ? VrMode::kOn : VrMode::kOff;
+    }
+  }
   config.use_libsecret_ = environment.GetOr("MOCKTAIL_USE_LIBSECRET", "0") == "1";
+  config.open_game_directly_ =
+      environment.GetOr("NIGHTCAP_OPEN_GAME_DIRECTLY", "0") == "1";
+  config.close_on_leave_ =
+      environment.GetOr("NIGHTCAP_CLOSE_ON_LEAVE", "0") == "1";
   config.roblox_library_path_ = environment.GetOr(
       "ROBLOX_LIB_PATH", config.roblox_library_path_.string());
   config.graphics_backend_name_ = environment.GetOr(
@@ -284,6 +304,8 @@ RuntimeConfig RuntimeConfig::FromEnvironment(const Environment& environment) {
       environment.GetOr("MOCKTAIL_THEME", config.theme_mode_);
   for (const auto& [name, field] :
        {std::pair{"MOCKTAIL_OVERLAY_LOCATION", &config.overlay_.location},
+        std::pair{"NIGHTCAP_OVERLAY_LOCATION_FLAG",
+                  &config.overlay_.location_flag},
         std::pair{"MOCKTAIL_OVERLAY_FPS", &config.overlay_.fps},
         std::pair{"MOCKTAIL_OVERLAY_PING", &config.overlay_.ping}}) {
     if (const std::optional<bool> shown = InputEnabled(environment, name)) {
@@ -302,6 +324,12 @@ RuntimeConfig RuntimeConfig::FromEnvironment(const Environment& environment) {
     config.overlay_.valid = config.overlay_.valid && parsed.has_value();
     config.overlay_.location_offset =
         parsed.value_or(config.overlay_.location_offset);
+  }
+  if (const auto servers = environment.Get("NIGHTCAP_SERVER_HISTORY");
+      servers.has_value()) {
+    config.server_history_ =
+        nightcap::session::ParseServerHistoryLimit(*servers).value_or(
+            config.server_history_);
   }
   const std::optional<std::string> configured_device =
       environment.Get("MOCKTAIL_DEVICE_PROFILE");
@@ -407,6 +435,20 @@ RuntimeConfig RuntimeConfig::FromEnvironment(const Environment& environment) {
   }
   config.frame_rate_ = ParseFrameRatePolicy(
       environment.GetOr("MOCKTAIL_FRAME_RATE_LIMIT", "-1"));
+  config.vr_frame_rate_ = ParseFrameRatePolicy(
+      environment.GetOr("MOCKTAIL_VR_FRAME_RATE_LIMIT", "unlimited"));
+  config.vr_anti_aliasing_ =
+      environment.GetOr("MOCKTAIL_VR_ANTI_ALIASING", config.vr_anti_aliasing_);
+  if (const std::optional<bool> spatial_toolbar =
+          InputEnabled(environment, "MOCKTAIL_VR_SPATIAL_TOOLBAR");
+      spatial_toolbar.has_value()) {
+    config.vr_spatial_toolbar_ = *spatial_toolbar;
+  }
+  for (const std::string_view name : kVrOptionVariables) {
+    if (std::optional<std::string> value = environment.Get(name)) {
+      config.vr_options_.emplace_back(name, std::move(*value));
+    }
+  }
   config.vsync_mode_ = environment.GetOr("MOCKTAIL_VSYNC", "auto");
   config.texture_compression_ =
       environment.GetOr("MOCKTAIL_ETC2_BC_TRANSCODE", "1") != "0";
@@ -434,39 +476,6 @@ RuntimeConfig RuntimeConfig::FromEnvironment(const Environment& environment) {
   config.use_system_proxy_ =
       LegacyEnabled(environment, "MOCKTAIL_USE_SYSTEM_PROXY");
   config.network_proxy_ = ReadNetworkProxy(environment);
-  config.fleasion_enabled_ = ReadBoolean(
-      environment, "MOCKTAIL_FLEASION_ENABLED", false, &config.fleasion_valid_);
-  config.fleasion_clear_cache_on_launch_ =
-      ReadBoolean(environment, "MOCKTAIL_FLEASION_CLEAR_CACHE_ON_LAUNCH", false,
-                  &config.fleasion_valid_);
-  config.fleasion_proxy_mode_ = environment.GetOr("MOCKTAIL_FLEASION_PROXY_MODE", "env");
-  const auto fleasion_proxy = ParseNetworkProxyConfig(
-      "127.0.0.1", environment.GetOr("MOCKTAIL_FLEASION_PROXY_PORT", "58443"));
-  if (!fleasion_proxy || (config.fleasion_proxy_mode_ != "env" &&
-                         config.fleasion_proxy_mode_ != "hosts")) {
-    config.fleasion_valid_ = false;
-  } else {
-    config.fleasion_proxy_port_ = fleasion_proxy->port;
-  }
-  if (const auto certificate = environment.Get("MOCKTAIL_FLEASION_CA_CERTIFICATE")) {
-    config.fleasion_ca_certificate_ = *certificate;
-    if (certificate->empty() || !config.fleasion_ca_certificate_->is_absolute())
-      config.fleasion_valid_ = false;
-  }
-  if (config.fleasion_enabled_) {
-    if (config.use_system_proxy_) config.fleasion_valid_ = false;
-    if (config.fleasion_proxy_mode_ == "env" && fleasion_proxy) {
-      if (config.network_proxy_ &&
-          (config.network_proxy_->host != fleasion_proxy->host ||
-           config.network_proxy_->port != fleasion_proxy->port ||
-           config.network_proxy_->scheme != "http" ||
-           !config.network_proxy_->username.empty()))
-        config.fleasion_valid_ = false;
-      config.network_proxy_ = fleasion_proxy;
-    } else if (config.network_proxy_) {
-      config.fleasion_valid_ = false;
-    }
-  }
   if (const std::optional<std::string> ca_bundle =
           environment.Get("MOCKTAIL_CA_BUNDLE");
       ca_bundle.has_value()) {

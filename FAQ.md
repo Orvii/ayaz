@@ -15,8 +15,8 @@ included.
 By default Nightcap changes nothing inside Roblox's code. A few optional
 features change how the client looks, and they do it in memory while it runs:
 
-- A font or sky picked in Settings → Appearance.
-- Custom assets (cursors, fonts and sky from the asset folder).
+- A font picked in Settings → Appearance.
+- Custom assets (cursors and fonts from the asset folder).
 - System cursor and Desktop-drawn game cursor in Settings → Input.
 
 Each one first checks that the code matches the exact Roblox build it was made
@@ -64,10 +64,23 @@ that.
 
 ## Where does the server location come from?
 
-When the server location popup is on, Nightcap looks up the game server's
-address at ipinfo.io once per new server. Only the server's address is sent.
+When the server location popup is on, Nightcap downloads the community
+[list of Roblox servers](https://github.com/Maneetbal/roblox-server-locations)
+at most once a week and finds the server in it, so no address is sent. For a
+server not on the list, it looks the address up at ipinfo.io, once per new
+server.
 With the popup off, nothing is looked up, even with the frame rate or ping
 shown.
+
+To see the location again during a game, pick **Show Server Location** from
+Nightcap's menu in the taskbar or app launcher, or run
+`mocktail --show-location`
+(`flatpak run io.github.CoderDayton.nightcap --show-location`). Bind that
+command in your desktop's shortcut settings to show it with a key.
+
+While the ping is shown, Nightcap times a small STUN request once a second to
+Roblox's STUN server next to your game server, where the datacentre has one.
+Elsewhere, or while your connection is down, it reads `-- ms`.
 
 ## Play on roblox.com only says to download Roblox
 
@@ -150,33 +163,7 @@ they load. If textures are still black, turn off **Compress Textures** too;
 that uses more video memory, and Nightcap still compresses new textures while
 the GPU is low on it.
 
-## How do I use Fleasion?
-
-Install [Sober](https://flathub.org/apps/org.vinegarhq.Sober) first, even if
-you don't play through it. On Linux, Fleasion stops its proxy in both Env Proxy
-and Hosts mode when it finds no Sober install to add its certificate to.
-
-1. Start Fleasion and leave it running.
-2. In Nightcap's Settings, turn on **Use Fleasion** and **Clear Roblox cache on
-   launch**. Without the cache clear, Roblox keeps showing assets it already
-   downloaded.
-3. Start Nightcap.
-
-If the Fleasion badge in Settings says **Needs Sober**, Sober isn't installed.
-Older builds say **Not running** instead.
-
-Also add this flag in **Advanced → FFlag overrides** (see
-[FFLAGS.md](docs/FFLAGS.md)). Without it, Roblox 2.746 rejects Fleasion's
-certificate and no replaced assets load. Newer builds set it for you, and
-having it in your overrides as well does no harm.
-
-```json
-{
-  "DFFlagHttpUseEmbeddedCaCerts": false
-}
-```
-
-## Can I use mitmproxy or another proxy instead of Fleasion?
+## Can I use mitmproxy or another proxy?
 
 Yes. Roblox has to trust the proxy's certificate, so give Nightcap a CA bundle
 that holds it. For mitmproxy on its default port:
@@ -191,7 +178,7 @@ that holds it. For mitmproxy on its default port:
 
 3. In Settings → Network, set **Fixed proxy** to `127.0.0.1:8080` and
    **CA bundle (PEM)** to the full path of that file, for example
-   `/home/you/.config/mocktail/cacert.pem`. Leave **Use Fleasion** off.
+   `/home/you/.config/mocktail/cacert.pem`.
 
 Older builds also need `"DFFlagHttpUseEmbeddedCaCerts": false` in
 **Advanced → FFlag overrides**. Without it Roblox ignores the bundle and shows
@@ -211,26 +198,15 @@ after Roblox added measures against running multiple clients.
 
 ## Can I play in VR?
 
-Yes, as an experiment. VR lives on Nightcap's `vr` branch and is not in the
-releases yet. It works on Roblox 2.748, not yet on 2.749.
-Install the [build dependencies](README.md#building), then switch to that
-branch and build:
+Yes, as an experiment, in every release package. Start WiVRn or SteamVR/ALVR,
+connect your headset, then run:
 
 ```bash
-git fetch origin
-git switch vr
-git submodule update --init --recursive
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMOCKTAIL_ENABLE_VR=ON
-cmake --build build -j4
+mocktail --vr
 ```
 
-Start WiVRn or SteamVR/ALVR, connect your headset, then run:
+Or turn on **Play VR button** on the VR tab of the settings window and press
+**Play VR**. The Flatpak works only with the Flathub WiVRn.
 
-```bash
-./build/mocktail --vr
-```
-
-That branch's
-[README](https://github.com/CoderDayton/nightcap/blob/vr/README.md#experimental-vr)
-and [docs/VR.md](https://github.com/CoderDayton/nightcap/blob/vr/docs/VR.md)
-have the details, including how to try it without a headset.
+The [README](README.md#experimental-vr) and [docs/VR.md](docs/VR.md) have the
+details, including how to try it without a headset.

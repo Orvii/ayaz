@@ -3,6 +3,7 @@
 
 #define JSON_NOEXCEPTION 1
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -43,6 +44,12 @@ std::vector<SettingsPage> MarkLive(std::vector<SettingsPage> pages) {
             key == "audio.output_device") {
           setting.live = true;
         }
+        setting.applies_here = key == "launcher.home_background" ||
+                               key == "launcher.home_background_image" ||
+                               key == "launcher.window_opacity" ||
+                               key == "launcher.after_play" ||
+                               key == "launcher.reopen_after_game" ||
+                               key == "vr.play_button";
       }
     }
   }
@@ -69,6 +76,8 @@ constexpr std::string_view kDeviceTypeKey = "device.type";
 // device.
 constexpr std::string_view kPlayabilityKey =
     "compatibility.desktop_playability";
+constexpr std::string_view kVrModeKey = "vr.mode";
+constexpr std::string_view kVrEnabledKey = "vr.enabled";
 constexpr std::string_view kProxyKey = "network.proxy";
 constexpr std::string_view kProxyHostKey = "network.proxy_host";
 constexpr std::string_view kProxyPortKey = "network.proxy_port";
@@ -248,6 +257,29 @@ runtime::RuntimeConfigEdit SetDevicePreset(std::string_view text,
   return Then(std::move(edit), [key, value](std::string_view current) {
     return runtime::SetRuntimeConfigString(current, key, value);
   });
+}
+
+std::string VrMode(const Reader& file) {
+  if (const runtime::RuntimeConfigValue& mode = file.Get(kVrModeKey);
+      mode.found) {
+    return mode.value;
+  }
+  if (const runtime::RuntimeConfigValue& enabled = file.Get(kVrEnabledKey);
+      enabled.found) {
+    return enabled.value == "true" ? "on" : "off";
+  }
+  return {};
+}
+
+runtime::RuntimeConfigEdit SetVrMode(std::string_view text,
+                                     std::string_view value) {
+  return Then(UnsetIfSet(text, kVrEnabledKey),
+              [value](std::string_view current) {
+                return value.empty()
+                           ? UnsetIfSet(current, kVrModeKey)
+                           : runtime::SetRuntimeConfigString(
+                                 current, kVrModeKey, value);
+              });
 }
 
 std::string ProxyValue(const Reader& file) {
@@ -494,10 +526,118 @@ bool IsUtf8Text(std::string_view text) {
 
 const std::vector<SettingsPage>& SettingsPages() {
   static std::vector<SettingsPage> built = {
+      {"game",
+       "Game",
+       "nightcap-game-symbolic",
+       "Display & input",
+       {
+           {"Window",
+            {
+                {"window.width", "Width",
+                 "Starting width, in desktop units.", SettingKind::kNumber,
+                 {}, "1280", {}, 1, 16384, 1},
+                {"window.height", "Height",
+                 "Starting height, in desktop units.", SettingKind::kNumber,
+                 {}, "720", {}, 1, 16384, 1},
+                {"window.title", "Title", "", SettingKind::kText, {},
+                 "Roblox", {}},
+                {"window.high_dpi",
+                 "High-DPI rendering",
+                 "Render at the display's full pixel density. Sharper, but "
+                 "slower.",
+                 SettingKind::kToggle,
+                 {},
+                 "false",
+                 {}},
+            }},
+           {"Roblox menus",
+            {
+                {"appearance.theme",
+                 "Theme",
+                 "Roblox account uses the theme saved on your account.",
+                 SettingKind::kChoice,
+                 {
+                     {"roblox", "Roblox account"},
+                     {"system", "Follow system"},
+                     {"light", "Light"},
+                     {"dark", "Dark"},
+                 },
+                 "roblox",
+                 {}},
+            }},
+           {"Leaving a game",
+            {
+                {"window.close_on_leave",
+                 "Close Nightcap",
+                 "Instead of going back to the Roblox home screen. Switching "
+                 "games does not count.",
+                 SettingKind::kToggle,
+                 {},
+                 "false",
+                 {}},
+            }},
+           {"Server location",
+            {
+                Live({"overlay.location",
+                      "Show after joining",
+                      "A popup at the top center.",
+                      SettingKind::kToggle,
+                      {},
+                      "false",
+                      {}}),
+                Live({"overlay.location_flag",
+                      "Country flag",
+                      "Instead of the country code.",
+                      SettingKind::kToggle,
+                      {},
+                      "false",
+                      {}}),
+                Live({"overlay.location_offset",
+                      "Distance from top",
+                      "In pixels. 12 lines it up with the top bar.",
+                      SettingKind::kNumber,
+                      {},
+                      "12",
+                      {},
+                      0,
+                      runtime::kMaximumOverlayLocationOffset,
+                      1}),
+            }},
+           {"Performance overlay",
+            {
+                Live({"overlay.fps",
+                      "Frame rate",
+                      "",
+                      SettingKind::kToggle,
+                      {},
+                      "false",
+                      {}}),
+                Live({"overlay.ping",
+                      "Ping",
+                      "",
+                      SettingKind::kToggle,
+                      {},
+                      "false",
+                      {}}),
+                Live({"overlay.position",
+                      "Position",
+                      "",
+                      SettingKind::kChoice,
+                      {
+                          {"top_center", "Top center"},
+                          {"top_right", "Top right"},
+                          {"bottom_left", "Bottom left"},
+                          {"bottom_center", "Bottom center"},
+                          {"bottom_right", "Bottom right"},
+                      },
+                      "bottom_left",
+                      {}}),
+            }},
+       }},
       {"graphics",
-       "Grafikler",
-       "video-display-symbolic",
-       "EKRAN VE GİRİŞ",
+       "Graphics",
+       "nightcap-display-symbolic",
+       "Display & input",
        {
            {"Görüntü işleme",
             {
@@ -578,94 +718,11 @@ const std::vector<SettingsPage>& SettingsPages() {
                  "true",
                  {}},
             }},
-           {"Ekran",
-            {
-                {"window.high_dpi",
-                 "Yüksek piksel yoğunluğu",
-                 "Görüntüyü netleştirir. FPS düşebilir.",
-                 SettingKind::kToggle,
-                 {},
-                 "false",
-                 {}},
-                {"appearance.theme",
-                 "Tema",
-                 "Roblox seçilirse hesabında kayıtlı tema kullanılır.",
-                 SettingKind::kChoice,
-                 {
-                     {"roblox", "Roblox"},
-                     {"system", "Sistem"},
-                     {"light", "Açık"},
-                     {"dark", "Koyu"},
-                 },
-                 "roblox",
-                 {}},
-            }},
-           {"Sunucu konumu",
-            {
-                Live({"overlay.location",
-                      "Oyuna girince göster",
-                      "Konum ekranın üst kısmında görünür.",
-                      SettingKind::kToggle,
-                      {},
-                      "false",
-                      {}}),
-                Live({"overlay.location_offset",
-                      "Üst kenar boşluğu",
-                      "Üst çubukla hizalamak için 12 piksel seç.",
-                      SettingKind::kNumber,
-                      {},
-                      "12",
-                      {},
-                      0,
-                      runtime::kMaximumOverlayLocationOffset,
-                      1}),
-            }},
-           {"Oyun içi göstergeler",
-            {
-                Live({"overlay.fps",
-                      "FPS",
-                      "",
-                      SettingKind::kToggle,
-                      {},
-                      "false",
-                      {}}),
-                Live({"overlay.ping",
-                      "Ping",
-                      "",
-                      SettingKind::kToggle,
-                      {},
-                      "false",
-                      {}}),
-                Live({"overlay.position",
-                      "Konum",
-                      "",
-                      SettingKind::kChoice,
-                      {
-                          {"top_center", "Üst orta"},
-                          {"top_right", "Sağ üst"},
-                          {"bottom_left", "Sol alt"},
-                          {"bottom_center", "Alt orta"},
-                          {"bottom_right", "Sağ alt"},
-                      },
-                      "bottom_left",
-                      {}}),
-            }},
-           {"Pencere",
-            {
-                {"window.width", "Genişlik",
-                 "Başlangıç genişliği, masaüstü birimiyle.", SettingKind::kNumber,
-                 {}, "1280", {}, 1, 16384, 1},
-                {"window.height", "Yükseklik",
-                 "Başlangıç yüksekliği, masaüstü birimiyle.", SettingKind::kNumber,
-                 {}, "720", {}, 1, 16384, 1},
-                {"window.title", "Başlık", "", SettingKind::kText, {},
-                 "Roblox", {}},
-            }},
        }},
       {"input",
-       "Kontroller",
-       "input-mouse-symbolic",
-       "EKRAN VE GİRİŞ",
+       "Input",
+       "nightcap-mouse-symbolic",
+       "Display & input",
        {
            {"Mouse and touch",
             {
@@ -747,10 +804,170 @@ const std::vector<SettingsPage>& SettingsPages() {
                  {}, "true", {}},
             }},
        }},
+      {"vr",
+       "VR",
+       "nightcap-vr-symbolic",
+       "Display & input",
+       {
+           {"Headset",
+            {
+                {"vr.play_button",
+                 "Play VR button",
+                 "Adds Play VR next to Play, which starts the game in VR.",
+                 SettingKind::kToggle,
+                 {},
+                 "false",
+                 {}},
+                {kVrModeKey,
+                 "Start in VR",
+                 "Automatic starts in VR when SteamVR is running with a "
+                 "headset. --vr and --no-vr override this.",
+                 SettingKind::kChoice,
+                 {
+                     {"off", "Off"},
+                     {"auto", "Automatic"},
+                     {"on", "Always"},
+                 },
+                 "off",
+                 {}},
+                {"vr.runtime",
+                 "OpenXR runtime",
+                 "Automatic uses the running or registered runtime. A "
+                 "custom manifest overrides this.",
+                 SettingKind::kChoice,
+                 {
+                     {"auto", "Automatic"},
+                     {"system", "System default"},
+                     {"wivrn", "WiVRn"},
+                     {"monado", "Monado"},
+                     {"steamvr", "SteamVR"},
+                     {"alvr", "ALVR"},
+                 },
+                 "auto",
+                 {}},
+                {"vr.runtime_manifest", "Custom runtime manifest",
+                 "An OpenXR runtime's JSON file, used instead of the runtime "
+                 "above.",
+                 SettingKind::kFile, {}, "", {}},
+                {"vr.anti_aliasing",
+                 "Anti-aliasing",
+                 "SMAA keeps text sharper than FXAA, for a little more GPU "
+                 "time.",
+                 SettingKind::kChoice,
+                 {
+                     {"fxaa", "FXAA"},
+                     {"smaa", "SMAA"},
+                     {"off", "Off"},
+                 },
+                 "fxaa",
+                 {}},
+                {"vr.frame_rate_limit",
+                 "Frame rate limit",
+                 "Unlimited lets the headset set the pace.",
+                 SettingKind::kFrameRate,
+                 {
+                     {"-1", "Roblox setting"},
+                     {"display", "Match display"},
+                     {"unlimited", "Unlimited"},
+                     {"custom", "Custom"},
+                 },
+                 "unlimited",
+                 {}},
+            }},
+           {"Picture",
+            {
+                {"vr.render_scale",
+                 "Render scale",
+                 "Size of each eye, against what the headset asks for. "
+                 "Lower is faster and blurrier.",
+                 SettingKind::kNumber,
+                 {},
+                 "1",
+                 {},
+                 runtime::kMinimumVrRenderScale,
+                 runtime::kMaximumVrRenderScale,
+                 0.05},
+                {"vr.srgb",
+                 "Colour format",
+                 "Change it if the headset looks too dark or washed out. "
+                 "Automatic uses sRGB, except on SteamVR.",
+                 SettingKind::kChoice,
+                 {
+                     {"auto", "Automatic"},
+                     {"true", "sRGB"},
+                     {"false", "Linear"},
+                 },
+                 "auto",
+                 {}},
+                {"vr.desktop_mirror",
+                 "Show on desktop",
+                 "Copy the left eye to the Nightcap window. Off saves a "
+                 "little GPU time.",
+                 SettingKind::kToggle,
+                 {},
+                 "true",
+                 {}},
+            }},
+           {"Hands",
+            {
+                {"vr.hand_pose_source",
+                 "Hand direction",
+                 "Pointer follows where the controller points. Grip follows "
+                 "how you hold it.",
+                 SettingKind::kChoice,
+                 {
+                     {"aim", "Pointer"},
+                     {"grip", "Grip"},
+                 },
+                 "aim",
+                 {}},
+                {"vr.hand_pitch_offset",
+                 "Hand tilt",
+                 "Degrees added to Roblox's own hand tilt. Negative tilts "
+                 "the hands down.",
+                 SettingKind::kNumber,
+                 {},
+                 "-20",
+                 {},
+                 -runtime::kMaximumVrHandPitchOffset,
+                 runtime::kMaximumVrHandPitchOffset,
+                 1},
+                {"vr.world_scale",
+                 "World scale",
+                 "Scales how far your head and hands move. Above 1 makes the "
+                 "world feel smaller.",
+                 SettingKind::kNumber,
+                 {},
+                 "1",
+                 {},
+                 runtime::kMinimumVrWorldScale,
+                 runtime::kMaximumVrWorldScale,
+                 0.05},
+            }},
+           {"In game",
+            {
+                {"vr.spatial_toolbar",
+                 "Floating toolbar",
+                 "Use the Quest app's toolbar, which you can drag. Off keeps "
+                 "the older bottom bar.",
+                 SettingKind::kToggle,
+                 {},
+                 "true",
+                 {}},
+                {"vr.keyboard",
+                 "Keyboard",
+                 "Show a keyboard in the headset when a text box is "
+                 "selected.",
+                 SettingKind::kToggle,
+                 {},
+                 "true",
+                 {}},
+            }},
+       }},
       {"appearance",
-       "Görünüm",
-       "applications-graphics-symbolic",
-       "KİŞİSELLEŞTİRME",
+       "Appearance",
+       "nightcap-look-symbolic",
+       "Customize",
        {
            {"Font",
             {
@@ -782,34 +999,43 @@ const std::vector<SettingsPage>& SettingsPages() {
             {},
             false,
             "Click one to pick a PNG, right-click it for Roblox's. A new pick "
-            "shows the next time Ayaz starts."},
-           {"Sky",
+            "shows the next time Nightcap starts."},
+           {"Launcher",
             {
-                {"sky",
-                 "Sky",
-                 "",
-                 SettingKind::kSky,
-                 {},
-                 "",
+                {"launcher.home_background",
+                 "Home background",
+                 "The banner at the top of Home.",
+                 SettingKind::kChoice,
+                 {
+                     {"nightcap", "Nightcap"},
+                     {"off", "Off"},
+                     {"custom", "Custom"},
+                 },
+                 "nightcap",
                  {}},
-                {"sky_library",
-                 "Open sky library",
-                 "Imported skies, one folder each.",
-                 SettingKind::kFolder,
+                {"launcher.home_background_image", "Custom picture", "",
+                 SettingKind::kFile, {}, "", {}},
+                {"launcher.window_opacity",
+                 "Window opacity",
+                 "Below 100 your desktop shows through this window.",
+                 SettingKind::kNumber,
                  {},
-                 "",
-                 {}},
+                 "100",
+                 {},
+                 50,
+                 100,
+                 5},
             },
             {},
             {},
             false,
-            "The sky in games. A new pick shows the next time Ayaz "
-            "starts. Right-click a sky to remove it."},
+            "Custom shows your picture, darkened on the left so the text "
+            "stays readable. Without a picture it is Off."},
        }},
       {"sounds",
-       "Ses efektleri",
-       "audio-volume-high-symbolic",
-       "KİŞİSELLEŞTİRME",
+       "Sounds",
+       "nightcap-music-symbolic",
+       "Customize",
        {
            {"Character sounds",
             {
@@ -830,15 +1056,15 @@ const std::vector<SettingsPage>& SettingsPages() {
             "keep them."},
        }},
       {"files",
-       "Dosyalar",
-       "folder-symbolic",
-       "KİŞİSELLEŞTİRME",
+       "Files",
+       "nightcap-folder-symbolic",
+       "Customize",
        {
            {"Custom files",
             {
                 {"assets.overlay",
                  "Custom assets",
-                 "Use the cursors, fonts, sounds and sky in the asset folder.",
+                 "Use the cursors, fonts and sounds in the asset folder.",
                  SettingKind::kToggle,
                  {},
                  "true",
@@ -852,7 +1078,7 @@ const std::vector<SettingsPage>& SettingsPages() {
                  {}},
                 {"asset_folder",
                  "Open asset folder",
-                 "Cursors, fonts and the sky, laid out like Roblox's "
+                 "Cursors, fonts and sounds, laid out like Roblox's "
                  "content folder.",
                  SettingKind::kFolder,
                  {},
@@ -868,9 +1094,9 @@ const std::vector<SettingsPage>& SettingsPages() {
             }},
        }},
       {"performance",
-       "Performans",
-       "power-profile-performance-symbolic",
-       "SİSTEM",
+       "Performance",
+       "nightcap-gauge-symbolic",
+       "System",
        {
            {"İşlemci",
             {
@@ -927,9 +1153,9 @@ const std::vector<SettingsPage>& SettingsPages() {
             }},
        }},
       {"audio",
-       "Ses",
-       "audio-speakers-symbolic",
-       "SİSTEM",
+       "Audio",
+       "nightcap-sound-symbolic",
+       "System",
        {
            {"Devices",
             {
@@ -950,9 +1176,9 @@ const std::vector<SettingsPage>& SettingsPages() {
             }},
        }},
       {"network",
-       "Ağ",
-       "network-wired-symbolic",
-       "SİSTEM",
+       "Network",
+       "nightcap-network-symbolic",
+       "System",
        {
            {"Proxy",
             {
@@ -993,8 +1219,8 @@ const std::vector<SettingsPage>& SettingsPages() {
        }},
       {"discord",
        "Discord",
-       "user-available-symbolic",
-       "BAĞLANTILAR",
+       "nightcap-discord-symbolic",
+       "Integrations",
        {
            {"Rich Presence",
             {
@@ -1087,47 +1313,12 @@ const std::vector<SettingsPage>& SettingsPages() {
             "experience's icon. The text shows on hover and can use "
             "{place_name}."},
        }},
-      {"fleasion",
-       "Fleasion",
-       "application-x-addon-symbolic",
-       "BAĞLANTILAR",
-       {
-           {"Connection",
-            {
-                {"integrations.fleasion.enabled", "Use Fleasion", "",
-                 SettingKind::kToggle, {}, "false", {}},
-                {"integrations.fleasion.proxy_mode",
-                 "Routing",
-                 "Match the mode set in Fleasion.",
-                 SettingKind::kChoice,
-                 {
-                     {"env", "Proxy"},
-                     {"hosts", "Hosts file"},
-                 },
-                 "env",
-                 {}},
-                {"integrations.fleasion.proxy_port", "Proxy port",
-                 "Fleasion's local proxy port, used by Proxy routing.",
-                 SettingKind::kNumber, {}, "58443", {}, 1, 65535, 1},
-                {"integrations.fleasion.ca_certificate", "CA certificate",
-                 "", SettingKind::kFile, {}, "", {}},
-                {"integrations.fleasion.clear_cache_on_launch",
-                 "Clear Roblox cache on launch",
-                 "Loads new replacements. Roblox downloads assets again.",
-                 SettingKind::kToggle, {}, "false", {}},
-            },
-            "Use Fleasion",
-            "Trust Fleasion's certificate without editing Roblox files.",
-            true,
-            "Empty CA certificate uses Fleasion's own, in "
-            "~/.config/Fleasion/proxy_ca."},
-       }},
       // Built by plugins_page.cc from plugins/, not from config.yaml.
-      {"plugins", "Eklentiler", "view-app-grid-symbolic", "BAĞLANTILAR", {}},
+      {"plugins", "Plugins", "nightcap-addons-symbolic", "Integrations", {}},
       {"advanced",
-       "Gelişmiş",
-       "applications-engineering-symbolic",
-       "DİĞER",
+       "Advanced",
+       "nightcap-system-symbolic",
+       "Other",
        {
            {"Fast flags",
             {
@@ -1144,8 +1335,9 @@ const std::vector<SettingsPage>& SettingsPages() {
             {
                 {"updates.automatic",
                  "Update Roblox automatically",
-                 "Off keeps the Roblox build you have. Roblox stops old "
-                 "builds from joining after a while.",
+                 "The launcher installs new Roblox builds when it opens, never "
+                 "while you play. Off keeps the build you have, and Roblox stops "
+                 "old builds from joining after a while.",
                  SettingKind::kToggle,
                  {},
                  "true",
@@ -1211,7 +1403,67 @@ const std::vector<SettingsPage>& SettingsPages() {
             {},
             false,
             "Leave the Roblox library empty to run the verified build "
-            "Ayaz downloads."},
+            "Nightcap downloads."},
+           {"Launcher",
+            {
+                {"launcher.open_game_directly",
+                 "Skip launcher",
+                 "Start Roblox without showing Home. Turn this off here to "
+                 "see Home again.",
+                 SettingKind::kToggle,
+                 {},
+                 "false",
+                 {}},
+                {"launcher.after_play",
+                 "After Play",
+                 "What the launcher does once the game window shows. Without a "
+                 "tray, Minimize to tray minimizes.",
+                 SettingKind::kChoice,
+                 {
+                     {"keep", "Stay open"},
+                     {"minimize", "Minimize to tray"},
+                     {"close", "Close"},
+                 },
+                 "keep",
+                 {}},
+                {"launcher.reopen_after_game",
+                 "Reopen when the game closes",
+                 "Brings the launcher back once the game ends, crashes "
+                 "included.",
+                 SettingKind::kToggle,
+                 {},
+                 "false",
+                 {}},
+                {"launcher.server_history",
+                 "Servers to remember",
+                 "Kept in servers.json in the state folder, with the codes "
+                 "of private servers. Off keeps none and empties the list "
+                 "when Nightcap next starts.",
+                 SettingKind::kNumber,
+                 {},
+                 "20",
+                 {},
+                 0,
+                 nightcap::session::kServerHistoryMax,
+                 1,
+                 "Off"},
+                {"launcher.check_servers",
+                 "Check servers on Rejoin",
+                 "Asks Roblox, with your sign-in, whether a public server is "
+                 "still running, and joins another one if it is gone.",
+                 SettingKind::kToggle,
+                 {},
+                 "true",
+                 {}},
+                {"roblox_links",
+                 "Open Roblox links",
+                 "Play buttons and server links on the Roblox website open "
+                 "Nightcap. Off gives them back to the desktop's default.",
+                 SettingKind::kLinkHandler,
+                 {},
+                 "",
+                 {}},
+            }},
            {"Files",
             {
                 {"roblox_cache",
@@ -1231,9 +1483,9 @@ const std::vector<SettingsPage>& SettingsPages() {
             }},
        }},
       {"about",
-       "Hakkında",
-       "help-about-symbolic",
-       "DİĞER",
+       "About",
+       "nightcap-info-symbolic",
+       "Other",
        {
            {"Updates",
             {
@@ -1246,8 +1498,8 @@ const std::vector<SettingsPage>& SettingsPages() {
                  {}},
                 {"updates.nightcap",
                  "Install updates",
-                 "Automatic installs a new AppImage by itself; other installs "
-                 "update from the row above. Off never checks GitHub.",
+                 "Automatic updates an AppImage by itself. Off never checks "
+                 "GitHub.",
                  SettingKind::kChoice,
                  {
                      {"auto", "Automatic"},
@@ -1263,8 +1515,28 @@ const std::vector<SettingsPage>& SettingsPages() {
   return pages;
 }
 
-std::string NumberValue(double number) {
-  return std::to_string(number > 0 ? std::llround(number) : 0LL);
+std::string NumberValue(double number, double step) {
+  // The decimals GtkSpinButton shows for this step.
+  const int decimals =
+      step > 0 && step < 1
+          ? std::min(3, static_cast<int>(-std::floor(std::log10(step))))
+          : 0;
+  const double scale = std::pow(10.0, decimals);
+  double rounded = std::round(number * scale) / scale;
+  if (rounded == 0) {
+    rounded = 0;  // Not -0.
+  }
+  char text[64];
+  const auto result = std::to_chars(text, text + sizeof(text), rounded,
+                                    std::chars_format::fixed, decimals);
+  std::string value(text, result.ptr);
+  if (decimals > 0) {
+    value.erase(value.find_last_not_of('0') + 1);
+    if (value.back() == '.') {
+      value.pop_back();
+    }
+  }
+  return value;
 }
 
 std::size_t ChoiceIndex(const Setting& setting, std::string_view value) {
@@ -1330,51 +1602,6 @@ std::vector<DeviceChoice> DeviceChoices(const Setting& setting,
   return choices;
 }
 
-FleasionState GetFleasionState(bool enabled, std::string_view mode,
-                               bool proxy_reachable, bool sober_missing) {
-  if (!enabled) return FleasionState::kOff;
-  if (mode == "hosts") return FleasionState::kNotChecked;
-  if (mode != "env") return FleasionState::kOff;
-  if (proxy_reachable) return FleasionState::kRunning;
-  return sober_missing ? FleasionState::kNeedsSober : FleasionState::kNotRunning;
-}
-
-std::string FleasionBadge(FleasionState state) {
-  switch (state) {
-    case FleasionState::kRunning:
-      return "Running";
-    case FleasionState::kNotRunning:
-      return "Not running";
-    case FleasionState::kNeedsSober:
-      return "Needs Sober";
-    case FleasionState::kNotChecked:
-      return "Not checked";
-    case FleasionState::kOff:
-      break;
-  }
-  return {};
-}
-
-std::string FleasionStatus(FleasionState state, int port) {
-  const std::string where = "on port " + std::to_string(port) + ".";
-  switch (state) {
-    case FleasionState::kRunning:
-      return "Fleasion's proxy is running " + where;
-    case FleasionState::kNotRunning:
-      return "Fleasion's proxy is not running " + where +
-             " Start Fleasion first.";
-    case FleasionState::kNeedsSober:
-      return "Fleasion's proxy is not running " + where +
-             " On Linux, Fleasion's Proxy mode only starts when Sober is "
-             "installed.";
-    case FleasionState::kNotChecked:
-      return "Hosts routing can't be checked from here.";
-    case FleasionState::kOff:
-      break;
-  }
-  return {};
-}
-
 bool ToggleState(const Setting& setting, std::string_view value) {
   return (value.empty() ? setting.default_value : value) == "true";
 }
@@ -1425,6 +1652,20 @@ std::string FrameRateValue(const FrameRate& rate) {
   return {};
 }
 
+FrameRate FrameRateSettingState(const Setting& setting,
+                                std::string_view value) {
+  return ParseFrameRate(value.empty() ? setting.default_value : value);
+}
+
+std::string FrameRateSettingValue(const Setting& setting,
+                                  const FrameRate& rate) {
+  std::string value = FrameRateValue(rate);
+  if (value.empty() && !setting.default_value.empty()) {
+    return "-1";
+  }
+  return value;
+}
+
 SettingsDocument::SettingsDocument(std::filesystem::path config_file)
     : config_file_(std::move(config_file)) {}
 
@@ -1464,6 +1705,9 @@ std::string SettingsDocument::Value(std::string_view key) const {
   }
   if (key == kDeviceKey) {
     return DevicePreset(file);
+  }
+  if (key == kVrModeKey) {
+    return VrMode(file);
   }
   if (key == kProxyKey) {
     return ProxyValue(file);
@@ -1529,7 +1773,7 @@ bool SettingsDocument::IsActive(std::string_view key) const {
   if (key == kProxyPasswordKey && Value(kProxyUsernameKey).empty()) {
     return false;
   }
-  if ((key == "sky" || key == "font" || key == "cursor") &&
+  if ((key == "font" || key == "cursor") &&
       !IsSwitchedOn("assets.overlay")) {
     return false;
   }
@@ -1539,15 +1783,18 @@ bool SettingsDocument::IsActive(std::string_view key) const {
   if (key == "cursor" && IsSwitchedOn("input.system_cursor")) {
     return false;
   }
-  if (key == "overlay.location_offset" && !IsSwitchedOn("overlay.location")) {
+  if ((key == "overlay.location_flag" || key == "overlay.location_offset") &&
+      !IsSwitchedOn("overlay.location")) {
     return false;
+  }
+  if (key == "launcher.reopen_after_game") {
+    const std::string after_play = Value("launcher.after_play");
+    if (after_play.empty() || after_play == "keep") {
+      return false;
+    }
   }
   if (key == "overlay.position" && !IsSwitchedOn("overlay.fps") &&
       !IsSwitchedOn("overlay.ping")) {
-    return false;
-  }
-  if (key == "integrations.fleasion.proxy_port" &&
-      Value("integrations.fleasion.proxy_mode") == "hosts") {
     return false;
   }
   if (key == "graphics.present_mode" &&
@@ -1592,9 +1839,15 @@ bool SettingsDocument::IsChanged(const Setting& setting) const {
       return now.mode != then.mode ||
              (now.mode == FrameRateMode::kCustom && now.custom != then.custom);
     }
-    case SettingKind::kNumber:
-      return std::strtod(value.c_str(), nullptr) !=
-             std::strtod(fallback.c_str(), nullptr);
+    case SettingKind::kNumber: {
+      // from_chars, unlike strtod, ignores the locale's decimal separator.
+      const auto number = [](const std::string& text) {
+        double parsed = 0;
+        std::from_chars(text.data(), text.data() + text.size(), parsed);
+        return parsed;
+      };
+      return number(value) != number(fallback);
+    }
     case SettingKind::kText:
     case SettingKind::kPassword:
     case SettingKind::kFile:
@@ -1603,10 +1856,10 @@ bool SettingsDocument::IsChanged(const Setting& setting) const {
     case SettingKind::kFolder:
     case SettingKind::kCache:
     case SettingKind::kNightcapRelease:
-    case SettingKind::kSky:
     case SettingKind::kFont:
     case SettingKind::kCursor:
     case SettingKind::kSound:
+    case SettingKind::kLinkHandler:
       return false;
   }
   return false;
@@ -1645,6 +1898,9 @@ runtime::RuntimeConfigEdit SettingsDocument::Edit(std::string_view key,
   }
   if (key == kProxyKey) {
     return SetProxy(text, value);
+  }
+  if (key == kVrModeKey) {
+    return SetVrMode(text, value);
   }
   if (key == kProxyUsernameKey) {
     return SetProxyLogin(text, value);

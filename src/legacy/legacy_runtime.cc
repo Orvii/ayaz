@@ -54,17 +54,19 @@
 #include "compat/guest_abi.h"
 #include "compat/host_abi_experiment.h"
 #include "compat/host_abi_profile.h"
-#include "compat/host_allocator_bridge.h"
 #include "jnivm/jnivm.h"
 #include "legacy/jni_onload_watchdog.h"
 #include "legacy/legacy_runtime.h"
+#include "legacy/registered_symbols.h"
 #include "libc_shim/libc_shim.h"
 #include "linker/linker.h"
 #include "mocktail/audio/roblox_output_device_bridge.h"
+#include "runtime/runtime_config_store.h"
 #include "mocktail/audio/sdl_audio_capture.h"
 #include "mocktail/audio/sdl_audio_sink.h"
 #include "mocktail/graphics/bionic_egl_bridge.h"
 #include "mocktail/graphics/chrome_trace_writer.h"
+#include "mocktail/vr/roblox_vr_device_bridge.h"
 #include "runtime/engine_pump_rest.h"
 #include "runtime/device_memory_profile.h"
 #include "runtime/display_size.h"
@@ -72,8 +74,8 @@
 #include "runtime/discord_rpc.h"
 #include "plugins/nightcap/nightcap_plugins.h"
 #include "runtime/failure_dialog.h"
+#include "runtime/server_history_recorder.h"
 #include "runtime/server_info_overlay.h"
-#include "runtime/luau_codegen_switch.h"
 #include "runtime/jnivm_platform_web_callbacks.h"
 #include "runtime/owned_pthread.h"
 #include "runtime/platform_cache_migration.h"
@@ -81,13 +83,13 @@
 #include "runtime/custom_font.h"
 #include "runtime/roblox_cookie_store.h"
 #include "runtime/roblox_cursor_hook.h"
-#include "runtime/roblox_sky_hook.h"
 #include "runtime/roblox_http_failure_body_hook.h"
 #include "runtime/roblox_app_lifecycle.h"
 #include "runtime/roblox_capability_resolver.h"
 #include "runtime/roblox_platform_web_symbols.h"
 #include "runtime/roblox_store_purchase.h"
 #include "runtime/roblox_experience_composition.h"
+#include "runtime/roblox_haptic_protocol_bridge.h"
 #include "runtime/roblox_game_session_native_adapter.h"
 #include "runtime/roblox_lua_app_restart.h"
 #include "runtime/roblox_mouse_behavior_query.h"
@@ -103,16 +105,13 @@
 #include "window/window.h"
 #include "window/window_game_surface_bridge.h"
 
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
 #include <mcpelauncher/linker.h>
-#endif
 
 #ifndef MOCKTAIL_DEFAULT_COMPATIBILITY_MANIFEST
 #define MOCKTAIL_DEFAULT_COMPATIBILITY_MANIFEST \
   "config/roblox_compatibility.json"
 #endif
 
-std::atomic<bool> g_allow_legacy_binary_patches{false};
 std::atomic<bool> g_allow_host_abi_bridges{false};
 std::atomic<bool> g_allow_host_constructor_replay{false};
 // input.system_cursor and input.hardware_cursor, read before libroblox.so
@@ -157,7 +156,6 @@ thread_local volatile sig_atomic_t g_post_client_settings_recovery_in_progress =
 constexpr sig_atomic_t kStage6RecoveryInactive = 0;
 constexpr sig_atomic_t kStage6RecoveryInline = 1;
 
-static uintptr_t NullVtableStub();
 
 using JniOnLoadFn = jint (*)(JavaVM*, void*);
 using NativeGameGlobalInitFn = void (*)(JNIEnv*, jclass);
@@ -191,6 +189,7 @@ using NativeSendGameLoadedFn = void (*)(JNIEnv*, jclass, jstring, jstring,
 using NativePassSupportedRefreshRatesFn = void (*)(JNIEnv*, jclass,
                                                    jfloatArray);
 using NativePassCurrentDisplayRefreshRateFn = void (*)(JNIEnv*, jclass, jfloat);
+using NativeUpdateMobileHapticsStateFn = void (*)(JNIEnv*, jclass, jboolean, jstring);
 using NativeSetStringParamFn = void (*)(JNIEnv*, jclass, jstring);
 using NativeSetBaseUrlFn = void (*)(JNIEnv*, jclass, jstring, jstring);
 using NativeSetTaskSchedulerBackgroundModeFn = void (*)(JNIEnv*, jclass,
@@ -291,6 +290,8 @@ struct EngineStartupContext {
   jnivm::RobloxAuthIdentity account_identity;
   const mocktail::runtime::SecureRobloxCredential* roblox_credential;
   const mocktail::runtime::SecureRobloxCredential* startup_cookies;
+  const std::optional<mocktail::services::ClientSettingsResult>*
+      client_settings;
   mocktail::runtime::RobloxGameSessionRuntime* game_session_runtime;
   bool run_prepare_jni;
   bool run_set_asset_path;
@@ -367,6 +368,7 @@ struct EngineStartupContext {
   NativePassSupportedRefreshRatesFn native_pass_supported_refresh_rates;
   NativePassCurrentDisplayRefreshRateFn native_pass_current_display_refresh_rate;
   NativeNoArgFn native_start_lua_app_dm;
+  NativeUpdateMobileHapticsStateFn native_update_mobile_haptics_state;
 };
 
 
@@ -376,50 +378,6 @@ constexpr size_t kMinEngineStackSize = 16ULL * 1024 * 1024;
 
 bool IsEnabled(const char* name);
 bool IsDisabled(const char* name);
-
-
-bool IsLegacyBinaryCompatibilityToggle(const char* name) {
-  if (name == nullptr) {
-    return false;
-  }
-  static constexpr const char* kUnsafePrefixes[] = {
-      "MOCKTAIL_PATCH_",
-      "MOCKTAIL_RECOVER_",
-      "MOCKTAIL_STAGE6_",
-      "MOCKTAIL_TRACE_STAGE6_",
-      "MOCKTAIL_DUMP_STAGE6_",
-      "MOCKTAIL_INSTALL_STAGE6_",
-      "MOCKTAIL_CALL_STAGE6_",
-      "MOCKTAIL_SEED_STAGE6_",
-      "MOCKTAIL_RESET_STAGE6_",
-      "MOCKTAIL_LIBROBLOX_CTOR_",
-      "MOCKTAIL_SKIP_LIBROBLOX_CTOR_",
-      "MOCKTAIL_ALLOW_LIBROBLOX_CTOR_",
-      "MOCKTAIL_QUARANTINE_LIBROBLOX_",
-      "MOCKTAIL_EMUTLS_",
-  };
-  for (const char* prefix : kUnsafePrefixes) {
-    if (std::strncmp(name, prefix, std::strlen(prefix)) == 0) {
-      return true;
-    }
-  }
-  static constexpr const char* kUnsafeExactNames[] = {
-      "MOCKTAIL_HEADLESS_SIGSEGV_GUARDS",
-      "MOCKTAIL_DEFER_RBXM_SIGNATURE_CHECK_TO_POST_TTI",
-      "MOCKTAIL_KEEP_CONSTRUCTOR_EMUTLS_HELPERS_PATCHED",
-      "MOCKTAIL_MAX_LIBROBLOX_CTORS",
-      "MOCKTAIL_NO_RECOVER_START_APP",
-      "MOCKTAIL_RESTORE_KNOWN_EMUTLS_KEYS",
-      "MOCKTAIL_RUN_LIBROBLOX_CTORS",
-      "MOCKTAIL_SKIP_CONSTRUCTOR_PATCH_OFFSETS",
-  };
-  for (const char* unsafe_name : kUnsafeExactNames) {
-    if (std::strcmp(name, unsafe_name) == 0) {
-      return true;
-    }
-  }
-  return false;
-}
 
 const char* CachedGetenv(const char* name) {
   if (name == nullptr) {
@@ -441,19 +399,11 @@ const char* CachedGetenv(const char* name) {
 }
 
 bool IsEnabled(const char* name) {
-  if (!g_allow_legacy_binary_patches.load(std::memory_order_acquire) &&
-      IsLegacyBinaryCompatibilityToggle(name)) {
-    return false;
-  }
   const char* value = CachedGetenv(name);
   return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
 }
 
 bool IsDisabled(const char* name) {
-  if (!g_allow_legacy_binary_patches.load(std::memory_order_acquire) &&
-      IsLegacyBinaryCompatibilityToggle(name)) {
-    return true;
-  }
   const char* value = CachedGetenv(name);
   return value != nullptr && std::strcmp(value, "0") == 0;
 }
@@ -669,7 +619,6 @@ void ApplyRuntimeDefaults() {
   SetEnvDefault("MOCKTAIL_PASS_CURRENT_DISPLAY_REFRESH_RATE", "1");
   SetEnvDefault("MOCKTAIL_PASS_SUPPORTED_REFRESH_RATES", "1");
   SetEnvDefault("MOCKTAIL_PASS_ACTIVITY_TO_GAME_SURFACE_PARAMS", "0");
-  SetEnvDefault("MOCKTAIL_SYNC_START_APP_WITH_GAME", "1");
   // APK ASMA publishes queued ready events after the Lua app startup path has
   // run. Keep this inline by default; the detached worker can outlive teardown.
   SetEnvDefault("MOCKTAIL_SEND_APP_READY", "1");
@@ -1508,17 +1457,18 @@ void PrintNativeBypass(const char* name, const char* flag) {
 }
 
 
-// Free counterpart for host-owned allocations. Pointers without the Mocktail
-// alloc header are ignored so native freelist walks do not touch uninit state
-// after constructors are skipped on the host.
-
-
 mocktail::compat::HostAbiExperimentResult g_host_abi_install_result;
 bool g_host_abi_install_attempted = false;
 
 bool HostAbiExperimentRequested() {
   return g_allow_host_abi_bridges.load(std::memory_order_acquire) &&
          !IsDisabled("MOCKTAIL_HOST_ABI_BRIDGES");
+}
+
+// Roblox's own mimalloc is in use exactly when the profile installed.
+bool HostAbiInstalled() {
+  return g_host_abi_install_attempted &&
+         static_cast<bool>(g_host_abi_install_result);
 }
 
 bool InstallActiveHostAbiExperiment(uintptr_t libroblox_base) {
@@ -1540,36 +1490,8 @@ bool InstallActiveHostAbiExperiment(uintptr_t libroblox_base) {
     return false;
   }
 
-  const mocktail::compat::HostAbiBridgeTargets targets{
-      reinterpret_cast<void*>(&mocktail::compat::HostAllocate),
-      reinterpret_cast<void*>(&mocktail::compat::HostReallocate),
-      reinterpret_cast<void*>(&mocktail::compat::HostAlignedAllocate),
-      reinterpret_cast<void*>(&mocktail::compat::HostFree),
-      reinterpret_cast<void*>(&mocktail::compat::HostUsableSize),
-      reinterpret_cast<void*>(&mocktail::compat::HostAllocatorObjectAllocate),
-      reinterpret_cast<void*>(&NullVtableStub),
-  };
-  const char* allocator_bridge_override =
-      std::getenv("MOCKTAIL_HOST_ALLOCATOR_BRIDGES");
-  const mocktail::compat::HostAllocatorStrategy allocator_strategy =
-      profile->ResolveAllocatorStrategy(
-          allocator_bridge_override != nullptr,
-          IsEnabled("MOCKTAIL_HOST_ALLOCATOR_BRIDGES"));
-  const bool install_allocator_bridges =
-      allocator_strategy ==
-      mocktail::compat::HostAllocatorStrategy::kHostBridges;
-  const mocktail::compat::HostAbiExperimentOptions options{
-      install_allocator_bridges,
-      install_allocator_bridges &&
-          !IsDisabled("MOCKTAIL_HOST_ALLOCATOR_OBJECT"),
-      install_allocator_bridges && !IsDisabled("MOCKTAIL_HOST_EMPTY_STRING"),
-      install_allocator_bridges &&
-          !IsDisabled("MOCKTAIL_HOST_ALLOC_ARENA_INIT"),
-      install_allocator_bridges &&
-          !IsDisabled("MOCKTAIL_HOST_JNI_SINGLETON_SEED"),
-  };
-  g_host_abi_install_result = mocktail::compat::InstallHostAbiExperiment(
-      libroblox_base, *profile, targets, options);
+  g_host_abi_install_result =
+      mocktail::compat::InstallHostAbiExperiment(libroblox_base, *profile);
   return static_cast<bool>(g_host_abi_install_result);
 }
 
@@ -1584,9 +1506,6 @@ bool InitializeActiveHostAbiThread() {
   }
   return mocktail::compat::InitializeHostAbiThread(g_libroblox_base, *profile);
 }
-
-
-static uintptr_t NullVtableStub() { return 0; }
 
 bool OffsetListContains(const char* skip_list, uintptr_t offset) {
   if (skip_list == nullptr || *skip_list == '\0') {
@@ -1640,9 +1559,9 @@ extern "C" int mocktail_recover_stack_chk_fail() {
     siglongjmp(g_post_client_settings_jmp_buf, 1);
   }
   const char msg[] =
-      "  [patch] stack check bridge had no active recovery target\n";
+      "[FATAL] Roblox overwrote its own stack; stopping before it is used\n";
   write(2, msg, sizeof(msg) - 1);
-  return 0;
+  std::abort();
 }
 
 bool IndexRangeListContains(const char* range_list, size_t index) {
@@ -1692,24 +1611,16 @@ bool IndexRangeListContains(const char* range_list, size_t index) {
 // Constructors run once per libroblox load and nothing sets these variables
 // in between, so read them once instead of walking environ per constructor.
 struct LibRobloxConstructorEnv {
-  const char* policy;
   const char* skip_offsets;
   const char* skip_index_ranges;
-  const char* allow_index_ranges;
   bool trace;
-  bool run_constructors;
-  bool quarantine_disabled;
 };
 
 const LibRobloxConstructorEnv& LibRobloxConstructorEnvironment() {
   static const LibRobloxConstructorEnv env{
-      std::getenv("MOCKTAIL_LIBROBLOX_CTOR_POLICY"),
       std::getenv("MOCKTAIL_SKIP_LIBROBLOX_CTOR_OFFSETS"),
       std::getenv("MOCKTAIL_SKIP_LIBROBLOX_CTOR_INDEX_RANGES"),
-      std::getenv("MOCKTAIL_ALLOW_LIBROBLOX_CTOR_INDEX_RANGES"),
       LibRobloxConstructorTraceEnabled(),
-      IsEnabled("MOCKTAIL_RUN_LIBROBLOX_CTORS"),
-      IsDisabled("MOCKTAIL_QUARANTINE_LIBROBLOX_UNSAFE_CTORS"),
   };
   return env;
 }
@@ -1724,12 +1635,6 @@ bool LibRobloxConstructorIndexSkipped(size_t index) {
       LibRobloxConstructorEnvironment().skip_index_ranges, index);
 }
 
-bool LibRobloxConstructorIndexAllowed(size_t index) {
-  return IndexRangeListContains(
-      LibRobloxConstructorEnvironment().allow_index_ranges, index);
-}
-
-
 static size_t g_current_ctor_index = 0;
 static std::vector<uintptr_t> g_original_ctors;
 static uintptr_t g_libroblox_base_static = 0;
@@ -1737,39 +1642,8 @@ static size_t g_libroblox_ctor_start_index = 0;
 static size_t g_libroblox_ctor_end_index = 0;
 static size_t g_libroblox_ctor_executed_count = 0;
 static size_t g_libroblox_ctor_skipped_range_count = 0;
-static size_t g_libroblox_ctor_skipped_default_count = 0;
 static size_t g_libroblox_ctor_skipped_index_count = 0;
 static size_t g_libroblox_ctor_skipped_env_count = 0;
-
-
-
-bool LibRobloxConstructorDefaultQuarantineEnabled() {
-  // The Build-ID profile already supplies the final allowlisted range.
-  // Applying the legacy "only index 0" quarantine on top would contradict it.
-  if (g_allow_host_constructor_replay.load(std::memory_order_acquire)) {
-    return false;
-  }
-  const LibRobloxConstructorEnv& env = LibRobloxConstructorEnvironment();
-  if (!env.run_constructors || env.quarantine_disabled) {
-    return false;
-  }
-  const char* policy = env.policy;
-  if (policy != nullptr && (std::strcmp(policy, "all") == 0 ||
-                            std::strcmp(policy, "unsafe") == 0)) {
-    return false;
-  }
-  return true;
-}
-
-bool LibRobloxConstructorDefaultQuarantineSkipped(size_t index) {
-  if (!LibRobloxConstructorDefaultQuarantineEnabled()) {
-    return false;
-  }
-  if (index == 0 || LibRobloxConstructorIndexAllowed(index)) {
-    return false;
-  }
-  return true;
-}
 
 size_t GetCtorIndexEnv(const char* name, size_t default_value,
                        size_t max_value) {
@@ -1787,7 +1661,6 @@ void MaybePrintLibRobloxConstructorSummary(size_t idx) {
   std::cout << "  [ctor] Summary: executed="
             << g_libroblox_ctor_executed_count
             << " skipped_by_range=" << g_libroblox_ctor_skipped_range_count
-            << " skipped_by_default=" << g_libroblox_ctor_skipped_default_count
             << " skipped_by_index=" << g_libroblox_ctor_skipped_index_count
             << " skipped_by_env=" << g_libroblox_ctor_skipped_env_count
             << '\n'
@@ -1821,29 +1694,14 @@ extern "C" void MocktailConstructorWrapper() {
   }
   const mocktail::compat::HostAbiProfile* active_host_profile =
       g_active_host_abi_profile.load(std::memory_order_acquire);
-  const bool use_native_mimalloc =
-      g_host_abi_install_attempted &&
-      g_host_abi_install_result.uses_native_mimalloc;
+  const bool use_native_mimalloc = HostAbiInstalled();
   if (g_allow_host_constructor_replay.load(std::memory_order_acquire) &&
       active_host_profile != nullptr &&
-      !(use_native_mimalloc
-            ? active_host_profile->AllowsNativeMimallocConstructor(idx)
-            : active_host_profile->AllowsConstructor(idx))) {
+      !active_host_profile->AllowsNativeMimallocConstructor(idx)) {
     ++g_libroblox_ctor_skipped_range_count;
     if (trace_constructor) {
-      std::cout << "  [ctor] [" << idx << "] Skipped by typed "
-                << (use_native_mimalloc ? "native Mimalloc" : "host bridge")
-                << " run ranges.\n"
-                << std::flush;
-    }
-    MaybePrintLibRobloxConstructorSummary(idx);
-    return;
-  }
-  if (LibRobloxConstructorDefaultQuarantineSkipped(idx)) {
-    ++g_libroblox_ctor_skipped_default_count;
-    if (trace_constructor) {
       std::cout << "  [ctor] [" << idx
-                << "] Skipped by default unsafe ctor quarantine.\n"
+                << "] Skipped by typed native Mimalloc run ranges.\n"
                 << std::flush;
     }
     MaybePrintLibRobloxConstructorSummary(idx);
@@ -2140,25 +1998,6 @@ void InstallCursorHooks(uintptr_t base) {
   }
 }
 
-// Must run before any libroblox code does: it patches the texture load.
-void InstallSkyHook(uintptr_t base) {
-  const std::filesystem::path overlay = ActiveAssetOverlayDir();
-  mocktail::runtime::SkyReplacements replace;
-  replace.faces = mocktail::runtime::OverlayHasCustomSky(overlay);
-  replace.sun = mocktail::runtime::OverlayHasSkyBody(overlay, "sun");
-  replace.moon = mocktail::runtime::OverlayHasSkyBody(overlay, "moon");
-  if (!replace.faces && !replace.sun && !replace.moon) {
-    return;
-  }
-  std::string error;
-  if (!mocktail::runtime::InstallRobloxSkyHook(base, replace, &error)) {
-    std::cerr << "  [sky] custom sky unavailable for this Roblox version, "
-                 "games keep their own skies: "
-              << error << '\n'
-              << std::flush;
-  }
-}
-
 void InstallHttpFailureBodyHook(uintptr_t base) {
   std::string error;
   if (!mocktail::runtime::InstallRobloxHttpFailureBodyHook(base, &error)) {
@@ -2178,7 +2017,6 @@ extern "C" void mocktail_before_soinfo_constructors(const char* realpath,
 
   g_libroblox_base = base;
   InstallCursorHooks(base);
-  InstallSkyHook(base);
   InstallHttpFailureBodyHook(base);
   DisableOverlaidAssetMappings(base);
   g_mocktail_abort_libroblox_base = base;
@@ -2194,15 +2032,12 @@ extern "C" void mocktail_before_soinfo_constructors(const char* realpath,
     return;
   }
 
+  const char* skip_constructors = std::getenv("MOCKTAIL_SKIP_LIBROBLOX_CTORS");
   const bool force_run_ctors =
-      (std::getenv("MOCKTAIL_SKIP_LIBROBLOX_CTORS") != nullptr &&
-       std::strcmp(std::getenv("MOCKTAIL_SKIP_LIBROBLOX_CTORS"), "0") == 0) ||
-      IsEnabled("MOCKTAIL_RUN_LIBROBLOX_CTORS");
+      skip_constructors != nullptr && std::strcmp(skip_constructors, "0") == 0;
   const bool want_light_wrap =
       IsEnabled("MOCKTAIL_WRAP_LIBROBLOX_CTORS") || force_run_ctors;
-  const bool use_native_mimalloc =
-      g_host_abi_install_attempted &&
-      g_host_abi_install_result.uses_native_mimalloc;
+  const bool use_native_mimalloc = HostAbiInstalled();
   mocktail::compat::NativeThreadInitializer thread_initializer = nullptr;
   if (use_native_mimalloc && host_abi != nullptr &&
       host_abi->data_seeds.allocator_thread_initializer != 0) {
@@ -2220,10 +2055,8 @@ extern "C" void mocktail_before_soinfo_constructors(const char* realpath,
   }
   libc_shim::ConfigureGuestAllocator(guest_allocator);
   const bool has_selected_constructor_ranges =
-      host_abi != nullptr &&
-      (use_native_mimalloc
-           ? host_abi->HasValidNativeMimallocConstructorRanges()
-           : host_abi->HasValidConstructorRanges());
+      use_native_mimalloc && host_abi != nullptr &&
+      host_abi->HasValidNativeMimallocConstructorRanges();
   const bool have_init_array =
       g_allow_host_constructor_replay.load(std::memory_order_acquire) &&
       HostAbiExperimentRequested() &&
@@ -2239,28 +2072,15 @@ extern "C" void mocktail_before_soinfo_constructors(const char* realpath,
   g_current_ctor_index = 0;
   g_libroblox_ctor_executed_count = 0;
   g_libroblox_ctor_skipped_range_count = 0;
-  g_libroblox_ctor_skipped_default_count = 0;
   g_libroblox_ctor_skipped_index_count = 0;
   g_libroblox_ctor_skipped_env_count = 0;
 
-  size_t kCtorCount = 0;
-  uintptr_t init_array_offset = 0;
-  if (have_init_array) {
-    init_array_offset = host_abi->init_array_offset;
-    kCtorCount = host_abi->init_array_count;
-  }
+  const size_t kCtorCount = host_abi->init_array_count;
+  const uintptr_t init_array_offset = host_abi->init_array_offset;
   const size_t profile_ctor_start =
-      have_init_array
-          ? (use_native_mimalloc
-                 ? host_abi->NativeMimallocConstructorRangeBegin()
-                 : host_abi->ConstructorRangeBegin())
-          : 0;
+      host_abi->NativeMimallocConstructorRangeBegin();
   const size_t profile_ctor_end =
-      have_init_array
-          ? (use_native_mimalloc
-                 ? host_abi->NativeMimallocConstructorRangeEndExclusive()
-                 : host_abi->ConstructorRangeEndExclusive())
-          : kCtorCount;
+      host_abi->NativeMimallocConstructorRangeEndExclusive();
   g_libroblox_ctor_start_index = std::max(
       profile_ctor_start,
       GetCtorIndexEnv("MOCKTAIL_LIBROBLOX_CTOR_START_INDEX",
@@ -2279,30 +2099,15 @@ extern "C" void mocktail_before_soinfo_constructors(const char* realpath,
   if (g_libroblox_ctor_end_index < g_libroblox_ctor_start_index) {
     g_libroblox_ctor_end_index = g_libroblox_ctor_start_index;
   }
-  uintptr_t* init_array =
-      reinterpret_cast<uintptr_t*>(base + init_array_offset);
-
-  long ctor_page_size = sysconf(_SC_PAGESIZE);
-  if (ctor_page_size > 0) {
-    uintptr_t addr = reinterpret_cast<uintptr_t>(init_array);
-    uintptr_t page = addr & ~(static_cast<uintptr_t>(ctor_page_size) - 1);
-    const size_t span =
-        (kCtorCount * sizeof(uintptr_t)) + static_cast<size_t>(ctor_page_size);
-    mprotect(reinterpret_cast<void*>(page), span, PROT_READ | PROT_WRITE);
-  }
-
-  g_original_ctors.clear();
-  g_original_ctors.reserve(kCtorCount);
-  for (size_t i = 0; i < kCtorCount; ++i) {
-    g_original_ctors.push_back(init_array[i]);
-    init_array[i] = reinterpret_cast<uintptr_t>(MocktailConstructorWrapper);
-  }
-  std::cout << "  [compat] wrapping .init_array @+0x" << std::hex
+  const uintptr_t* init_array =
+      reinterpret_cast<const uintptr_t*>(base + init_array_offset);
+  g_original_ctors.assign(init_array, init_array + kCtorCount);
+  std::cout << "  [compat] copied .init_array @+0x" << std::hex
             << init_array_offset << std::dec << " count=" << kCtorCount
             << '\n'
             << std::flush;
-  std::cout << "  [compat] Wrapped " << kCtorCount
-            << " constructors for typed replay"
+  std::cout << "  [compat] Replaying " << kCtorCount
+            << " constructors from the copy"
             << (LibRobloxConstructorTraceEnabled() ? " with trace" : "")
             << '\n'
             << std::flush;
@@ -2310,21 +2115,21 @@ extern "C" void mocktail_before_soinfo_constructors(const char* realpath,
             << g_libroblox_ctor_start_index << ", "
             << g_libroblox_ctor_end_index << ")\n"
             << std::flush;
-  if (use_native_mimalloc) {
-    std::cout << "  [ctor] Native mimalloc integration probe selected; "
-                 "host allocator bridges are disabled\n"
-              << std::flush;
-  }
-  if (LibRobloxConstructorDefaultQuarantineEnabled()) {
-    std::cout
-        << "  [ctor] Default unsafe ctor quarantine enabled: only index 0 "
-           "runs unless MOCKTAIL_ALLOW_LIBROBLOX_CTOR_INDEX_RANGES allows more\n"
-        << std::flush;
-  } else {
-    std::cout << "  [ctor] Default unsafe ctor quarantine disabled\n"
-              << std::flush;
-  }
+  std::cout << "  [ctor] Native mimalloc integration probe selected; "
+               "host allocator bridges are disabled\n"
+            << std::flush;
+}
 
+// Runs the copy taken before the linker's pass, through the wrapper's index
+// filter; true when it ran, so the linker skips Roblox's untouched table.
+static bool RunCopiedLibRobloxConstructors() {
+  if (g_original_ctors.empty()) {
+    return false;
+  }
+  while (g_current_ctor_index < g_original_ctors.size()) {
+    MocktailConstructorWrapper();
+  }
+  return true;
 }
 
 extern "C" bool mocktail_should_skip_soinfo_constructors(const char* realpath) {
@@ -2358,7 +2163,7 @@ extern "C" bool mocktail_should_skip_soinfo_constructors(const char* realpath) {
       std::cout << "  [compat] running libroblox static constructors "
                    "(MOCKTAIL_SKIP_LIBROBLOX_CTORS=0)\n"
                 << std::flush;
-      return false;
+      return RunCopiedLibRobloxConstructors();
     }
     std::cout << "  [compat] skipping libroblox static constructors "
                  "(MOCKTAIL_SKIP_LIBROBLOX_CTORS)\n"
@@ -2371,20 +2176,13 @@ extern "C" bool mocktail_should_skip_soinfo_constructors(const char* realpath) {
     std::cout << "  [compat] running libroblox static constructors "
                  "(MOCKTAIL_RUN_LIBROBLOX_CTORS)\n"
               << std::flush;
-    return false;
+    return RunCopiedLibRobloxConstructors();
   }
 
-  if (typed_replay_allowed) {
-    std::cout
-        << "  [compat] skipping libroblox static constructors for host load "
-           "(set MOCKTAIL_SKIP_LIBROBLOX_CTORS=0 to force native .init_array)\n"
-        << std::flush;
-    return true;
-  }
-
-  std::cout << "  [patch] skipping libroblox static constructors"
-            << " (set MOCKTAIL_RUN_LIBROBLOX_CTORS=1 to enable)\n"
-            << std::flush;
+  std::cout
+      << "  [compat] skipping libroblox static constructors for host load "
+         "(set MOCKTAIL_SKIP_LIBROBLOX_CTORS=0 to force native .init_array)\n"
+      << std::flush;
   return true;
 }
 
@@ -2509,31 +2307,19 @@ void ApplyAuthStartupDefaults(bool credential_available,
   }
 }
 
-std::string ResolveClientSettingsJson() {
-  mocktail::services::ClientSettingsOptions options;
-  options.explicit_json =
-      GetEnvString("MOCKTAIL_CLIENT_SETTINGS_JSON", "");
-  options.explicit_file =
-      GetEnvString("MOCKTAIL_CLIENT_SETTINGS_JSON_FILE", "");
-  options.use_bundled = IsEnabled("MOCKTAIL_USE_BUNDLED_CLIENT_SETTINGS");
-  options.sober_mode = IsEnabled("MOCKTAIL_SOBER_MODE");
-  options.fetch = IsEnabled("MOCKTAIL_FETCH_CLIENT_SETTINGS");
-  options.auto_update =
-      !IsDisabled("MOCKTAIL_CLIENT_SETTINGS_AUTO_UPDATE");
-  options.application =
-      GetEnvString("MOCKTAIL_CLIENT_SETTINGS_APP", "GoogleAndroidApp");
-  options.url = GetEnvString("MOCKTAIL_CLIENT_SETTINGS_URL", "");
-  options.cache_file = GetEnvString(
-      "MOCKTAIL_CLIENT_SETTINGS_CACHE_FILE",
-      (MocktailCacheRoot() + "/clientsettings/" + options.application +
-       ".json")
-          .c_str());
-
-  static mocktail::services::CurlHttpClient http_client;
-  static mocktail::services::ClientSettingsService settings_service(
-      http_client);
-  const mocktail::services::ClientSettingsResult result =
-      settings_service.Resolve(options);
+std::string ResolveClientSettingsJson(
+    const std::optional<mocktail::services::ClientSettingsResult>& resolved) {
+  const mocktail::services::ClientSettingsOptions options =
+      mocktail::services::ClientSettingsOptionsFromEnvironment(
+          mocktail::runtime::ProcessEnvironment{}, MocktailCacheRoot());
+  mocktail::services::ClientSettingsResult result;
+  if (resolved.has_value()) {
+    result = *resolved;
+  } else {
+    mocktail::services::CurlHttpClient http_client;
+    result = mocktail::services::ClientSettingsService(http_client)
+                 .Resolve(options);
+  }
 
   using mocktail::services::ClientSettingsSource;
   switch (result.source) {
@@ -2554,7 +2340,11 @@ std::string ResolveClientSettingsJson() {
       break;
     case ClientSettingsSource::kDownloaded:
       std::cout << "  [settings] flags "
-                << (result.cache_updated ? "updated" : "unchanged") << '\n';
+                << (result.cache_updated ? "updated" : "unchanged")
+                << " (downloaded)\n";
+      break;
+    case ClientSettingsSource::kNotModified:
+      std::cout << "  [settings] flags unchanged\n";
       break;
     case ClientSettingsSource::kCache:
       if (!result.error.empty()) {
@@ -2577,8 +2367,10 @@ std::string ResolveClientSettingsJson() {
   return result.json;
 }
 
-jstring NewClientSettingsString(JNIEnv* env) {
-  std::string content = ResolveClientSettingsJson();
+jstring NewClientSettingsString(
+    JNIEnv* env,
+    const std::optional<mocktail::services::ClientSettingsResult>& resolved) {
+  std::string content = ResolveClientSettingsJson(resolved);
   return env->NewStringUTF(content.c_str());
 }
 
@@ -2847,7 +2639,8 @@ jobject BuildAppBridgeInitParams(JNIEnv* env, jstring client_settings,
   SetStringField(env, params, "userAgent", user_agent.c_str());
   SetBooleanField(env, params, "isTablet", JNI_FALSE);
   SetBooleanField(env, params, "isPotato", JNI_FALSE);
-  SetBooleanField(env, params, "isVrDevice", JNI_FALSE);
+  SetBooleanField(env, params, "isVrDevice",
+                  IsEnabled("MOCKTAIL_VR_ENABLED") ? JNI_TRUE : JNI_FALSE);
   SetStringField(env, params, "buildVariant", "googleProdRelease");
   SetObjectField(env, params, "vrContext", "Landroid/app/Activity;",
                  activity);
@@ -3207,6 +3000,29 @@ jobject BuildConfiguration(JNIEnv* env) {
   return jnivm::CreateAndroidConfiguration(env);
 }
 
+struct AndroidDirectories {
+  std::string data;
+  std::string files;
+  std::string cache;
+};
+
+AndroidDirectories ResolveAndroidDirectories() {
+  const std::string data_root = SoberDataRoot();
+  return {
+      GetEnvStringDefaultPath(
+          "MOCKTAIL_ANDROID_DATA_DIR",
+          DefaultSoberAwarePath(data_root.c_str(),
+                                "/data/user/0/com.roblox.client")),
+      GetEnvStringDefaultPath(
+          "MOCKTAIL_ANDROID_FILES_DIR",
+          DefaultSoberAwarePath((data_root + "/files").c_str(),
+                                "/data/user/0/com.roblox.client/files")),
+      GetEnvStringDefaultPath(
+          "MOCKTAIL_ANDROID_CACHE_DIR",
+          DefaultSoberAwarePath((SoberCacheRoot() + "/cache").c_str(),
+                                "/data/user/0/com.roblox.client/cache"))};
+}
+
 void ConfigureNativeSettings(JNIEnv* env, jclass settings_class,
                              const EngineStartupContext* context) {
   if (!env || !settings_class || !context) {
@@ -3215,22 +3031,11 @@ void ConfigureNativeSettings(JNIEnv* env, jclass settings_class,
 
   const std::string sober_data_root = SoberDataRoot();
   const std::string sober_cache_root = SoberCacheRoot();
-  std::string data_dir = GetEnvStringDefaultPath(
-      "MOCKTAIL_ANDROID_DATA_DIR",
-      DefaultSoberAwarePath(sober_data_root.c_str(),
-                            "/data/user/0/com.roblox.client"));
-  std::string files_dir = GetEnvStringDefaultPath(
-      "MOCKTAIL_ANDROID_FILES_DIR",
-      DefaultSoberAwarePath((sober_data_root + "/files").c_str(),
-                            "/data/user/0/com.roblox.client/files"));
+  const auto [data_dir, files_dir, cache_dir] = ResolveAndroidDirectories();
   std::string settings_cache_dir = GetEnvStringDefaultPath(
       "MOCKTAIL_ANDROID_SETTINGS_CACHE_DIR",
       DefaultSoberAwarePath(sober_cache_root.c_str(),
                             "/data/user/0/com.roblox.client"));
-  std::string cache_dir = GetEnvStringDefaultPath(
-      "MOCKTAIL_ANDROID_CACHE_DIR",
-      DefaultSoberAwarePath((sober_cache_root + "/cache").c_str(),
-                            "/data/user/0/com.roblox.client/cache"));
   std::string external_base = GetEnvStringDefaultPath(
       "MOCKTAIL_ANDROID_EXTERNAL_BASE_DIR",
       DefaultSoberAwarePath((sober_data_root + "/sdcard/Android/data/"
@@ -3349,18 +3154,14 @@ void ConfigureNativeSettings(JNIEnv* env, jclass settings_class,
   jstring advertising_id_string = env->NewStringUTF(advertising_id.c_str());
   jstring googleplay_string = env->NewStringUTF("googleplay");
   jstring user_id_string = env->NewStringUTF(account_user_id.c_str());
-  auto run_native_setting = [](const char* /*name*/, auto call) { call(); };
 
   if (context->native_set_http_client_proxy &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_HTTP_CLIENT_PROXY", false)) {
     std::cout << "  [engine] NativeSettings httpClientProxy host="
               << http_proxy_host << " port=" << http_proxy_port << '\n'
               << std::flush;
-    run_native_setting("httpClientProxy", [&]() {
-      context->native_set_http_client_proxy(env, settings_class,
-                                            http_proxy_host_string,
-                                            http_proxy_port);
-    });
+    context->native_set_http_client_proxy(
+        env, settings_class, http_proxy_host_string, http_proxy_port);
   }
   if (context->native_set_exception_reason_filename &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_EXCEPTION_REASON_FILENAME",
@@ -3368,101 +3169,73 @@ void ConfigureNativeSettings(JNIEnv* env, jclass settings_class,
     std::cout << "  [engine] NativeSettings exceptionReasonFilename="
               << exception_reason_filename << '\n'
               << std::flush;
-    run_native_setting("exceptionReasonFilename", [&]() {
-      context->native_set_exception_reason_filename(
-          env, settings_class, exception_reason_filename_string);
-    });
+    context->native_set_exception_reason_filename(
+        env, settings_class, exception_reason_filename_string);
   }
   if (context->native_set_base_url &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_BASE_URL", true)) {
     std::cout << "  [engine] NativeSettings baseUrl=" << base_url
               << " apiUrl=" << api_url << '\n' << std::flush;
-    run_native_setting("baseUrl", [&]() {
-      context->native_set_base_url(env, settings_class, base_url_string,
-                                   api_url_string);
-    });
+    context->native_set_base_url(env, settings_class, base_url_string,
+                                 api_url_string);
   }
   if (context->native_set_roblox_channel &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_ROBLOX_CHANNEL", true)) {
     std::cout << "  [engine] NativeSettings robloxChannel=" << roblox_channel
               << '\n'
               << std::flush;
-    run_native_setting("robloxChannel", [&]() {
-      context->native_set_roblox_channel(env, settings_class,
-                                         roblox_channel_string);
-    });
+    context->native_set_roblox_channel(env, settings_class,
+                                       roblox_channel_string);
   }
   if (context->native_override_channel_platform_name &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_OVERRIDE_CHANNEL_PLATFORM_NAME",
                            true)) {
     std::cout << "  [engine] NativeSettings channelPlatformName="
               << channel_platform_name << '\n' << std::flush;
-    run_native_setting("channelPlatformName", [&]() {
-      context->native_override_channel_platform_name(
-          env, settings_class, channel_platform_name_string);
-    });
+    context->native_override_channel_platform_name(
+        env, settings_class, channel_platform_name_string);
   }
   if (context->native_set_roblox_version &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_ROBLOX_VERSION", true)) {
     std::cout << "  [engine] NativeSettings robloxVersion=" << roblox_version
               << '\n' << std::flush;
-    run_native_setting("robloxVersion", [&]() {
-      context->native_set_roblox_version(env, settings_class,
-                                         roblox_version_string);
-    });
+    context->native_set_roblox_version(env, settings_class,
+                                       roblox_version_string);
   }
   if (context->native_set_device_info &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_DEVICE_INFO", true)) {
     std::cout << "  [engine] NativeSettings deviceInfo\n" << std::flush;
     jobject device_params = BuildDeviceParams(env);
-    run_native_setting("deviceInfo", [&]() {
-      context->native_set_device_info(env, settings_class, device_params);
-    });
+    context->native_set_device_info(env, settings_class, device_params);
   }
 
   if (ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_BASE_DATA_DIRS", true)) {
-    run_native_setting("baseDataDirectories", [&]() {
-      context->native_set_base_data_directories(env, settings_class,
-                                                data_dir_string,
-                                                external_base_string);
-    });
+    context->native_set_base_data_directories(
+        env, settings_class, data_dir_string, external_base_string);
   }
   if (ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_CACHE_DIR", true)) {
-    run_native_setting("cacheDirectory", [&]() {
-      context->native_set_cache_directory(env, settings_class,
-                                          settings_cache_dir_string);
-    });
+    context->native_set_cache_directory(env, settings_class,
+                                        settings_cache_dir_string);
   }
   if (ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_FILES_DIR", true)) {
-    run_native_setting("filesDirectory", [&]() {
-      context->native_set_files_directory(env, settings_class,
-                                          files_dir_string);
-    });
+    context->native_set_files_directory(env, settings_class, files_dir_string);
   }
   if (ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_EXTERNAL_DIR", true)) {
-    run_native_setting("externalDirectory", [&]() {
-      context->native_set_external_directory(env, settings_class,
-                                             external_dir_string);
-    });
+    context->native_set_external_directory(env, settings_class,
+                                           external_dir_string);
   }
   if (ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_PREFERENCES_FILE", true)) {
-    run_native_setting("preferencesFile", [&]() {
-      context->native_set_preferences_file(env, settings_class,
-                                           preferences_file_string);
-    });
+    context->native_set_preferences_file(env, settings_class,
+                                         preferences_file_string);
   }
   if (ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_DEFAULT_POLICY_FILE", false)) {
-    run_native_setting("defaultPolicyFile", [&]() {
-      context->native_set_default_app_policy_file(env, settings_class,
-                                                  default_policy_file_string);
-    });
+    context->native_set_default_app_policy_file(env, settings_class,
+                                                default_policy_file_string);
   }
   if (context->native_init_fast_log &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_INIT_FAST_LOG", true)) {
     std::cout << "  [engine] NativeSettings initFastLog\n" << std::flush;
-    run_native_setting("initFastLog", [&]() {
-      context->native_init_fast_log(env, settings_class);
-    });
+    context->native_init_fast_log(env, settings_class);
   }
 
   jclass cookie_manager_class = nullptr;
@@ -3506,16 +3279,16 @@ void ConfigureNativeSettings(JNIEnv* env, jclass settings_class,
               << std::flush;
   }
 
-  if (context->native_set_multiple_cookies && !roblox_cookies.empty() &&
+  // Signed out, these still carry the BrowserTracker cookie Roblox requires
+  // once the user signs in.
+  if (context->native_set_multiple_cookies && startup_cookies != nullptr &&
+      !startup_cookies->view().empty() &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_MULTIPLE_COOKIES", true)) {
     std::cout << "  [engine] NativeSettings multipleCookies base="
-              << cookie_base_url << " bytes=" << roblox_cookies.size() << '\n'
+              << cookie_base_url << " bytes=" << startup_cookies->size() << '\n'
               << std::flush;
-    run_native_setting("multipleCookies", [&]() {
-      context->native_set_multiple_cookies(env, settings_class,
-                                           cookie_base_url_string,
-                                           roblox_cookies_string);
-    });
+    context->native_set_multiple_cookies(
+        env, settings_class, cookie_base_url_string, roblox_cookies_string);
     std::cout << "  [engine] NativeSettings multipleCookies returned\n"
               << std::flush;
   }
@@ -3524,19 +3297,15 @@ void ConfigureNativeSettings(JNIEnv* env, jclass settings_class,
     std::cout << "  [engine] NativeSettings platformHeaders androidId="
               << android_id << '\n'
               << std::flush;
-    run_native_setting("platformHeaders", [&]() {
-      context->native_set_platform_headers_with_idfa(
-          env, settings_class, android_id_string, googleplay_string,
-          advertising_id_string);
-    });
+    context->native_set_platform_headers_with_idfa(
+        env, settings_class, android_id_string, googleplay_string,
+        advertising_id_string);
   }
   if (context->native_set_user_id &&
       ShouldRunStartupStep("MOCKTAIL_NATIVE_SET_USER_ID", false)) {
     std::cout << "  [engine] NativeSettings userId=" << account_user_id << '\n'
               << std::flush;
-    run_native_setting("userId", [&]() {
-      context->native_set_user_id(env, settings_class, user_id_string);
-    });
+    context->native_set_user_id(env, settings_class, user_id_string);
   }
   mocktail::runtime::SecurelyClearString(&cookie_manager_cookies);
 }
@@ -3545,20 +3314,7 @@ void ConfigureLocalStorage(JNIEnv* env, const EngineStartupContext* context) {
   if (!env || !context) {
     return;
   }
-  const std::string sober_data_root = SoberDataRoot();
-  const std::string sober_cache_root = SoberCacheRoot();
-  std::string data_dir = GetEnvStringDefaultPath(
-      "MOCKTAIL_ANDROID_DATA_DIR",
-      DefaultSoberAwarePath(sober_data_root.c_str(),
-                            "/data/user/0/com.roblox.client"));
-  std::string files_dir = GetEnvStringDefaultPath(
-      "MOCKTAIL_ANDROID_FILES_DIR",
-      DefaultSoberAwarePath((sober_data_root + "/files").c_str(),
-                            "/data/user/0/com.roblox.client/files"));
-  std::string cache_dir = GetEnvStringDefaultPath(
-      "MOCKTAIL_ANDROID_CACHE_DIR",
-      DefaultSoberAwarePath((sober_cache_root + "/cache").c_str(),
-                            "/data/user/0/com.roblox.client/cache"));
+  const auto [data_dir, files_dir, cache_dir] = ResolveAndroidDirectories();
   EnsureAndroidDirectory(files_dir + "/appData");
   EnsureAndroidDirectory(files_dir + "/appData/LocalStorage");
   EnsureAndroidDirectory(files_dir + "/appData/OTAPatchBackups");
@@ -3939,7 +3695,8 @@ void* EngineStartupThread(void* arg) {
       NewStringFromEnvDefault(env, "MOCKTAIL_ANDROID_ID", "0000000000000000");
   jstring launch_source =
       NewStringFromEnvDefault(env, "MOCKTAIL_LAUNCH_SOURCE", "AppAndroidV");
-  jstring client_settings = NewClientSettingsString(env);
+  jstring client_settings =
+      NewClientSettingsString(env, *context->client_settings);
   jstring client_settings_overrides =
       NewStringFromEnvDefault(env, "MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON",
                               "{}");
@@ -4248,9 +4005,10 @@ void* EngineStartupThread(void* arg) {
     }
   }
 
-  if (!context->run_app_bridge_app_start &&
-      IsEnabled("MOCKTAIL_SET_APP_BRIDGE_NOTIFICATION_LISTENER") &&
-      native_gl_java_class && app_bridge_notification_listener) {
+  const auto set_notification_listener = [&]() {
+    if (!native_gl_java_class || !app_bridge_notification_listener) {
+      return;
+    }
     env = ensure_env();
     std::cout << "  [engine] NativeGLJavaInterface."
               << "setAppBridgeNotificationListener\n"
@@ -4263,6 +4021,11 @@ void* EngineStartupThread(void* arg) {
     std::cout << "  [engine] NativeGLJavaInterface."
               << "setAppBridgeNotificationListener returned\n"
               << std::flush;
+  };
+
+  if (!context->run_app_bridge_app_start &&
+      IsEnabled("MOCKTAIL_SET_APP_BRIDGE_NOTIFICATION_LISTENER")) {
+    set_notification_listener();
   }
 
   if (context->run_app_bridge_app_start &&
@@ -4280,20 +4043,9 @@ void* EngineStartupThread(void* arg) {
                 << "returned\n"
                 << std::flush;
     }
-    if (native_gl_java_class && app_bridge_notification_listener &&
-        ShouldRunStartupStep("MOCKTAIL_SET_APP_BRIDGE_NOTIFICATION_LISTENER",
+    if (ShouldRunStartupStep("MOCKTAIL_SET_APP_BRIDGE_NOTIFICATION_LISTENER",
                              true)) {
-      std::cout << "  [engine] NativeGLJavaInterface."
-                << "setAppBridgeNotificationListener\n"
-                << std::flush;
-      jmethodID set_listener = env->GetStaticMethodID(
-          native_gl_java_class, "setAppBridgeNotificationListener",
-          "(Lcom/roblox/engine/jni/OnAppBridgeNotificationListener;)V");
-      env->CallStaticVoidMethod(native_gl_java_class, set_listener,
-                                app_bridge_notification_listener);
-      std::cout << "  [engine] NativeGLJavaInterface."
-                << "setAppBridgeNotificationListener returned\n"
-                << std::flush;
+      set_notification_listener();
     }
     std::cout << "  [engine] nativeAppBridgeAppStart\n" << std::flush;
     context->native_app_bridge_app_start(
@@ -4513,6 +4265,23 @@ std::cerr << "  [engine] nativeAppBridgeV2InitWithParams recovered\n"
     std::cout << "  [engine] updateAppUISizes returned\n" << std::flush;
   }
 
+  if (context->native_update_mobile_haptics_state) {
+    env = ensure_env();
+    std::cout << "  [engine] NativeGLInterface.nativeUpdateMobileHapticsState\n"
+              << std::flush;
+    const std::string motors_json =
+        mocktail::runtime::RobloxHapticProtocolBridge::GetMotorsJson();
+    jstring motors_str = env->NewStringUTF(motors_json.c_str());
+    if (motors_str != nullptr) {
+      context->native_update_mobile_haptics_state(env, native_gl_class,
+                                                  JNI_TRUE, motors_str);
+      env->DeleteLocalRef(motors_str);
+    }
+    std::cout
+        << "  [engine] NativeGLInterface.nativeUpdateMobileHapticsState returned\n"
+        << std::flush;
+  }
+
   int init_delay_ms = GetEnvInt("MOCKTAIL_APPBRIDGE_INIT_DELAY_MS", 0);
   if (init_delay_ms > 0) {
     std::cout << "  [engine] wait after AppBridge init: " << init_delay_ms
@@ -4521,33 +4290,39 @@ std::cerr << "  [engine] nativeAppBridgeV2InitWithParams recovered\n"
     usleep(static_cast<useconds_t>(init_delay_ms) * 1000);
   }
 
+  const auto start_lua_app_dm = [&](const char* phase, int delay_ms) {
+    if (delay_ms > 0) {
+      std::cout << "  [engine] " << phase << "nativeAppBridgeStartLuaAppDM wait "
+                << delay_ms << " ms\n"
+                << std::flush;
+      usleep(static_cast<useconds_t>(delay_ms) * 1000);
+    }
+    env = ensure_env();
+    if (IsEnabled("MOCKTAIL_TRACE_START_LUA_JNI")) {
+      setenv("MOCKTAIL_JNI_TRACE", "1", 1);
+    }
+    std::cout << "  [engine] " << phase << "nativeAppBridgeStartLuaAppDM\n"
+              << std::flush;
+    if (sigsetjmp(g_start_lua_app_dm_jmp_buf, 1) == 0) {
+      g_start_lua_app_dm_recovery_in_progress = kStage6RecoveryInline;
+      context->native_start_lua_app_dm(env, native_gl_class);
+      g_start_lua_app_dm_recovery_in_progress = kStage6RecoveryInactive;
+    } else {
+      g_start_lua_app_dm_recovery_in_progress = kStage6RecoveryInactive;
+      std::cerr << "  [engine] " << phase
+                << "nativeAppBridgeStartLuaAppDM recovered\n"
+                << std::flush;
+    }
+    std::cout << "  [engine] " << phase
+              << "nativeAppBridgeStartLuaAppDM returned\n"
+              << std::flush;
+  };
+
   if (context->run_start_lua_app_dm && context->native_start_lua_app_dm &&
       !IsEnabled("MOCKTAIL_START_LUA_APP_DM_AFTER_START_APP")) {
     int delay_ms = GetEnvInt("MOCKTAIL_START_LUA_APP_DM_DELAY_MS", 1500);
     if (IsEnabled("MOCKTAIL_START_LUA_APP_DM_INLINE")) {
-      if (delay_ms > 0) {
-        std::cout << "  [engine] nativeAppBridgeStartLuaAppDM wait "
-                  << delay_ms << " ms\n"
-                  << std::flush;
-        usleep(static_cast<useconds_t>(delay_ms) * 1000);
-      }
-      env = ensure_env();
-      if (IsEnabled("MOCKTAIL_TRACE_START_LUA_JNI")) {
-        setenv("MOCKTAIL_JNI_TRACE", "1", 1);
-      }
-      std::cout << "  [engine] nativeAppBridgeStartLuaAppDM\n"
-                << std::flush;
-      if (sigsetjmp(g_start_lua_app_dm_jmp_buf, 1) == 0) {
-            g_start_lua_app_dm_recovery_in_progress = kStage6RecoveryInline;
-        context->native_start_lua_app_dm(env, native_gl_class);
-        g_start_lua_app_dm_recovery_in_progress = kStage6RecoveryInactive;
-      } else {
-        g_start_lua_app_dm_recovery_in_progress = kStage6RecoveryInactive;
-        std::cerr << "  [engine] nativeAppBridgeStartLuaAppDM recovered\n"
-                  << std::flush;
-      }
-      std::cout << "  [engine] nativeAppBridgeStartLuaAppDM returned\n"
-                << std::flush;
+      start_lua_app_dm("", delay_ms);
     } else {
       g_pending_main_thread_start_lua_app_dm =
           context->native_start_lua_app_dm;
@@ -4590,45 +4365,12 @@ std::cerr << "  [engine] nativeAppBridgeV2InitWithParams recovered\n"
     }
   }
 
-	  const bool effective_run_start_app_with_params =
-	      HasEnvValue("MOCKTAIL_STEP_START_APP_WITH_PARAMS")
-	          ? IsEnabled("MOCKTAIL_STEP_START_APP_WITH_PARAMS")
-	          : context->run_start_app_with_params;
-  const bool effective_call_real_start_app_with_params =
-      effective_run_start_app_with_params &&
-      (HasEnvValue("MOCKTAIL_CALL_REAL_APP_BRIDGE_START")
-           ? IsEnabled("MOCKTAIL_CALL_REAL_APP_BRIDGE_START")
-           : context->call_real_start_app_with_params);
-  const bool effective_start_game_with_params =
-      IsEnabled("MOCKTAIL_START_GAME_WITH_PARAM") &&
-      context->game_session_runtime != nullptr;
-  const bool force_inline_start_app_with_params =
-      effective_start_game_with_params &&
-      IsEnabled("MOCKTAIL_SYNC_START_APP_WITH_GAME");
-  if (context->run_start_app_with_params != effective_run_start_app_with_params ||
-      context->call_real_start_app_with_params !=
-          effective_call_real_start_app_with_params) {
-    std::cerr << "  [engine] start-app flags drifted: context_run_start_app_with_params="
-              << (context->run_start_app_with_params ? 1 : 0)
-              << " effective=" << (effective_run_start_app_with_params ? 1 : 0)
-              << " context_call_real_start_app_with_params="
-              << (context->call_real_start_app_with_params ? 1 : 0)
-              << " effective_call_real_start_app_with_params="
-              << (effective_call_real_start_app_with_params ? 1 : 0) << '\n'
-              << std::flush;
-  }
-
-	  if (effective_run_start_app_with_params) {
+  if (context->run_start_app_with_params) {
 	    env = ensure_env();
 	    std::cout << "  [engine] nativeAppBridgeV2StartAppWithParams\n"
 	              << std::flush;
     volatile sig_atomic_t start_app_recovered = 0;
-    if (effective_call_real_start_app_with_params) {
-      if (force_inline_start_app_with_params) {
-        std::cout << "  [engine] forcing inline StartAppWithParams because "
-                     "StartGameWithParam is enabled\n"
-                  << std::flush;
-      }
+    if (context->call_real_start_app_with_params) {
       if (sigsetjmp(g_start_app_with_params_jmp_buf, 1) == 0) {
             g_start_app_with_params_recovery_in_progress =
             kStage6RecoveryInline;
@@ -4655,7 +4397,7 @@ std::cerr << "  [engine] nativeAppBridgeV2InitWithParams recovered\n"
 	          << std::flush;
 	      pthread_exit(nullptr);
 	    }
-	    if (effective_call_real_start_app_with_params &&
+	    if (context->call_real_start_app_with_params &&
 	        context->game_session_runtime == nullptr) {
 	      RetainGuestLuaAppRestartInputs(
 	          env, native_gl_class, app_params, surface, is_headless,
@@ -4667,31 +4409,8 @@ std::cerr << "  [engine] nativeAppBridgeV2InitWithParams recovered\n"
 
   if (IsEnabled("MOCKTAIL_START_LUA_APP_DM_AFTER_START_APP") &&
       context->run_start_lua_app_dm && context->native_start_lua_app_dm) {
-    int delay_ms = GetEnvInt("MOCKTAIL_START_LUA_APP_DM_DELAY_MS", 0);
-    if (delay_ms > 0) {
-      std::cout << "  [engine] post-StartApp nativeAppBridgeStartLuaAppDM wait "
-                << delay_ms << " ms\n"
-                << std::flush;
-      usleep(static_cast<useconds_t>(delay_ms) * 1000);
-    }
-    env = ensure_env();
-    if (IsEnabled("MOCKTAIL_TRACE_START_LUA_JNI")) {
-      setenv("MOCKTAIL_JNI_TRACE", "1", 1);
-    }
-    std::cout << "  [engine] post-StartApp nativeAppBridgeStartLuaAppDM\n"
-              << std::flush;
-    if (sigsetjmp(g_start_lua_app_dm_jmp_buf, 1) == 0) {
-        g_start_lua_app_dm_recovery_in_progress = kStage6RecoveryInline;
-      context->native_start_lua_app_dm(env, native_gl_class);
-      g_start_lua_app_dm_recovery_in_progress = kStage6RecoveryInactive;
-    } else {
-      g_start_lua_app_dm_recovery_in_progress = kStage6RecoveryInactive;
-      std::cerr
-          << "  [engine] post-StartApp nativeAppBridgeStartLuaAppDM recovered\n"
-          << std::flush;
-    }
-    std::cout << "  [engine] post-StartApp nativeAppBridgeStartLuaAppDM returned\n"
-              << std::flush;
+    start_lua_app_dm("post-StartApp ",
+                     GetEnvInt("MOCKTAIL_START_LUA_APP_DM_DELAY_MS", 0));
   }
 
   if (context->game_session_runtime != nullptr) {
@@ -4775,6 +4494,16 @@ std::cerr << "  [engine] nativeAppBridgeV2InitWithParams recovered\n"
     std::cout
         << "  [engine] nativeAppBridgeV2SendAppEventOnGameLoaded returned\n"
         << std::flush;
+    if (context->native_update_mobile_haptics_state) {
+      const std::string motors_json =
+          mocktail::runtime::RobloxHapticProtocolBridge::GetMotorsJson();
+      jstring motors_str = env->NewStringUTF(motors_json.c_str());
+      if (motors_str != nullptr) {
+        context->native_update_mobile_haptics_state(env, native_gl_class,
+                                                    JNI_TRUE, motors_str);
+        env->DeleteLocalRef(motors_str);
+      }
+    }
   }
 
   int keepalive_ms = GetEnvInt("MOCKTAIL_KEEPALIVE_MS", 0);
@@ -4850,35 +4579,38 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
   if (!runtime_config.headless()) {
     server_info.Start();
   }
+  nightcap::session::ServerHistoryRecorder::Options server_history_options;
+  server_history_options.file =
+      nightcap::session::ServerHistoryFile(CurrentRuntimePaths().state_root());
+  server_history_options.keep =
+      static_cast<std::size_t>(runtime_config.server_history());
+  nightcap::session::ServerHistoryRecorder server_history(
+      std::move(server_history_options));
+  server_history.Start();
+  mocktail::audio::RobloxOutputDeviceBridge::SetInputPickObserver(
+      +[](const std::string& target) {
+        const auto saved = mocktail::runtime::SaveRuntimeConfigString(
+            CurrentRuntimePaths().config_file(), "audio.input_device", target);
+        if (!saved) {
+          std::fprintf(stderr, "  [audio-menu] microphone pick not saved: %s\n",
+                       saved.error.c_str());
+        }
+      });
   nightcap::plugins::NightcapPlugins plugins(
       process_environment, CurrentRuntimePaths().config_root(),
       CurrentRuntimePaths().config_file(), CurrentRuntimePaths().data_root(),
       dependencies.account_identity().user_id, discord_rpc, server_monitor);
-  mocktail::runtime::LuauCodegenMenuSwitch luau_codegen_switch(
-      [&process_environment]() -> std::uint8_t* {
-        if (process_environment.GetOr("MOCKTAIL_LUAU_CODEGEN_MENU_SWITCH",
-                                      "0") != "1") {
-          return nullptr;
-        }
-        const std::uintptr_t base = g_libroblox_base;
-        std::uint8_t* flag = mocktail::runtime::FindFastFlagValue(
-            mocktail::runtime::LoadedImageSegments(base),
-            mocktail::runtime::kLuauCodegenAllFastFlagName);
-        if (flag == nullptr) {
-          std::cerr << "  [luau-codegen] DebugLuauCodegenAll not found; "
-                       "leaving it on in games\n";
-        } else {
-          std::cout << "  [luau-codegen] menus-only switch at +0x" << std::hex
-                    << (reinterpret_cast<std::uintptr_t>(flag) - base)
-                    << std::dec << '\n';
-        }
-        return flag;
-      },
-      plugins.observer(discord_rpc.observer()));
+  const auto presence_observer =
+      plugins.observer(server_history.observer(discord_rpc.observer()));
   const mocktail::runtime::InputCapabilityConfig& input_capabilities =
       runtime_config.input_capabilities();
   if (!runtime_config.frame_rate().valid()) {
     std::cerr << "[FATAL] Invalid MOCKTAIL_FRAME_RATE_LIMIT; expected "
+                 "-1, display, unlimited, or a positive integer\n";
+    return EXIT_FAILURE;
+  }
+  if (!runtime_config.vr_frame_rate().valid()) {
+    std::cerr << "[FATAL] Invalid MOCKTAIL_VR_FRAME_RATE_LIMIT; expected "
                  "-1, display, unlimited, or a positive integer\n";
     return EXIT_FAILURE;
   }
@@ -4953,8 +4685,6 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
       mocktail::compat::FindHostAbiProfile(build_profile.elf_build_id);
   const bool experiment_allowed =
       build_profile.default_allowed || options.allow_unverified_build;
-  g_allow_legacy_binary_patches.store(
-      build_profile.allow_legacy_binary_patches, std::memory_order_release);
   const bool allow_host_abi_bridges =
       build_profile.allow_host_abi_bridges && experiment_allowed &&
       host_abi_profile != nullptr &&
@@ -4984,15 +4714,10 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
       "Roblox/" + build_profile.version_name +
       " (Linux; Android 33; Mocktail)";
   SetEnvDefault("MOCKTAIL_USER_AGENT", default_user_agent.c_str());
-  mocktail::compat::SetLegacyBionicDiagnosticsEnabled(
-      build_profile.allow_legacy_binary_patches);
   std::cout << "  [compat] Roblox " << build_profile.version_name
             << " Build ID " << build_profile.elf_build_id << " ("
             << mocktail::compat::BuildStatusName(build_profile.status) << ")\n";
-  std::cout << "  [compat] legacy binary patches: "
-            << (build_profile.allow_legacy_binary_patches ? "enabled"
-                                                          : "disabled")
-            << '\n';
+  std::cout << "  [compat] legacy binary patches: disabled\n";
   std::cout << "  [compat] Build-ID host ABI profile: "
             << (allow_host_abi_bridges ? "allowed" : "denied")
             << '\n';
@@ -5029,13 +4754,6 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
   }
 #endif
 
-  if (build_profile.allow_legacy_binary_patches) {
-    std::cerr
-        << "[FATAL] Legacy binary patches and signal recovery were removed.\n"
-        << "  Build ID " << build_profile.elf_build_id
-        << " is not supported on this runtime.\n";
-    return EXIT_FAILURE;
-  }
   std::cout << "  [compat] signal-recovery handler disabled for this Build "
                "ID\n";
   const bool is_headless = runtime_config.headless();
@@ -5045,10 +4763,8 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
   }
   PrintStage(1, "Initialising Bionic linker + Pseudo-JVM");
 
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
   ::linker::init();
   std::cout << "  mcpelauncher Bionic linker initialised.\n";
-#endif
 
   auto jni_vm = dependencies.jni_vm();
   if (jni_vm == nullptr) {
@@ -5373,460 +5089,6 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
   }
 
   // Prefer Bionic shims over glibc for guest layouts such as pthread and FILE.
-  static const char* kSymbolsToRegister[] = {
-      // Symbols exported by the Android compatibility stubs.
-      "AAsset_close",
-      "AAsset_getBuffer",
-      "AAsset_getLength",
-      "AAsset_getLength64",
-      "AAsset_getRemainingLength",
-      "AAsset_getRemainingLength64",
-      "AAssetManager_fromJava",
-      "AAssetManager_open",
-      "AAsset_openFileDescriptor",
-      "AAsset_openFileDescriptor64",
-      "AAsset_read",
-      "AAsset_seek",
-      "AAsset_seek64",
-      "AConfiguration_delete",
-      "AConfiguration_fromAssetManager",
-      "AConfiguration_getCountry",
-      "AConfiguration_getLanguage",
-      "AConfiguration_getNavHidden",
-      "AConfiguration_getScreenHeightDp",
-      "AConfiguration_getScreenSize",
-      "AConfiguration_getScreenWidthDp",
-      "AConfiguration_new",
-      "AHardwareBuffer_acquire",
-      "AHardwareBuffer_release",
-      "AImage_delete",
-      "AImage_getHardwareBuffer",
-      "AImage_getTimestamp",
-      "AImageReader_acquireNextImage",
-      "AImageReader_delete",
-      "AImageReader_getWindow",
-      "AImageReader_newWithUsage",
-      "alCreateEngine",
-      "ALooper_acquire",
-      "ALooper_addFd",
-      "ALooper_forThread",
-      "ALooper_pollOnce",
-      "ALooper_prepare",
-      "ALooper_release",
-      "ALooper_removeFd",
-      "AMediaCodec_configure",
-      "AMediaCodec_createCodecByName",
-      "AMediaCodec_createDecoderByType",
-      "AMediaCodec_createEncoderByType",
-      "AMediaCodec_delete",
-      "AMediaCodec_dequeueInputBuffer",
-      "AMediaCodec_dequeueOutputBuffer",
-      "AMediaCodec_flush",
-      "AMediaCodec_getInputBuffer",
-      "AMediaCodec_getOutputBuffer",
-      "AMediaCodec_getOutputFormat",
-      "AMediaCodec_queueInputBuffer",
-      "AMediaCodec_releaseOutputBuffer",
-      "AMediaCodec_start",
-      "AMediaCodec_stop",
-      "AMediaFormat_delete",
-      "AMediaFormat_getBuffer",
-      "AMediaFormat_getInt32",
-      "AMEDIAFORMAT_KEY_BIT_RATE",
-      "AMEDIAFORMAT_KEY_CHANNEL_COUNT",
-      "AMEDIAFORMAT_KEY_COLOR_FORMAT",
-      "AMEDIAFORMAT_KEY_FRAME_RATE",
-      "AMEDIAFORMAT_KEY_HEIGHT",
-      "AMEDIAFORMAT_KEY_I_FRAME_INTERVAL",
-      "AMEDIAFORMAT_KEY_MIME",
-      "AMEDIAFORMAT_KEY_SAMPLE_RATE",
-      "AMEDIAFORMAT_KEY_STRIDE",
-      "AMEDIAFORMAT_KEY_WIDTH",
-      "AMediaFormat_new",
-      "AMediaFormat_setBuffer",
-      "AMediaFormat_setFloat",
-      "AMediaFormat_setInt32",
-      "AMediaFormat_setString",
-      "AMediaFormat_toString",
-      "ANativeWindow_acquire",
-      "ANativeWindow_fromSurface",
-      "ANativeWindow_getHeight",
-      "ANativeWindow_getWidth",
-      "ANativeWindow_release",
-      "eglBindAPI",
-      "eglChooseConfig",
-      "eglCreateContext",
-      "eglCreatePbufferSurface",
-      "eglCreateWindowSurface",
-      "eglDestroyContext",
-      "eglDestroySurface",
-      "eglGetConfigAttrib",
-      "eglGetCurrentContext",
-      "eglGetDisplay",
-      "eglGetError",
-      "eglGetProcAddress",
-      "eglInitialize",
-      "eglMakeCurrent",
-      "eglQueryString",
-      "eglQuerySurface",
-      "eglSwapBuffers",
-      "eglSwapInterval",
-      "eglTerminate",
-      "glActiveTexture",
-      "glAttachShader",
-      "glBindAttribLocation",
-      "glBindBuffer",
-      "glBindFramebuffer",
-      "glBindRenderbuffer",
-      "glBindTexture",
-      "glBlendFunc",
-      "glBlendFuncSeparate",
-      "glBufferData",
-      "glBufferSubData",
-      "glCheckFramebufferStatus",
-      "glClear",
-      "glClearColor",
-      "glClearDepthf",
-      "glClearStencil",
-      "glColorMask",
-      "glCompileShader",
-      "glCompressedTexImage2D",
-      "glCompressedTexSubImage2D",
-      "glCopyTexSubImage2D",
-      "glCreateProgram",
-      "glCreateShader",
-      "glCullFace",
-      "glDeleteBuffers",
-      "glDeleteFramebuffers",
-      "glDeleteProgram",
-      "glDeleteRenderbuffers",
-      "glDeleteShader",
-      "glDeleteTextures",
-      "glDepthFunc",
-      "glDepthMask",
-      "glDisable",
-      "glDisableVertexAttribArray",
-      "glDrawArrays",
-      "glDrawElements",
-      "glEnable",
-      "glEnableVertexAttribArray",
-      "glFramebufferRenderbuffer",
-      "glFramebufferTexture2D",
-      "glGenBuffers",
-      "glGenFramebuffers",
-      "glGenRenderbuffers",
-      "glGenTextures",
-      "glGenerateMipmap",
-      "glGetActiveUniform",
-      "glGetError",
-      "glGetIntegerv",
-      "glGetProgramInfoLog",
-      "glGetProgramiv",
-      "glGetShaderInfoLog",
-      "glGetShaderiv",
-      "glGetString",
-      "glGetUniformLocation",
-      "glLinkProgram",
-      "glPixelStorei",
-      "glPolygonOffset",
-      "glReadPixels",
-      "glReleaseShaderCompiler",
-      "glRenderbufferStorage",
-      "glScissor",
-      "glShaderSource",
-      "glStencilFunc",
-      "glStencilMask",
-      "glStencilOp",
-      "glTexImage2D",
-      "glTexParameterf",
-      "glTexParameterfv",
-      "glTexParameteri",
-      "glTexSubImage2D",
-      "glUniform1i",
-      "glUseProgram",
-      "glVertexAttribPointer",
-      "glViewport",
-      "vkCreateAndroidSurfaceKHR",
-      "vkCreateInstance",
-      "vkDestroySurfaceKHR",
-      "vkEnumerateInstanceExtensionProperties",
-      "vkEnumerateInstanceLayerProperties",
-      "vkGetDeviceProcAddr",
-      "vkGetInstanceProcAddr",
-      "__android_log_assert",
-      "__android_log_buf_write",
-      "__android_log_print",
-      "__android_log_write",
-      "__assert",
-      "__assert2",
-      "__ctype_get_mb_cur_max",
-      "__errno",
-      "__FD_CLR_chk",
-      "__FD_ISSET_chk",
-      "__FD_SET_chk",
-      "fread",
-      "__fread_chk",
-      "fwrite",
-      "__fwrite_chk",
-      "fflush",
-      "open",
-      "fopen",
-      "access",
-      "stat",
-      "lstat",
-      "statvfs",
-      "statfs",
-      "mkdir",
-      "opendir",
-      "rename",
-      "unlink",
-      "rmdir",
-      "realpath",
-      "readlink",
-      "__gnu_strerror_r",
-      "__open_2",
-      "__poll_chk",
-      "pthread_attr_destroy",
-      "pthread_attr_getstack",
-      "pthread_attr_init",
-      "pthread_attr_setdetachstate",
-      "pthread_attr_setschedparam",
-      "pthread_attr_setstacksize",
-      "pthread_condattr_destroy",
-      "pthread_condattr_init",
-      "pthread_condattr_setclock",
-      "pthread_cond_broadcast",
-      "pthread_cond_destroy",
-      "pthread_cond_init",
-      "pthread_cond_signal",
-      "pthread_cond_timedwait",
-      "pthread_cond_wait",
-      "pthread_create",
-      "pthread_getattr_np",
-      "pthread_mutexattr_destroy",
-      "pthread_mutexattr_init",
-      "pthread_mutexattr_settype",
-      "pthread_mutex_destroy",
-      "pthread_mutex_init",
-      "pthread_mutex_lock",
-      "pthread_mutex_trylock",
-      "pthread_mutex_unlock",
-      "pthread_rwlock_destroy",
-      "pthread_rwlock_init",
-      "pthread_rwlock_rdlock",
-      "pthread_rwlock_unlock",
-      "pthread_rwlock_wrlock",
-      "__read_chk",
-      "__readlink_chk",
-      "__sendto_chk",
-      "__sF",
-      // stdio stream pointers — Bionic clients access these as FILE* globals
-      "stdin",
-      "stdout",
-      "stderr",
-      "slCreateEngine",
-      "SL_IID_ANDROIDCONFIGURATION",
-      "SL_IID_ANDROIDSIMPLEBUFFERQUEUE",
-      "SL_IID_BUFFERQUEUE",
-      "SL_IID_ENGINE",
-      "SL_IID_PLAY",
-      "SL_IID_RECORD",
-      "SL_IID_VOLUME",
-      "mocktail_recover_stack_chk_fail",
-      "__stack_chk_fail",
-      "__stack_chk_guard",
-      "__strchr_chk",
-      "__strlen_chk",
-      "__strncpy_chk2",
-      "sysconf",
-      "__system_property_get",
-      "__write_chk",
-
-      // pthread functions whose host ABI is already compatible.
-      "pthread_once",
-      "pthread_self",
-      "pthread_equal",
-      "pthread_join",
-      "pthread_detach",
-      "pthread_kill",
-      "pthread_exit",
-      "pthread_getschedparam",
-      "pthread_key_create",
-      "pthread_key_delete",
-      "pthread_getspecific",
-      "pthread_setspecific",
-      "pthread_sigmask",
-      "pthread_setname_np",
-
-      // Standard C library functions resolved from host libc.
-      "strcmp",
-      "strncmp",
-      "strcpy",
-      "strncpy",
-      "strlen",
-      "strcat",
-      "strncat",
-      "strchr",
-      "strrchr",
-      "strstr",
-      "strtol",
-      "strtoul",
-      "strtod",
-      "strtof",
-      "atoi",
-      "atof",
-      "atol",
-      "memcpy",
-      "memmove",
-      "memset",
-      "memcmp",
-      "memchr",
-      "malloc",
-      "calloc",
-      "realloc",
-      "free",
-      "abort",
-      "exit",
-      "getenv",
-      "setenv",
-      "putenv",
-      "sprintf",
-      "snprintf",
-      "sscanf",
-      "printf",
-      "fprintf",
-      "vprintf",
-      "vfprintf",
-      "vsprintf",
-      "vsnprintf",
-      "fclose",
-      "feof",
-      "ferror",
-      "fgets",
-      "fgetc",
-      "fputc",
-      "fputs",
-      "fseek",
-      "ftell",
-      "rewind",
-      "close",
-      "read",
-      "write",
-      "lseek",
-      "lseek64",
-      "pread",
-      "pwrite",
-      "pread64",
-      "pwrite64",
-      "getcwd",
-      "chdir",
-      "dup",
-      "dup2",
-      "pipe",
-      "socket",
-      "connect",
-      "bind",
-      "listen",
-      "accept",
-      "setsockopt",
-      "getsockopt",
-      "send",
-      "recv",
-      "sendto",
-      "recvfrom",
-      "getaddrinfo",
-      "freeaddrinfo",
-      "getnameinfo",
-      "inet_ntop",
-      "inet_pton",
-      "htons",
-      "htonl",
-      "ntohs",
-      "ntohl",
-      "clock_gettime",
-      "clock_getres",
-      "gettimeofday",
-      "nanosleep",
-      "usleep",
-      "sleep",
-      "time",
-      "localtime",
-      "gmtime",
-      "mktime",
-      "strftime",
-      "mmap",
-      "munmap",
-      "mprotect",
-      "msync",
-      "mlock",
-      "munlock",
-      "madvise",
-      "sigaction",
-      "signal",
-      "raise",
-      "kill",
-      "getpid",
-      "getuid",
-      "geteuid",
-      "getgid",
-      "getegid",
-      "waitpid",
-      "fork",
-      "execve",
-      "dlopen",
-      "dlclose",
-      "dlsym",
-      "dlerror",
-      "prctl",
-      "ioctl",
-      "fcntl",
-      "isatty",
-      "isalpha",
-      "isdigit",
-      "isspace",
-      "isupper",
-      "islower",
-      "toupper",
-      "tolower",
-      "rand",
-      "srand",
-      "rand_r",
-      "qsort",
-      "bsearch",
-      "abs",
-      "labs",
-      "llabs",
-      "ceil",
-      "floor",
-      "round",
-      "fabs",
-      "pow",
-      "sqrt",
-      "log",
-      "log2",
-      "log10",
-      "exp",
-      "sin",
-      "cos",
-      "tan",
-      "asin",
-      "acos",
-      "atan",
-      "atan2",
-      "strerror",
-      "perror",
-      "readdir",
-      "closedir",
-      "pthread_barrier_init",
-      "pthread_barrier_destroy",
-      "pthread_barrier_wait",
-      "pthread_spin_init",
-      "pthread_spin_destroy",
-      "pthread_spin_lock",
-      "pthread_spin_trylock",
-      "pthread_spin_unlock",
-  };
-
   int registered = 0;
   int total_symbols = 0;
   int gl_symbol_count = 0;
@@ -5917,6 +5179,12 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
                          reinterpret_cast<void*>(mocktail_bionic_sendto_chk));
   linker::RegisterSymbol("recvfrom",
                          reinterpret_cast<void*>(mocktail_bionic_recvfrom));
+  linker::RegisterSymbol("recvmsg",
+                         reinterpret_cast<void*>(mocktail_bionic_recvmsg));
+  linker::RegisterSymbol("sendmmsg",
+                         reinterpret_cast<void*>(mocktail_bionic_sendmmsg));
+  linker::RegisterSymbol("recvmmsg",
+                         reinterpret_cast<void*>(mocktail_bionic_recvmmsg));
   linker::RegisterSymbol("mprotect", reinterpret_cast<void*>(mocktail_mprotect));
   linker::RegisterSymbol("pthread_condattr_init",
                          reinterpret_cast<void*>(mocktail_pthread_condattr_init));
@@ -6097,6 +5365,21 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
   std::cout << "  [linker] Bionic unwind metadata validated for libroblox\n"
             << std::flush;
 
+  // The experimental VR bridge (armed only once main() has checked this
+  // library's VR addresses) resolves them again from the loaded image and
+  // interposes the DebugDeviceVR vtable slots after relocations and before
+  // guest startup can create the object. A no-op success while no bridge is
+  // armed.
+  if (const mocktail::Status vr_activation =
+          mocktail::vr::NotifyRobloxVrImageLoaded(
+              linker::FindLoadedAndroidLibraryBase("libroblox"));
+      !vr_activation.ok()) {
+    std::cerr << "\n[FATAL] Experimental Roblox VR bridge activation "
+                 "failed: "
+              << vr_activation.message() << '\n';
+    return EXIT_FAILURE;
+  }
+
   // The pre-constructor hook owns installation; repeating arena setup here is
   // not idempotent.
   if (HostAbiExperimentRequested() &&
@@ -6123,8 +5406,7 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
 
   const mocktail::compat::HostAbiProfile* stage5_host_profile =
       g_active_host_abi_profile.load(std::memory_order_acquire);
-  if (g_host_abi_install_attempted &&
-      g_host_abi_install_result.uses_native_mimalloc &&
+  if (HostAbiInstalled() &&
       stage5_host_profile != nullptr) {
     const mocktail::compat::NativePreJniBootstrapStatus bootstrap_status =
         mocktail::compat::InitializeNativePreJniRegistry(
@@ -6233,13 +5515,11 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
   // scheduler objects resolve to Java object stubs with the wrong layout.
   {
     uintptr_t base_addr = g_libroblox_base;
-#ifdef MOCKTAIL_USE_BIONIC_LINKER
     const uintptr_t loader_base =
         static_cast<uintptr_t>(::linker::get_library_base(roblox_handle));
     if (loader_base != 0) {
       base_addr = loader_base;
     }
-#endif
     if (base_addr == 0) {
       Dl_info symbol_info{};
       if (::dladdr(reinterpret_cast<void*>(jni_onload), &symbol_info) != 0) {
@@ -6274,10 +5554,12 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
       experience_game_symbols;
   std::shared_ptr<mocktail::runtime::RobloxExperienceComposition>
       experience_composition;
-  std::unique_ptr<mocktail::runtime::RobloxPermissionsBridge>
+  std::unique_ptr<mocktail::runtime::RobloxMessageBusRequestBridge>
       eager_permissions_bridge;
-  std::unique_ptr<mocktail::runtime::RobloxCallProtocolBridge>
+  std::unique_ptr<mocktail::runtime::RobloxMessageBusRequestBridge>
       eager_call_protocol_bridge;
+  std::unique_ptr<mocktail::runtime::RobloxHapticProtocolBridge>
+      eager_haptic_protocol_bridge;
   std::shared_ptr<ExperienceLifecycleTarget> experience_lifecycle_target;
   std::shared_ptr<mocktail::runtime::RobloxWindowInputRuntime>
       window_input_runtime;
@@ -6580,6 +5862,14 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
             roblox_handle,
             "Java_com_roblox_engine_jni_NativeGLInterface_"
             "nativeAppBridgeV2SendAppEventOnGameLoaded"));
+    auto* native_update_mobile_haptics_state =
+        mocktail::runtime::RobloxHapticProtocolBridge::EnabledForThisSession()
+            ? reinterpret_cast<NativeUpdateMobileHapticsStateFn>(
+                  linker::ResolveSymbol(
+                      roblox_handle,
+                      "Java_com_roblox_engine_jni_NativeGLInterface_"
+                      "nativeUpdateMobileHapticsState"))
+            : nullptr;
     auto* native_set_asset_path =
         reinterpret_cast<NativeSetStringParamFn>(linker::ResolveSymbol(
             roblox_handle,
@@ -6664,6 +5954,10 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
               << reinterpret_cast<const void*>(native_send_app_ready) << '\n'
               << "    native_send_game_loaded="
               << reinterpret_cast<const void*>(native_send_game_loaded) << '\n'
+              << "    native_update_mobile_haptics_state="
+              << reinterpret_cast<const void*>(
+                     native_update_mobile_haptics_state)
+              << '\n'
               << "    native_start_lua_app_dm="
               << reinterpret_cast<const void*>(native_start_lua_app_dm) << '\n'
               << "    native_call_messages_from_main_thread="
@@ -6799,13 +6093,8 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
               << std::flush;
     // Real startup calls run by default; signal recovery falls back to the
     // Mocktail implementations.
-    const bool requested_set_asset_path =
+    const bool run_set_asset_path =
         ShouldRunStartupStep("MOCKTAIL_STEP_SET_ASSET_PATH", true);
-    const bool requested_init_with_params =
-        ShouldRunStartupStep("MOCKTAIL_STEP_INIT_WITH_PARAMS", true);
-    const bool requested_start_app_with_params =
-        ShouldRunStartupStep("MOCKTAIL_STEP_START_APP_WITH_PARAMS", true);
-    const bool run_set_asset_path = requested_set_asset_path;
     const bool call_real_set_asset_path =
         run_set_asset_path &&
         !IsDisabled("MOCKTAIL_CALL_REAL_NATIVE_SET_ASSET_PATH");
@@ -6822,7 +6111,8 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
         ShouldRunStartupStep("MOCKTAIL_STEP_APP_BRIDGE_APP_START",
                              IsEnabled("MOCKTAIL_APP_BRIDGE_APP_START")) &&
         native_app_bridge_app_start != nullptr;
-    const bool run_init_with_params = requested_init_with_params;
+    const bool run_init_with_params =
+        ShouldRunStartupStep("MOCKTAIL_STEP_INIT_WITH_PARAMS", true);
     const bool call_real_init_with_params =
         run_init_with_params &&
         !IsDisabled("MOCKTAIL_CALL_REAL_APP_BRIDGE_INIT");
@@ -6867,7 +6157,8 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
                 IsEnabled("MOCKTAIL_PASS_CURRENT_DISPLAY_REFRESH_RATE")) &&
         (native_pass_current_display_refresh_rate != nullptr ||
          native_pass_supported_refresh_rates != nullptr);
-    const bool run_start_app_with_params = requested_start_app_with_params;
+    const bool run_start_app_with_params =
+        ShouldRunStartupStep("MOCKTAIL_STEP_START_APP_WITH_PARAMS", true);
     // Keep the real call opt-in because it can block before rendering starts.
     const bool call_real_start_app_with_params =
         run_start_app_with_params &&
@@ -6998,15 +6289,23 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
           &CreateAsyncMessageBusRequestHandler,
           &ClearAsyncMessageBusRequestHandler};
       eager_permissions_bridge =
-          std::make_unique<mocktail::runtime::RobloxPermissionsBridge>(
+          mocktail::runtime::MakeRobloxPermissionsBridge(
               environment, symbols.permissions, objects,
               runtime_config.microphone_enabled());
       eager_call_protocol_bridge =
-          std::make_unique<mocktail::runtime::RobloxCallProtocolBridge>(
+          mocktail::runtime::MakeRobloxCallProtocolBridge(
               environment, symbols.permissions, objects);
+      if (mocktail::runtime::RobloxHapticProtocolBridge::
+              EnabledForThisSession()) {
+        eager_haptic_protocol_bridge =
+            std::make_unique<mocktail::runtime::RobloxHapticProtocolBridge>(
+                environment, symbols.permissions, objects);
+      }
       status = eager_permissions_bridge->Initialize();
       if (status.ok())
         status = eager_call_protocol_bridge->Initialize();
+      if (status.ok() && eager_haptic_protocol_bridge != nullptr)
+        status = eager_haptic_protocol_bridge->Initialize();
       env->DeleteLocalRef(bus);
       if (!status.ok()) {
         std::cerr << "[FATAL] GAME platform protocols did not initialize: "
@@ -7079,7 +6378,7 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
               jni_factory, present_boundary, std::move(surface_config),
               &dependencies.roblox_credential(),
               mocktail::runtime::RobloxExperienceSurfaceProvider{},
-              luau_codegen_switch.observer(),
+              presence_observer,
               dependencies.clear_persisted_web_view_cookie(),
               runtime_config.microphone_enabled(),
               platform_web_symbols.account);
@@ -7102,6 +6401,7 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
         dependencies.account_identity(),
         &dependencies.roblox_credential(),
         &dependencies.startup_cookies(),
+        &dependencies.client_settings(),
         game_session_runtime.get(),
         run_prepare_jni,
         run_set_asset_path,
@@ -7175,7 +6475,8 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
         native_on_fragment_start,
         native_pass_supported_refresh_rates,
         native_pass_current_display_refresh_rate,
-        native_start_lua_app_dm};
+        native_start_lua_app_dm,
+        native_update_mobile_haptics_state};
     if (game_session_runtime != nullptr) {
       if (!game_present_observer.Register(
               &mocktail::runtime::RobloxGameSessionRuntime::
@@ -7310,14 +6611,20 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
           raw_vm, jni_vm.get(), &RestoreGameSessionJniEnvironment};
       mocktail::runtime::RobloxInputSymbols input_symbols =
           roblox_capabilities.input;
-      input_symbols.mouse_lock_compare =
-          mocktail::runtime::PrepareLockCenterCompare(reinterpret_cast<void*>(
+      input_symbols.mouse_behavior =
+          mocktail::runtime::FindMouseBehaviorRead(reinterpret_cast<void*>(
               input_symbols.get_main_window_is_mouse_locked_center));
-      std::cerr << (input_symbols.mouse_lock_compare != nullptr
-                        ? "  [input] right drag follows Roblox's camera pan\n"
-                        : "  [input] right drag captures on every press: "
-                          "Roblox's pan state is unreadable\n")
-                << std::flush;
+      if (input_symbols.mouse_behavior.has_value()) {
+        std::fprintf(stderr,
+                     "  [input] right drag follows Roblox's camera pan "
+                     "(MouseBehavior at +0x%x, +0x%x)\n",
+                     input_symbols.mouse_behavior->offsets.window,
+                     input_symbols.mouse_behavior->offsets.behavior);
+      } else {
+        std::cerr << "  [input] right drag captures on every press: "
+                     "Roblox's pan state is unreadable\n"
+                  << std::flush;
+      }
       window_input_runtime =
           std::make_shared<mocktail::runtime::RobloxWindowInputRuntime>(
               input_environment, input_symbols);
@@ -7359,7 +6666,7 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
     std::cout << "  [main] engine pump rest: "
               << mocktail::runtime::EnginePumpRestModeName(
                      mocktail::runtime::ActiveEnginePumpRestMode())
-              << " (MOCKTAIL_ENGINE_PUMP_REST=sleep|tpause|spin)\n";
+              << " (MOCKTAIL_ENGINE_PUMP_REST=sleep|tpause|mwaitx|spin)\n";
     std::cout << "  [main] entering SDL event loop (close the window to quit)\n"
               << std::flush;
     std::unique_ptr<mocktail::window::WindowGameSurfaceBridge> surface_bridge;
@@ -7463,6 +6770,12 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
         }
       }
       const bool keep_window_open = mocktail::window::PumpEvents();
+      // Deliver XR tracked-controller input on the same thread and through the
+      // same router as SDL input, once per loop iteration after the SDL pump.
+      // Inert in non-VR builds or while no OpenXR controller layer is active.
+      if (window_input_runtime != nullptr) {
+        window_input_runtime->DrainXrControllers();
+      }
       game_surface_events_completed = drain_game_surface_events();
       const uint64_t fps_after_sdl_ns = fps_trace ? MonotonicNanos() : 0;
       if (!game_surface_events_completed || !keep_window_open) {
@@ -7570,6 +6883,7 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
       }
     }
     std::cout << "  [main] window closed, shutting down\n" << std::flush;
+    mocktail::window::NoteAppExiting();
     if (const mocktail::Status mute_status = mocktail::audio::MuteSdlPlayback();
         !mute_status.ok()) {
       std::cerr << "  [main] muting audio for shutdown failed: "
@@ -7582,6 +6896,10 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
     if (window_input_runtime != nullptr) {
       input_shutdown_completed = window_input_runtime->Shutdown().ok() &&
                                  input_shutdown_completed;
+    }
+    if (eager_haptic_protocol_bridge != nullptr) {
+      (void)eager_haptic_protocol_bridge->Shutdown();
+      eager_haptic_protocol_bridge.reset();
     }
     if (eager_call_protocol_bridge != nullptr) {
       (void)eager_call_protocol_bridge->Shutdown();

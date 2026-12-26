@@ -41,6 +41,10 @@ required_permissions = {
     "--socket=pulseaudio",
     "--device=dri",
     "--filesystem=xdg-run/discord-ipc-0:rw",
+    # Flathub WiVRn is the only OpenXR runtime the sandbox can load.
+    "--filesystem=xdg-run/wivrn:ro",
+    "--filesystem=xdg-data/flatpak/app/io.github.wivrn.wivrn:ro",
+    "--filesystem=/var/lib/flatpak/app/io.github.wivrn.wivrn:ro",
 }
 assert required_permissions <= finish_args
 # X11 is only a fallback; Wayland sessions get no X11 socket.
@@ -102,6 +106,7 @@ assert project_sources == [
 mocktail_options = set(modules["mocktail"]["config-opts"])
 assert "-DBUILD_TESTING=OFF" in mocktail_options
 assert "-DMOCKTAIL_BUILD_FREEBSD_SOCKET_HELPER=OFF" in mocktail_options
+assert "-DMOCKTAIL_ENABLE_VR=ON" in mocktail_options
 assert "-DCMAKE_INSTALL_LIBDIR=lib" in mocktail_options
 assert (
     "-DMOCKTAIL_DEFAULT_COMPATIBILITY_MANIFEST="
@@ -237,6 +242,9 @@ grep -Fq 'GPGKey=' "${TEMP_DIR}/public/nightcap-nightly.flatpakref" ||
   Fail 'the nightly Flatpak ref is not pinned to the signing key'
 grep -Fq 'flatpak install --user' "${TEMP_DIR}/public/index.html" ||
   Fail 'Pages landing page has no direct installation command'
+join_page="$(grep -oE 'https://[^"]+/join\.html' "${ROOT}/include/runtime/discord_rpc.h")"
+[[ -s "${TEMP_DIR}/public/${join_page#https://coderdayton.github.io/nightcap/}" ]] ||
+  Fail 'the page server links open is not published'
 [[ -f "${TEMP_DIR}/public/Nightcap-x86_64.flatpak" &&
    -f "${TEMP_DIR}/public/.nojekyll" ]] ||
   Fail 'Pages output is missing the bundle or the .nojekyll marker'

@@ -1,10 +1,12 @@
 #include "jni_references.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 // Exported by the player, resolved once by its own Vulkan adapter. Both
 // sides use the same calling thread, so no process-wide lock is needed.
@@ -35,7 +37,9 @@ enum class SegmentType : uint8_t {
 // Each frame counts how many local references it holds per handle, so
 // DeleteLocalRef costs one hash lookup per open frame.
 using LocalFrame = std::unordered_map<jobject, uint32_t>;
-thread_local std::vector<LocalFrame> g_local_frames;
+// A plain pointer, because a guest thread may detach from a pthread key
+// destructor, after C++ has destroyed this thread's other thread_locals.
+thread_local std::vector<LocalFrame>* g_local_frames = nullptr;
 std::recursive_mutex g_jni_state_mutex;
 // Encoded handles already carry a bounded index. Group ownership, counts
 // and string flags in lazily allocated pages: no per-object hash allocation
@@ -145,8 +149,8 @@ void MarkKnownString(jstring str) {
 static void ReleaseJniReferences(jobject obj, uint32_t count);
 
 void EnsureLocalFrame() {
-  if (g_local_frames.empty()) {
-    g_local_frames.emplace_back();
+  if (g_local_frames == nullptr) {
+    g_local_frames = new std::vector<LocalFrame>(1);
   }
 }
 
@@ -155,14 +159,14 @@ void RegisterLocalRef(jobject obj) {
     return;
   }
   EnsureLocalFrame();
-  ++g_local_frames.back()[obj];
+  ++g_local_frames->back()[obj];
 }
 
 void UnregisterLocalRef(jobject obj) {
-  if (obj == nullptr) {
+  if (obj == nullptr || g_local_frames == nullptr) {
     return;
   }
-  for (auto frame = g_local_frames.rbegin(); frame != g_local_frames.rend();
+  for (auto frame = g_local_frames->rbegin(); frame != g_local_frames->rend();
        ++frame) {
     auto it = frame->find(obj);
     if (it != frame->end()) {
@@ -177,9 +181,12 @@ void UnregisterLocalRef(jobject obj) {
 // A detached thread can no longer use its local references, so they go the
 // way ART drops them on detach.
 void ReleaseThreadLocalRefs() {
-  std::vector<LocalFrame> frames = std::move(g_local_frames);
-  g_local_frames.clear();
-  for (const LocalFrame& frame : frames) {
+  const std::unique_ptr<std::vector<LocalFrame>> frames(
+      std::exchange(g_local_frames, nullptr));
+  if (frames == nullptr) {
+    return;
+  }
+  for (const LocalFrame& frame : *frames) {
     for (const auto& [obj, count] : frame) {
       ReleaseJniReferences(obj, count);
     }
@@ -195,6 +202,27 @@ void RetainJniReference(jobject obj) {
 }
 
 void ReportHandleTableFull();
+
+// Warns once as live slots first pass each mark, so a leak shows in the log
+// before the table fills. The caller holds g_jni_state_mutex.
+void ReportHandleTableFill() {
+  static constexpr std::array<uint32_t, 3> kPercents = {50, 75, 90};
+  static std::size_t next = 0;
+  if (next >= kPercents.size()) {
+    return;
+  }
+  const std::size_t live =
+      static_cast<std::size_t>(g_jni_ref_index - 1) - g_free_slots.size();
+  while (next < kPercents.size() &&
+         live * 100 >= std::size_t{kJniSegmentCapacity} * kPercents[next]) {
+    fprintf(stderr,
+            "[JNI] handle table %u%% full: %zu of %u slots live, %zu objects, "
+            "%zu arrays\n",
+            kPercents[next], live, kJniSegmentCapacity,
+            g_object_storage.size(), g_array_storage.size());
+    ++next;
+  }
+}
 
 int AllocateSegmentSlot(void* value, std::shared_ptr<void> owner = nullptr,
                         SegmentType type = SegmentType::kObject) {
@@ -214,6 +242,7 @@ int AllocateSegmentSlot(void* value, std::shared_ptr<void> owner = nullptr,
   g_segment_owners[index] = std::move(owner);
   g_segment_types[index].store(static_cast<uint8_t>(type),
                                std::memory_order_release);
+  ReportHandleTableFill();
   return index;
 }
 
@@ -507,17 +536,17 @@ void DeleteLocalJniReference(jobject obj) {
 
 void PushLocalJniFrame() {
   EnsureLocalFrame();
-  g_local_frames.emplace_back();
+  g_local_frames->emplace_back();
 }
 
 jobject PopLocalJniFrame(jobject result) {
   EnsureLocalFrame();
   RetainJniReference(result);
-  LocalFrame frame = std::move(g_local_frames.back());
-  if (g_local_frames.size() > 1)
-    g_local_frames.pop_back();
+  LocalFrame frame = std::move(g_local_frames->back());
+  if (g_local_frames->size() > 1)
+    g_local_frames->pop_back();
   else
-    g_local_frames.back().clear();
+    g_local_frames->back().clear();
   for (const auto& [obj, count] : frame) {
     ReleaseJniReferences(obj, count);
   }

@@ -29,6 +29,7 @@
 #include "runtime/roblox_cookie_jar.h"
 #include "runtime/roblox_cookie_store.h"
 #include "runtime/runtime_paths.h"
+#include "runtime/write_all.h"
 #include "services/auth_service.h"
 
 namespace mocktail {
@@ -77,6 +78,7 @@ struct CookiePersistenceContext {
     {
       std::lock_guard<std::mutex> lock(mutex);
       stopping = true;
+      cancel_lookup = true;
     }
     condition.notify_all();
     worker.join();
@@ -85,17 +87,33 @@ struct CookiePersistenceContext {
 
   void Save(std::string_view credential) {
     std::lock_guard<std::mutex> lock(mutex);
-    if (credential == pending ||
-        (!writing && pending.empty() && credential == last_saved))
+    if (credential == pending || (!busy && pending.empty() &&
+                                  credential == last_saved && !NeedsIdentity()))
       return;
     ClearSensitiveString(&pending);
     pending.assign(credential);
+    if (credential != active) cancel_lookup = true;
     condition.notify_all();
   }
 
   void Wait() {
     std::unique_lock<std::mutex> lock(mutex);
-    condition.wait(lock, [this] { return pending.empty() && !writing; });
+    condition.wait(lock, [this] { return pending.empty() && !busy; });
+  }
+
+  bool NeedsIdentity() const {
+    return vm != nullptr && live_auth_http_client != nullptr &&
+           vm->GetRobloxAuthIdentitySnapshot().user_id <= 0;
+  }
+
+  bool Store(const std::string& credential) {
+    if (!preserve_managed_file)
+      return PersistRobloxCookie(path, credential, secrets, legacy_webview);
+    if (!secrets->enabled() || secrets->Store(path, credential)) return true;
+    secrets->Warn(
+        "The updated Roblox session could not be saved securely. "
+        "The explicitly supplied cookie file was preserved.");
+    return false;
   }
 
   void Run() {
@@ -103,25 +121,37 @@ struct CookiePersistenceContext {
     while (true) {
       condition.wait(lock, [this] { return stopping || !pending.empty(); });
       if (pending.empty() && stopping) break;
-      std::string credential = std::move(pending);
+      active = std::move(pending);
       pending.clear();
-      writing = true;
-      lock.unlock();
-      const bool stored =
-          preserve_managed_file
-              ? (!secrets->enabled() || secrets->Store(path, credential))
-              : PersistRobloxCookie(path, credential, secrets, legacy_webview);
-      if (preserve_managed_file && !stored)
-        secrets->Warn(
-            "The updated Roblox session could not be saved securely. "
-            "The explicitly supplied cookie file was preserved.");
-      lock.lock();
-      if (stored) {
-        ClearSensitiveString(&last_saved);
-        last_saved = credential;
+      busy = true;
+      cancel_lookup = stopping;
+      if (active != last_saved) {
+        lock.unlock();
+        const bool stored = Store(active);
+        lock.lock();
+        if (stored) {
+          ClearSensitiveString(&last_saved);
+          last_saved = active;
+        }
       }
-      ClearSensitiveString(&credential);
-      writing = false;
+      if (!cancel_lookup && NeedsIdentity()) {
+        lock.unlock();
+        const services::AuthSession session =
+            services::AuthService(*live_auth_http_client)
+                .ResolveSession(active, false, &cancel_lookup);
+        lock.lock();
+        if (!cancel_lookup &&
+            session.status == services::AuthSessionStatus::kAuthenticated) {
+          vm->SetRobloxAuthIdentity({session.identity.user_id,
+                                     session.identity.username,
+                                     session.identity.display_name});
+          std::fprintf(stderr,
+                       "  [auth] native sign-in identity promoted into the "
+                       "running VM\n");
+        }
+      }
+      ClearSensitiveString(&active);
+      busy = false;
       condition.notify_all();
     }
   }
@@ -129,36 +159,20 @@ struct CookiePersistenceContext {
   std::filesystem::path path;
   std::shared_ptr<RobloxSecretStore> secrets;
   std::filesystem::path legacy_webview;
-  std::weak_ptr<jnivm::VM> vm;
+  // ~VM clears the sink, which joins the worker before the VM goes away.
+  jnivm::VM* vm = nullptr;
   std::shared_ptr<services::HttpClient> live_auth_http_client;
-  std::mutex promotion_mutex;
   std::mutex mutex;
   std::condition_variable condition;
   std::string pending;
+  std::string active;
   std::string last_saved;
   bool preserve_managed_file = false;
-  bool writing = false;
+  bool busy = false;
   bool stopping = false;
+  std::atomic<bool> cancel_lookup{false};
   std::thread worker;
 };
-
-bool WriteAll(int descriptor, const char* data, size_t size) {
-  size_t written = 0;
-  while (written < size) {
-    const ssize_t result = write(descriptor, data + written, size - written);
-    if (result < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      return false;
-    }
-    if (result == 0) {
-      return false;
-    }
-    written += static_cast<size_t>(result);
-  }
-  return true;
-}
 
 bool WriteAllAt(int descriptor, const char* data, size_t size, off_t offset) {
   size_t written = 0;
@@ -336,7 +350,7 @@ bool WritePrivateFileAtomically(const std::filesystem::path& path,
   }
   const ScopedFileDescriptor file(descriptor);
   const bool stored = fchmod(file.get(), S_IRUSR | S_IWUSR) == 0 &&
-                      WriteAll(file.get(), contents.data(), contents.size()) &&
+                      WriteAll(file.get(), {contents.data(), contents.size()}) &&
                       fsync(file.get()) == 0;
   if (!stored || renameat(directory.get(), temporary.c_str(), directory.get(),
                           filename.c_str()) != 0) {
@@ -372,26 +386,6 @@ bool PersistRobloxCredential(void* opaque, const char* data, size_t size) {
   for (unsigned char ch : credential.substr(kPrefix.size()))
     if (ch <= 0x20 || ch >= 0x7f || ch == ';') return false;
   context->Save(credential);
-  const std::shared_ptr<jnivm::VM> vm = context->vm.lock();
-  if (vm != nullptr && context->live_auth_http_client != nullptr &&
-      vm->GetRobloxAuthIdentitySnapshot().user_id <= 0) {
-    std::lock_guard<std::mutex> lock(context->promotion_mutex);
-    if (vm->GetRobloxAuthIdentitySnapshot().user_id <= 0) {
-      services::AuthService auth_service(*context->live_auth_http_client);
-      const services::AuthSession session =
-          auth_service.ResolveSession(credential, false);
-      if (session.status == services::AuthSessionStatus::kAuthenticated) {
-        jnivm::RobloxAuthIdentity identity;
-        identity.user_id = session.identity.user_id;
-        identity.username = session.identity.username;
-        identity.display_name = session.identity.display_name;
-        vm->SetRobloxAuthIdentity(identity);
-        std::fprintf(stderr,
-                     "  [auth] native sign-in identity promoted into the "
-                     "running VM\n");
-      }
-    }
-  }
   return true;
 }
 
@@ -416,7 +410,7 @@ std::shared_ptr<CookiePersistenceContext> InstallCredentialPersistence(
     context->preserve_managed_file = std::filesystem::equivalent(
         environment.GetOr("MOCKTAIL_COOKIE_FILE", ""), paths.cookie_file(),
         error);
-  context->vm = vm;
+  context->vm = vm.get();
   context->live_auth_http_client = std::move(live_auth_http_client);
   vm->SetRobloxCredentialSink(
       context, jnivm::RobloxCredentialSinkCallbacks{&PersistRobloxCredential});

@@ -9,7 +9,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 project(Mocktail
-  VERSION 0.6.1
+  VERSION 0.7.3
   DESCRIPTION "Android Roblox compatibility runtime for Linux"
   LANGUAGES CXX
 )
@@ -113,6 +113,8 @@ set(VULKAN_HEADERS_ENABLE_INSTALL OFF CACHE BOOL
   "Install vendored Vulkan-Headers" FORCE)
 add_subdirectory(third_party/Vulkan-Headers EXCLUDE_FROM_ALL)
 
+include(${CMAKE_SOURCE_DIR}/cmake/MocktailVR.cmake)
+
 include(CTest)
 if(BUILD_TESTING)
   # Package builds disable tests and do not fetch Google Test.
@@ -215,6 +217,7 @@ add_library(mocktail_update STATIC
   src/update/payload_store.cc
   src/update/pinned_apk_provider.cc
   src/update/readiness_canary.cc
+  src/update/roblox_update_offer.cc
   src/update/state_file.cc
   src/update/unsafe_latest_runner.cc
   src/update/update_config.cc
@@ -284,6 +287,10 @@ add_library(mocktail_runtime STATIC
   src/runtime/crash_report_policy.cc
   src/runtime/discord_rpc.cc
   src/runtime/https_json.cc
+  src/runtime/place_cache.cc
+  src/runtime/place_metadata.cc
+  src/runtime/roblox_share_link.cc
+  src/runtime/server_status.cc
   src/runtime/roblox_universe.cc
   src/runtime/linuxulator_alsa.cc
   src/runtime/linuxulator_home.cc
@@ -292,14 +299,13 @@ add_library(mocktail_runtime STATIC
   src/runtime/environment.cc
   src/runtime/external_launch_broker.cc
   src/runtime/frame_rate_policy.cc
-  src/runtime/fleasion.cc
+  src/runtime/ca_bundle_client_settings.cc
   src/runtime/roblox_cache.cc
   src/runtime/android_device_id.cc
   src/runtime/game_mode.cc
   src/runtime/game_session_coordinator.cc
   src/runtime/graphics_launch_policy.cc
   src/runtime/http_client_policy.cc
-  src/runtime/luau_codegen_switch.cc
   src/runtime/memory_limit.cc
   src/runtime/owned_pthread.cc
   src/runtime/performance_policy.cc
@@ -324,6 +330,7 @@ add_library(mocktail_runtime STATIC
   src/runtime/roblox_cookie_jar.cc
   src/runtime/roblox_message_bus_request_bridge.cc
   src/runtime/roblox_call_protocol_bridge.cc
+  src/runtime/roblox_haptic_protocol_bridge.cc
   src/runtime/payload_update_preflight.cc
   src/runtime/process_launch_policy.cc
   src/runtime/process_diagnostics.cc
@@ -331,7 +338,6 @@ add_library(mocktail_runtime STATIC
   src/runtime/custom_font.cc
   src/runtime/roblox_code_patch.cc
   src/runtime/roblox_cursor_hook.cc
-  src/runtime/roblox_sky_hook.cc
   src/runtime/roblox_http_failure_body_hook.cc
   src/platform/log_redaction.cc
   src/runtime/roblox_mouse_behavior_query.cc
@@ -343,11 +349,14 @@ add_library(mocktail_runtime STATIC
   src/runtime/runtime_paths.cc
   src/runtime/running_instance.cc
   src/runtime/server_info.cc
+  src/runtime/server_locations.cc
+  src/runtime/server_history.cc
+  src/runtime/launcher.cc
   src/runtime/live_config.cc
   src/runtime/session_log.cc
   src/runtime/single_instance_lock.cc
+  src/runtime/software_rendering.cc
   src/runtime/launch_program.cc
-  src/runtime/startup_state_machine.cc
   src/runtime/supported_launch_policy.cc
   src/runtime/support_bundle.cc
   src/runtime/system_proxy.cc
@@ -411,6 +420,7 @@ target_compile_definitions(mocktail_failure_dialog_runtime PRIVATE
 mocktail_apply_compile_options(mocktail_failure_dialog_runtime)
 
 add_executable(mocktail_failure_dialog
+  src/runtime/software_rendering.cc
   src/ui/mocktail_failure_dialog.cc
 )
 target_include_directories(mocktail_failure_dialog PRIVATE include)
@@ -489,10 +499,11 @@ configure_file("${CMAKE_BINARY_DIR}/generated/plugin_starter.cc.in"
 add_library(mocktail_settings_model STATIC
   src/ui/cursor_slots.cc
   src/ui/fflag_presets.cc
+  src/ui/launcher_model.cc
+  src/ui/link_handler.cc
   src/ui/plugins_page_model.cc
   "${CMAKE_BINARY_DIR}/generated/plugin_starter.cc"
   src/ui/settings_model.cc
-  src/ui/sky_pack.cc
   src/ui/slot_files.cc
   src/ui/sound_slots.cc
 )
@@ -503,16 +514,26 @@ target_link_libraries(mocktail_settings_model PUBLIC
   Mocktail::Update
   Nightcap::PluginCore
   mocktail_services
+  nightcap_vr_manifests
+  PRIVATE PkgConfig::GIO
 )
 mocktail_apply_compile_options(mocktail_settings_model)
 
 add_executable(mocktail_settings
   src/ui/fflag_editor.cc
+  src/ui/launcher_pages.cc
   src/ui/mocktail_settings.cc
   src/ui/plugins_page.cc
+  src/ui/tray_icon.cc
 )
+include(${CMAKE_SOURCE_DIR}/cmake/NightcapIcons.cmake)
+add_dependencies(mocktail_settings nightcap_icon_resource)
 target_include_directories(mocktail_settings PRIVATE
   ${MOCKTAIL_PLATFORM_GENERATED_INCLUDE_DIR}
+  ${CMAKE_CURRENT_BINARY_DIR}/generated
+)
+target_compile_definitions(mocktail_settings PRIVATE
+  "MOCKTAIL_DEFAULT_COMPATIBILITY_MANIFEST=\"${MOCKTAIL_DEFAULT_COMPATIBILITY_MANIFEST}\""
 )
 target_link_libraries(mocktail_settings PRIVATE
   Mocktail::SettingsModel
@@ -605,7 +626,6 @@ target_link_libraries(mocktail_linker PUBLIC
   mocktail_bionic_abi_exports
 )
 mocktail_apply_compile_options(mocktail_linker)
-target_compile_definitions(mocktail_linker PUBLIC MOCKTAIL_USE_BIONIC_LINKER=1)
 # The Bionic linker expects IPLT boundaries that host executables do not have.
 target_link_options(mocktail_linker INTERFACE
   -Wl,--defsym=__rela_iplt_start=0
@@ -629,12 +649,14 @@ endforeach()
 
 add_library(mocktail_window STATIC
   src/window/guest_lua_app_surface_recovery.cc
+  src/window/nightcap_stall_report.cc
   src/window/roblox_fullscreen_menu_request_gate.cc
   src/window/video_driver_policy.cc
   src/window/window.cc
   src/window/window_creation_policy.cc
   src/window/window_fullscreen_request_gate.cc
   src/window/window_game_surface_bridge.cc
+  src/window/wayland_commit_wait.cc
   src/window/window_pointer_capture_owner.cc
   src/window/window_resize_readiness_gate.cc
   src/window/right_drag_motion_trace.cc
@@ -806,6 +828,7 @@ target_compile_definitions(mocktail PRIVATE
   "MOCKTAIL_DEFAULT_COMPATIBILITY_MANIFEST=\"${MOCKTAIL_DEFAULT_COMPATIBILITY_MANIFEST}\""
 )
 target_link_libraries(mocktail PRIVATE
+  Mocktail::VR
   mocktail_legacy_runtime
   Mocktail::SettingsModel
   Nightcap::PluginCore
@@ -916,6 +939,24 @@ install(FILES third_party/quickjs-ng/LICENSE
   DESTINATION "${MOCKTAIL_INSTALL_DATA_DIR}/licenses"
   RENAME quickjs-ng.txt
 )
+if(MOCKTAIL_ENABLE_VR)
+  # The VR renderer embeds SMAA's MIT-licensed lookup textures.
+  install(FILES third_party/smaa/LICENSE.txt
+    DESTINATION "${MOCKTAIL_INSTALL_DATA_DIR}/licenses"
+    RENAME smaa.txt
+  )
+  if(NOT MOCKTAIL_USE_SYSTEM_OPENXR)
+    # The OpenXR loader and its bundled jsoncpp are linked statically.
+    install(FILES third_party/OpenXR-SDK/LICENSE
+      DESTINATION "${MOCKTAIL_INSTALL_DATA_DIR}/licenses"
+      RENAME openxr-sdk.txt
+    )
+    install(FILES third_party/OpenXR-SDK/src/external/jsoncpp/LICENSE
+      DESTINATION "${MOCKTAIL_INSTALL_DATA_DIR}/licenses"
+      RENAME jsoncpp.txt
+    )
+  endif()
+endif()
 # The installed desktop entry names the binary by its install path, so it
 # launches from sessions whose PATH lacks the install prefix. Uses the prefix
 # given at install time, not the configure-time one.
@@ -929,8 +970,8 @@ install(CODE "
   string(REPLACE \"Exec=env SDL_VIDEODRIVER=wayland,x11 mocktail %u\"
          \"Exec=env SDL_VIDEODRIVER=wayland,x11 \${MOCKTAIL_DESKTOP_BINDIR}/mocktail %u\"
          MOCKTAIL_DESKTOP_ENTRY \"\${MOCKTAIL_DESKTOP_ENTRY}\")
-  string(REPLACE \"Exec=mocktail --settings\"
-         \"Exec=\${MOCKTAIL_DESKTOP_BINDIR}/mocktail --settings\"
+  string(REPLACE \"Exec=mocktail --\"
+         \"Exec=\${MOCKTAIL_DESKTOP_BINDIR}/mocktail --\"
          MOCKTAIL_DESKTOP_ENTRY \"\${MOCKTAIL_DESKTOP_ENTRY}\")
   file(WRITE \"${CMAKE_BINARY_DIR}/io.github.Orvii.Ayaz.desktop\"
        \"\${MOCKTAIL_DESKTOP_ENTRY}\")

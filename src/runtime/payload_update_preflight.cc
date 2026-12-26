@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,6 +27,7 @@
 
 #include "runtime/helper_environment.h"
 #include "runtime/https_json.h"
+#include "runtime/runtime_config_file.h"
 
 extern char** environ;
 
@@ -413,12 +415,14 @@ struct UpdaterRun {
 };
 
 // Runs `helper <command>`, relaying its stderr and keeping its last failure;
-// `output`, when given, receives its stdout.
+// `output`, when given, receives its stdout. `extra` entries are added to the
+// child's environment.
 UpdaterRun RunUpdater(const Environment& environment, const RuntimePaths& paths,
                       const std::filesystem::path& helper,
                       const std::vector<std::string>& command,
                       bool show_progress, std::string_view name,
-                      std::string* output);
+                      std::string* output,
+                      const std::vector<std::string>& extra = {});
 
 }  // namespace
 
@@ -442,7 +446,7 @@ std::string DescribeUpdateFailure(std::string_view details) {
 
 PayloadUpdatePreflightResult RunPayloadUpdatePreflight(
     const Environment& environment, const RuntimePaths& paths,
-    bool force_run_latest) {
+    bool force_run_latest, bool install_waiting) {
   PayloadUpdatePreflightResult result;
   if (!force_run_latest &&
       (Enabled(environment, "MOCKTAIL_SKIP_UPDATE_CHECK") ||
@@ -460,10 +464,11 @@ PayloadUpdatePreflightResult RunPayloadUpdatePreflight(
   }
 
   result.attempted = true;
-  const UpdaterRun run = RunUpdater(
-      environment, paths, helper,
-      {"update", force_run_latest ? "--force-run-latest" : "--startup-preflight"},
-      true, "Roblox update preflight", nullptr);
+  std::vector<std::string> command = {
+      "update", force_run_latest ? "--force-run-latest" : "--startup-preflight"};
+  if (install_waiting && !force_run_latest) command.emplace_back("--install-waiting");
+  const UpdaterRun run = RunUpdater(environment, paths, helper, command, true,
+                                    "Roblox update preflight", nullptr);
   result.error = run.error;
   result.details = run.details;
   if (run.failed) {
@@ -473,13 +478,64 @@ PayloadUpdatePreflightResult RunPayloadUpdatePreflight(
   return result;
 }
 
+bool RobloxUpdateChecksOff(const Environment& environment) {
+  return Enabled(environment, "MOCKTAIL_SKIP_UPDATE_CHECK") ||
+         environment.HasNonEmpty("ROBLOX_LIB_PATH");
+}
+
+LatestRoblox CheckLatestRoblox(const Environment& environment,
+                               const RuntimePaths& paths) {
+  if (RobloxUpdateChecksOff(environment)) return {};
+  const std::filesystem::path helper = UpdateHelper(environment);
+  if (helper.empty()) return {};
+  std::string output;
+  const UpdaterRun run = RunUpdater(environment, paths, helper, {"check-latest"},
+                                    false, "Roblox update check", &output);
+  LatestRoblox latest;
+  std::istringstream line(output);
+  if (!run.error.empty() ||
+      !(line >> latest.version_name >> latest.version_code)) {
+    return {};
+  }
+  return latest;
+}
+
+PayloadUpdatePreflightResult RunRobloxUpdate(const Environment& environment,
+                                             const RuntimePaths& paths) {
+  PayloadUpdatePreflightResult result;
+  const std::filesystem::path helper = UpdateHelper(environment);
+  if (helper.empty()) {
+    result.error = "cannot locate the Mocktail update helper";
+    return result;
+  }
+  result.attempted = true;
+  // The launcher opens before the game exports its backend; the test launch
+  // needs the configured one.
+  std::vector<std::string> extra;
+  if (!environment.HasNonEmpty("MOCKTAIL_GRAPHICS_BACKEND")) {
+    const RuntimeConfigLoadResult config =
+        LoadRuntimeConfig(environment, paths.config_file());
+    if (config && !config.config.graphics_backend_name().empty()) {
+      extra.push_back("MOCKTAIL_GRAPHICS_BACKEND=" +
+                      config.config.graphics_backend_name());
+    }
+  }
+  const UpdaterRun run = RunUpdater(environment, paths, helper, {"update"},
+                                    false, "Roblox update", nullptr, extra);
+  result.error = run.error;
+  result.details = run.details;
+  if (run.failed) result.error = "Roblox update failed";
+  return result;
+}
+
 namespace {
 
 UpdaterRun RunUpdater(const Environment& environment, const RuntimePaths& paths,
                       const std::filesystem::path& helper,
                       const std::vector<std::string>& command,
                       bool show_progress, std::string_view name,
-                      std::string* output) {
+                      std::string* output,
+                      const std::vector<std::string>& extra) {
   UpdaterRun result;
   std::vector<std::string> argument_storage = {helper.string()};
   argument_storage.insert(argument_storage.end(), command.begin(),
@@ -506,6 +562,7 @@ UpdaterRun RunUpdater(const Environment& environment, const RuntimePaths& paths,
   };
   std::vector<std::string> child_environment =
       ChildEnvironment(paths, progress.socket());
+  child_environment.insert(child_environment.end(), extra.begin(), extra.end());
   std::vector<char*> child_environment_pointers;
   child_environment_pointers.reserve(child_environment.size() + 1);
   for (std::string& entry : child_environment) {
@@ -796,7 +853,7 @@ void BackgroundPayloadUpdate::Start(const Environment& environment,
         }
         (void)syscall(SYS_ioprio_set, kIoprioWhoProcess, thread,
                       kIoprioLowestBestEffort);
-        // Past most game joins, so a release found then is ready next launch.
+        // Past most game joins, so a release found then is ready to install.
         auto delay = std::min(interval, kFirstBackgroundUpdateDelay);
         bool roblox_urgent = false;
         if (!version_name.empty()) {
