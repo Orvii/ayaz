@@ -1,105 +1,32 @@
-<!-- Modified for Ayaz. The upstream Nightcap README follows the Ayaz section. -->
 <div align="center">
-  <img src="nightcap-perf/art/ayaz.png" alt="Ayaz" width="128">
-  <h1 style="margin-top: 5px;">Ayaz</h1>
-  <p>Nightcap tabanlı bağımsız Linux Roblox başlatıcısı</p>
-</div>
-
-Ayaz, [Nightcap](https://github.com/CoderDayton/nightcap) 0.6.1 üzerine kurulu
-bağımsız bir derlemedir. Nightcap projesi, CoderDayton veya Roblox Corporation
-ile resmî bağlantısı yoktur ve onlar tarafından onaylanmamıştır. Roblox
-istemcisi pakete dahil değildir.
-
-## Ayaz'da neler farklı
-
-- **Kendi Flatpak kimliği:** `io.github.Orvii.Ayaz`. Upstream Nightcap ile yan
-  yana kurulabilir, ayarlar ve oturum ayrı tutulur.
-- **Türkçe arayüz:** ayarlar sayfaları, arama (Ctrl+K), hızlı erişim
-  kısayolları ve değiştirilen ayarlar filtresi.
-- **Performans:** isteğe bağlı kare hızı sınırlama (`NIGHTCAP_HOST_FPS`),
-  yalnızca kare sürelerini yazan hafif kayıt modu, ETC2 dokularının çekirdeklere
-  daha iyi bölünmesi, fare ve metin girişinde daha az iş.
-- **Host-core performansı:** [SIMD, JNI, Vulkan ve A/B ölçümleri](docs/ayaz-core-next.md).
-- **Ayaz başlatıcısı** ([nightcap-perf/](nightcap-perf/README.md)): FPS
-  profilleri, kare süresi raporları, Discord paylaşımı ölçümü, ölçüm geçmişi,
-  FastFlag seçenekleri, profil dışa/içe aktarma ve Flatpak kurulumu.
-
-![Ayaz başlatıcısı](nightcap-perf/preview.png)
-
-## Kurulum
-
-1. [Sürümler](https://github.com/Orvii/ayaz/releases) sayfasından
-   `ayaz-<sürüm>-x86_64.tar.gz` dosyasını indir ve aç.
-2. `./install.sh` çalıştır. Betik dosyaları `SHA256SUMS` ile doğrular ve
-   başlatıcıyı `~/.local` altına kurar.
-3. Uygulama menüsünden **Ayaz Başlatıcı**'yı aç, **Hesap ve kurulum**
-   sekmesinden **Ayaz Player**'ı kur.
-
-Daha önce upstream Nightcap kullandıysan aynı sekmedeki **Nightcap verilerini
-aktar** ayarlarını ve kurulu Roblox istemcisini kopyalar (oturum bilgileri
-hariç).
-
-## Derleme ve geliştirme
-
-- C++ istemcisi: aşağıdaki upstream belgeleri geçerlidir. Flatpak manifesti
-  `packaging/flatpak/io.github.Orvii.Ayaz.json`.
-- Başlatıcı: `cd nightcap-perf && cargo build --release`.
-- CI yalnızca `Orvii/ayaz` deposunda çalışır. `v*` etiketi sürüm iş akışını
-  başlatır.
-- Upstream değişikliklerini almak için:
-  `git fetch upstream && git merge upstream/main` (upstream =
-  `https://github.com/CoderDayton/nightcap`).
-
-## Lisans
-
-Apache License 2.0. Değiştirilen dosyalar özgün bildirimlerini korur ve
-değişiklik notu taşır. Ayrıntılar: [LICENSE](LICENSE),
-[nightcap-perf/CHANGES](nightcap-perf/CHANGES).
-
----
-
-# Upstream Nightcap README
-
-<!-- Modified by vii from komaruworld/mocktail. See "About this fork" below. -->
-<div align="center">
-  <img src="https://raw.githubusercontent.com/CoderDayton/nightcap/main/packaging/io.github.CoderDayton.nightcap.svg" alt="Nightcap logo" width="128">
+  <img src="https://raw.githubusercontent.com/Orvii/ayaz/main/packaging/io.github.Orvii.Ayaz.svg" alt="Ayaz logo" width="128">
   <h1 style="margin-top: 5px;">
-    Nightcap
+    Ayaz
     <br>
-    <a href="https://github.com/CoderDayton/nightcap/actions/workflows/ci.yml"><img src="https://github.com/CoderDayton/nightcap/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-    <a href="https://github.com/CoderDayton/nightcap/stargazers"><img src="https://img.shields.io/github/stars/CoderDayton/nightcap?style=flat&logo=github" alt="Stars"></a>
+    <a href="https://github.com/Orvii/ayaz/actions/workflows/ci.yml"><img src="https://github.com/Orvii/ayaz/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://github.com/Orvii/ayaz/stargazers"><img src="https://img.shields.io/github/stars/Orvii/ayaz?style=flat&logo=github" alt="Stars"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
     <a href="https://discord.gg/DbAUG9hBFU"><img alt="Discord" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Finvites%2FDbAUG9hBFU%3Fwith_counts%3Dtrue&query=%24.approximate_member_count&label=Discord&logo=discord&logoColor=white&color=5865F2&suffix=%20members"></a>
   </h1>
 </div>
 
-Nightcap is Roblox on Linux, tuned for desktop play. It is a Mocktail fork
+Ayaz is Roblox on Linux, tuned for desktop play. It is a Mocktail fork
 that keeps up with Roblox updates, with extra bug fixes, custom assets and
 more. It runs the Android `x86_64` Roblox client on Linux, including a Linux
 userspace hosted by FreeBSD's Linuxulator. It provides the Android ABI and JNI
 pieces the client expects, then connects them to SDL3 and Vulkan or OpenGL on
 the Linux side.
 
-This is the Android edition of Nightcap. The
-[Mac edition](https://github.com/CoderDayton/nightcap-mac) runs Roblox's macOS
-desktop client instead.
 
-Nightcap is an independent community project. It is not affiliated with Roblox
+Ayaz is an independent community project. It is not affiliated with Roblox
 Corporation or VinegarHQ and does not distribute the Roblox client.
-
-## Two editions
-
-| Edition | Runs | Repo |
-|---|---|---|
-| Nightcap Android | Roblox's Android app | this repo |
-| Nightcap Mac | Roblox's macOS desktop client | [CoderDayton/nightcap-mac](https://github.com/CoderDayton/nightcap-mac) |
 
 ## About this fork
 
-Nightcap is a fork of [komaruworld/mocktail](https://github.com/komaruworld/mocktail)
+Ayaz is a fork of [CoderDayton/nightcap](https://github.com/CoderDayton/nightcap)
 with extra fixes for playing on a PC. The program and config paths keep the
 `mocktail` name so upstream fixes still apply cleanly. The app ID is
-`io.github.CoderDayton.nightcap`, so Nightcap and upstream can be installed
+`io.github.Orvii.ayaz`, so Ayaz and upstream can be installed
 side by side.
 
 - **Roblox updates.** New versions work soon after release. The last working
@@ -130,49 +57,36 @@ More: [custom textures](textures/README.md) ·
 ## Install with AppImage
 
 Grab the AppImage from the
-[latest release](https://github.com/CoderDayton/nightcap/releases/latest),
+[latest release](https://github.com/Orvii/ayaz/releases/latest),
 make it executable, and run it:
 
 ```bash
-chmod +x Nightcap-x86_64.AppImage
-./Nightcap-x86_64.AppImage
+chmod +x Ayaz-x86_64.AppImage
+./Ayaz-x86_64.AppImage
 ```
 
-On first run it offers to add Nightcap to your app menu. If you move the
+On first run it offers to add Ayaz to your app menu. If you move the
 AppImage, run it once from its new place and the entry follows it.
-
-## Install on Arch Linux from the AUR
-
-[`nightcap-bin`](https://aur.archlinux.org/packages/nightcap-bin) installs the
-prebuilt latest release, with nothing to compile.
-[`nightcap-git`](https://aur.archlinux.org/packages/nightcap-git) builds the
-current `main` branch. Both are maintained by
-[@dim-ghub](https://github.com/dim-ghub):
-
-```bash
-paru -S nightcap-bin    # or: yay -S nightcap-bin
-paru -S nightcap-git    # latest main, built from source
-```
 
 Install one or the other; they replace each other.
 
 ## Install with Flatpak
 
 ```bash
-flatpak install --user https://coderdayton.github.io/nightcap/nightcap.flatpakref
-flatpak run io.github.CoderDayton.nightcap
+flatpak install --user https://orvii.github.io/ayaz/ayaz.flatpakref
+flatpak run io.github.Orvii.ayaz
 ```
 
-Updates arrive through `flatpak update`. Nightcap is not on Flathub yet.
+Updates arrive through `flatpak update`. Ayaz is not on Flathub yet.
 
 A nightly build of `main` installs beside it and shares its settings:
 
 ```bash
-flatpak install --user https://coderdayton.github.io/nightcap/nightcap-nightly.flatpakref
-flatpak run --branch=nightly io.github.CoderDayton.nightcap
+flatpak install --user https://orvii.github.io/ayaz/ayaz-nightly.flatpakref
+flatpak run --branch=nightly io.github.Orvii.ayaz
 ```
 
-`flatpak make-current --user io.github.CoderDayton.nightcap stable` points
+`flatpak make-current --user io.github.Orvii.ayaz stable` points
 the app menu back at the regular build.
 
 ## Distribution packages
@@ -180,19 +94,19 @@ the app menu back at the regular build.
 Each release also carries a DEB, an RPM for each supported Fedora release
 (`fc44`, `fc45`), and a pacman package, with a signed `SHA256SUMS` covering
 every file, on the
-[releases page](https://github.com/CoderDayton/nightcap/releases/latest).
+[releases page](https://github.com/Orvii/ayaz/releases/latest).
 Pick the RPM whose `fc` number matches your Fedora:
 
 ```bash
-sudo apt install ./nightcap_<version>_amd64.deb
-sudo dnf install ./nightcap-<version>-1.fc45.x86_64.rpm
-sudo pacman -U nightcap-<version>-1-x86_64.pkg.tar.zst
+sudo apt install ./ayaz_<version>_amd64.deb
+sudo dnf install ./ayaz-<version>-1.fc45.x86_64.rpm
+sudo pacman -U ayaz-<version>-1-x86_64.pkg.tar.zst
 ```
 
 They install `/usr/bin/mocktail`, so they conflict with upstream's `mocktail`
 package.
 
-Nightcap is in no other distribution repository.
+Ayaz is in no other distribution repository.
 
 Or build and install from source using the steps under
 [Building](#building).
@@ -204,7 +118,7 @@ Roblox APK -> signature and ABI checks -> Bionic + JNI -> SDL3 + Vulkan/OpenGL
 ```
 
 The APK is checked before any native code is loaded. It is downloaded on first
-launch and is not bundled with Nightcap. The last working copy is kept in case
+launch and is not bundled with Ayaz. The last working copy is kept in case
 an update fails.
 
 An interrupted update leaves `.previous_good-recovery.json` or
@@ -216,9 +130,9 @@ is not intact, updates stay blocked: check `current.json` and
 <details>
 <summary>Screenshots</summary>
 
-![Roblox home in Nightcap](assets/screenshots/flatpak-home.png)
+![Roblox home in Ayaz](assets/screenshots/flatpak-home.png)
 
-![Roblox gameplay in Nightcap](assets/screenshots/flatpak-gameplay-tower.png)
+![Roblox gameplay in Ayaz](assets/screenshots/flatpak-gameplay-tower.png)
 
 </details>
 
@@ -247,15 +161,15 @@ Docs:
 ## FFlag overrides
 
 Put a JSON object in `$XDG_CONFIG_HOME/mocktail/fflags.json` (usually
-`~/.config/mocktail/fflags.json`). Nightcap applies it on the next launch.
+`~/.config/mocktail/fflags.json`). Ayaz applies it on the next launch.
 [docs/FFLAGS.md](docs/FFLAGS.md) lists recommended flags, ones to avoid, and
-which flags Nightcap sets itself.
+which flags Ayaz sets itself.
 **Advanced → FFlag overrides** in the [settings window](#settings) edits
 this file: each known flag says what it does, like more FPS or less video
 memory, and what it costs. Flags can be
 turned off without deleting them, and sets of flags are kept as presets in
 `fflags-presets.json` beside it. **Edit as Text** edits the file by hand, and
-does not save text that Nightcap could not load.
+does not save text that Ayaz could not load.
 
 PC profiles use the legacy Charts page by default to avoid the blank screen
 caused by `Color3` errors in the newer SDUI page. An explicit
@@ -276,7 +190,7 @@ user override is not removed. See [host performance profiles](docs/host-performa
 
 ## Settings
 
-Open the settings window from the app menu: right-click Nightcap and pick
+Open the settings window from the app menu: right-click Ayaz and pick
 Settings. Or run:
 
 ```sh
@@ -284,15 +198,15 @@ mocktail --settings
 ```
 
 With the Flatpak, run
-`flatpak run io.github.CoderDayton.nightcap --settings`. To open it with a
+`flatpak run io.github.Orvii.ayaz --settings`. To open it with a
 key, bind that command to a keyboard shortcut in your desktop's settings. If
 Settings is missing from the menu right after you install, log out and back
 in.
 
 The window edits `~/.config/mocktail/config.yaml`. It keeps your comments
-and layout, saves each change at once, and does not save a value Nightcap
+and layout, saves each change at once, and does not save a value Ayaz
 could not start with. The overlay settings apply at once, even in game.
-Other changes apply the next time Nightcap starts. If Nightcap is open, the
+Other changes apply the next time Ayaz starts. If Ayaz is open, the
 window offers to restart it, except in the Flatpak.
 
 You can also edit the file by hand. Useful options:
@@ -307,7 +221,7 @@ You can also edit the file by hand. Useful options:
 ## Building
 
 Linux `x86_64` is supported. Experimental FreeBSD 15.1 Linuxulator support has
-been tested with an `x86_64` Fedora 44 userspace. On FreeBSD, Nightcap runs
+been tested with an `x86_64` Fedora 44 userspace. On FreeBSD, Ayaz runs
 inside Linuxulator; it is not a native FreeBSD binary. Building requires CMake
 3.20+, Git, pkg-config, LLD, binutils, a C++17 compiler, SDL 3.4+, SDL3_ttf,
 Vulkan, EGL, libplacebo, fontconfig, libcurl, OpenSSL, libelf, libyaml, libpng,
@@ -362,8 +276,8 @@ sudo dnf install gcc-c++ cmake git ninja-build pkgconf-pkg-config lld \
 </details>
 
 ```bash
-git clone --recurse-submodules https://github.com/CoderDayton/nightcap.git
-cd nightcap
+git clone --recurse-submodules https://github.com/Orvii/ayaz.git
+cd ayaz
 make build
 ./build/mocktail
 ```
@@ -390,53 +304,6 @@ To run the same checks as CI before each commit and push, install
 ```bash
 lefthook install
 ```
-
-## Experimental VR
-
-Experimental OpenXR VR support on Linux `x86_64` using WiVRn or SteamVR/ALVR.
-
-VR finds the Roblox addresses it needs at start-up, so it follows Roblox
-updates without a new Nightcap. If they can't be found, `--vr` stops with the
-reason and `vr.mode: auto` starts on the desktop.
-
-Every release package includes VR. The Flatpak can only use the Flathub
-WiVRn (`io.github.wivrn.wivrn`).
-
-### Run
-
-Start WiVRn or SteamVR/ALVR and connect your headset first:
-
-```bash
-mocktail --vr
-```
-
-The VR tab of the settings window can instead start every launch in VR, or add
-a **Play VR** button next to **Play**. `vr.mode: auto` starts in VR only when
-SteamVR is running with a headset connected.
-
-The OpenXR runtime is detected automatically. To pick one manually:
-
-```bash
-MOCKTAIL_VR_RUNTIME=wivrn mocktail --vr
-# or
-MOCKTAIL_VR_RUNTIME=alvr MOCKTAIL_GRAPHICS_BACKEND=direct-vulkan mocktail --vr
-```
-
-### Build with VR
-
-Source builds compile VR when the `third_party/OpenXR-SDK` and
-`third_party/smaa` submodules are checked out (`MOCKTAIL_ENABLE_VR` defaults
-to `AUTO`). `-DMOCKTAIL_ENABLE_VR=ON` makes a missing submodule an error, `OFF`
-leaves VR out, and `-DMOCKTAIL_USE_SYSTEM_OPENXR=ON` links the system OpenXR
-loader instead of the submodule.
-
-If you previously set `XR_RUNTIME_JSON`, unset it before switching runtimes.
-Use `--no-vr` for desktop mode.
-
-A keyboard opens in the headset when a text box takes focus. The rest is in
-[docs/VR.md](docs/VR.md): menus and typing, every VR environment variable,
-adding a Roblox build, and testing without a headset.
-
 ## License
 
 [Apache License 2.0](LICENSE). Third-party components keep their own licenses.
