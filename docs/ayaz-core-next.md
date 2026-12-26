@@ -59,7 +59,8 @@ the same flags, verifies byte equivalence and writes raw paired results.
 - 338 enabled focused native tests passed (9 disabled manual workloads).
 - All 23 decoder tests passed with AddressSanitizer/UndefinedBehaviorSanitizer
   and separately with the scalar alpha fallback.
-- All 33 launcher Rust tests passed; rustfmt and Clippy passed.
+- Historical: all 33 tests of the since-removed Rust launcher passed;
+  rustfmt and Clippy passed.
 - Python suite: 126 tests, 30 skipped, no failures.
 
 ## Remaining validation

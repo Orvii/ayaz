@@ -236,7 +236,8 @@ You can also edit the file by hand. Useful options:
 
 These changes take effect on the next game launch. The old launcher's
 measurement history, Discord A/B reports and gamescope scaling panel have not
-been ported to the native UI. Archived logos and illustrations are in
+been ported to the native UI; see the
+[migration guide](docs/native-launcher-migration.md). Archived logos and illustrations are in
 [`assets/ayaz/art/`](assets/ayaz/art/); old launcher screenshots in
 [`assets/ayaz/screenshots/`](assets/ayaz/screenshots/) are historical references,
 not previews of the current UI.
