@@ -1331,6 +1331,7 @@ add_executable(vulkan_etc2_emulation_test
   etc2_device_recreation_test.cc
   etc2_cpu_upload_failure_test.cc
   etc2_upload_bounds_test.cc
+  etc2_buffer_bounds_test.cc
   vulkan_etc2_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc

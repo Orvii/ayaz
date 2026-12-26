@@ -237,6 +237,8 @@ class VulkanEtc2Emulation final {
       const VkAllocationCallbacks* allocator, VkDescriptorSetLayout* layout);
   // Called after a successful vkAllocateMemory, so the CPU never maps memory
   // the host cannot read.
+  VkResult CreateBuffer(VkDevice device, const VkBufferCreateInfo* info,
+                        const VkAllocationCallbacks* allocator, VkBuffer* buffer);
   void TrackAllocation(VkDevice device, const VkMemoryAllocateInfo* info,
                        VkDeviceMemory memory);
   VkResult BindBufferMemory(VkDevice device, VkBuffer buffer,

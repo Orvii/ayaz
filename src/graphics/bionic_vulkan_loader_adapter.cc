@@ -1204,6 +1204,7 @@ PFN_vkVoidFunction AdapterProc(const char* name) {
   MOCKTAIL_VK_PROC(vkUnmapMemory)
   MOCKTAIL_VK_PROC(vkUnmapMemory2)
   MOCKTAIL_VK_PROC(vkFreeMemory)
+  MOCKTAIL_VK_PROC(vkCreateBuffer)
   MOCKTAIL_VK_PROC(vkDestroyBuffer)
   MOCKTAIL_VK_PROC(vkCmdCopyBufferToImage)
   MOCKTAIL_VK_PROC(vkCmdCopyImage)
@@ -4169,6 +4170,12 @@ VKAPI_ATTR void VKAPI_CALL vkFreeMemory(
   mocktail::graphics::TraceScope scope(mocktail::graphics::ActiveProfileTrace(),
                                        "vkFreeMemory", "memory");
   State().etc2.FreeMemory(device, memory, allocator);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(
+    VkDevice device, const VkBufferCreateInfo* info,
+    const VkAllocationCallbacks* allocator, VkBuffer* buffer) {
+  return State().etc2.CreateBuffer(device, info, allocator, buffer);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkDestroyBuffer(

@@ -1830,6 +1830,11 @@ struct VulkanEtc2Emulation::State {
   std::atomic<std::uint64_t> remapped_barriers{0};
   std::atomic<std::uint64_t> barrier_log_ns{0};
   std::unordered_map<VkBuffer, BufferBinding> buffers;
+  struct BufferSize {
+    VkDevice device;
+    VkDeviceSize size;
+  };
+  std::unordered_map<VkBuffer, BufferSize> buffer_sizes;
   std::unordered_map<VkDeviceMemory, Mapping> mappings;
   struct Allocation {
     VkDevice device = VK_NULL_HANDLE;
@@ -4543,6 +4548,7 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
       }
     };
     erase_owned(state_->buffers);
+    erase_owned(state_->buffer_sizes);
     erase_owned(state_->mappings);
     erase_owned(state_->allocation_flags);
     // Tickets are process-monotonic. Keep any newer work of other devices.
@@ -5229,6 +5235,22 @@ std::uint64_t Etc2FailureCount(const char* message) {
   return total;
 }
 
+VkResult VulkanEtc2Emulation::CreateBuffer(
+    VkDevice device, const VkBufferCreateInfo* info,
+    const VkAllocationCallbacks* allocator, VkBuffer* buffer) {
+  const HostDevice* dev = state_->Find(device);
+  if (dev == nullptr || dev->create_buffer == nullptr) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  const VkResult result = dev->create_buffer(device, info, allocator, buffer);
+  if (result == VK_SUCCESS && dev->emulated && info != nullptr &&
+      buffer != nullptr && *buffer != VK_NULL_HANDLE) {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    state_->buffer_sizes[*buffer] = {device, info->size};
+  }
+  return result;
+}
+
 void VulkanEtc2Emulation::TrackAllocation(VkDevice device,
                                           const VkMemoryAllocateInfo* info,
                                           VkDeviceMemory memory) {
@@ -5361,6 +5383,7 @@ void VulkanEtc2Emulation::DestroyBuffer(VkDevice device, VkBuffer buffer,
   if (dev->emulated) {
     std::lock_guard<std::mutex> lock(state_->mutex);
     state_->buffers.erase(buffer);
+    state_->buffer_sizes.erase(buffer);
   }
   dev->destroy_buffer(device, buffer, allocator);
 }
@@ -6701,6 +6724,15 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         block_copies.back().order += base;
       }
       for (const PendingUpload& upload : record.uploads) {
+        const auto size = state_->buffer_sizes.find(upload.source);
+        if (size != state_->buffer_sizes.end() &&
+            size->second.device == upload.device &&
+            (upload.source_offset > size->second.size ||
+             upload.source_span > size->second.size - upload.source_offset)) {
+          LogFailure("upload source lies outside its buffer");
+          if (!upload.keep_only) result.status = VK_ERROR_UNKNOWN;
+          continue;
+        }
         const auto binding = state_->buffers.find(upload.source);
         if (binding == state_->buffers.end() ||
             binding->second.device != upload.device) {
