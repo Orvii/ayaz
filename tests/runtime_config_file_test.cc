@@ -1956,13 +1956,13 @@ TEST(RuntimeConfigFileTest, LoadsNativePerformanceOptIns) {
   EXPECT_EQ(configured.config.etc2_wave_size(), "32");
   EXPECT_FALSE(configured.config.texture_compression());
   EXPECT_FALSE(configured.config.smooth_texture_loading());
-  EXPECT_EQ(configured.config.small_texture_upscale(), "1");
+  EXPECT_TRUE(configured.config.small_texture_upscale().empty());
   std::string error;
   ASSERT_TRUE(ExportRuntimeConfigEnvironment(configured.config, &error)) << error;
   EXPECT_STREQ(getenv("AYAZ_ADAPTIVE_TEXTURE_WORKERS"), "1");
   EXPECT_STREQ(getenv("AYAZ_DEVELOPER_TELEMETRY"), "1");
   EXPECT_STREQ(getenv("AYAZ_ETC2_WAVE_SIZE"), "32");
-  EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "1");
+  EXPECT_EQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), nullptr);
   for (const char* name : {"AYAZ_ADAPTIVE_TEXTURE_WORKERS", "AYAZ_DEVELOPER_TELEMETRY",
                            "AYAZ_ETC2_WAVE_SIZE", "MOCKTAIL_SMALL_TEXTURE_UPSCALE"})
     unsetenv(name);
@@ -1973,6 +1973,39 @@ TEST(RuntimeConfigFileTest, LoadsNativePerformanceOptIns) {
   ASSERT_TRUE(Clean(explicit_values)) << explicit_values.error;
   EXPECT_FALSE(explicit_values.config.developer_telemetry());
   EXPECT_TRUE(explicit_values.config.texture_compression());
+}
+
+TEST(RuntimeConfigFileTest, TextureQualityPresetOverridesOnlyProfileDefaults) {
+  for (const char* profile : {"base", "play", "share", "max"}) {
+    for (const char* quality : {"auto", "quality", "memory"}) {
+      SCOPED_TRACE(std::string(profile) + "/" + quality);
+      const std::string yaml =
+          std::string("version: 1\nperformance:\n  profile: ") + profile +
+          "\n  texture_quality: " + quality + "\n";
+      const bool budget = std::string_view(quality) == "memory" ||
+          (std::string_view(quality) == "auto" &&
+           std::string_view(profile) != "base");
+      const auto loaded = LoadRuntimeConfigText(MapEnvironment(), yaml);
+      ASSERT_TRUE(Clean(loaded)) << loaded.error;
+      EXPECT_EQ(loaded.config.small_texture_upscale(), budget ? "1" : "");
+      std::string error;
+      // Export must remove a stale factor as well as preserve an explicit one.
+      ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "8", 1), 0);
+      ASSERT_TRUE(ExportRuntimeConfigEnvironment(loaded.config, &error)) << error;
+      if (budget) {
+        EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "1");
+      } else {
+        EXPECT_EQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), nullptr);
+      }
+      const auto overridden = LoadRuntimeConfigText(
+          MapEnvironment({{"MOCKTAIL_SMALL_TEXTURE_UPSCALE", "2"}}), yaml);
+      ASSERT_TRUE(Clean(overridden)) << overridden.error;
+      EXPECT_EQ(overridden.config.small_texture_upscale(), "2");
+      ASSERT_TRUE(ExportRuntimeConfigEnvironment(overridden.config, &error)) << error;
+      EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "2");
+    }
+  }
+  unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE");
 }
 
 TEST(RuntimeConfigFileTest, RejectsInvalidAyazPerformanceControls) {

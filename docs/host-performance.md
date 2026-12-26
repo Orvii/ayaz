@@ -14,7 +14,9 @@ A setting you saved yourself overrides the profile, and an environment variable 
 - **Texture workers** (`performance.texture_workers`) controls CPU ETC2 work only, not game scripts or GPU decoding. `auto` counts physical cores in the calling thread's allowed CPU set on first use. It budgets one fewer worker on three or more cores, falling back to half the logical CPUs for missing topology and serial processing for unknown affinity. Manual `1` through `8` includes the caller and is bounded by allowed logical CPUs. The small-job threshold can reduce this further. This is not core pinning. Compare `auto` and `2` during a repeatable loading sequence, not just a stationary view.
 - **CPU waiting method** (`performance.engine_pump_rest`) is described in [PERFORMANCE.md](PERFORMANCE.md#the-main-thread-pump). Set it to `auto` in `config.yaml` to keep automatic selection under a profile that sleeps.
 
-`MOCKTAIL_SMALL_TEXTURE_UPSCALE` overrides the enlargement factor for one run.
+The independent **Texture quality preset** uses the selected profile's defaults in auto mode, restores the decoder's default 4x enlargement in quality mode, and disables enlargement in memory mode. The existing GPU memory budget still applies. `MOCKTAIL_SMALL_TEXTURE_UPSCALE` overrides the enlargement factor for one run.
+
+The experimental **ETC2 decode subgroup** opt-in can request Wave32 for Ayaz's own decoder on compatible desktop Vulkan devices, including VR-enabled builds running without an active XR backend. XR-owned devices retain the original device creation path and driver-default subgroup policy.
 
 The old `nightcap-perf` launcher and its commands are gone. [native-launcher-migration.md](native-launcher-migration.md) lists what was ported and what was not.
 

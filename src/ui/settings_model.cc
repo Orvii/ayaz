@@ -1136,7 +1136,7 @@ const std::vector<SettingsPage>& SettingsPages() {
                  SettingKind::kToggle, {}, "false", {}},
                 {"performance.etc2_wave_size",
                  "ETC2 decode subgroup (experimental)",
-                 "Wave32 only affects Ayaz's own GPU texture decoder; unsupported and VR devices use the driver default. Applies on next launch.",
+                 "Wave32 only affects Ayaz's own GPU texture decoder; unsupported and XR-owned devices use the driver default. Applies on next launch.",
                  SettingKind::kChoice,
                  {{"auto", "Driver default"}, {"32", "Wave32"}},
                  "auto", {}},

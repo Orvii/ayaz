@@ -657,7 +657,14 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
         (*environment)["MOCKTAIL_ETC2_BC_TRANSCODE"] = *quality == "quality" ? "0" : "1";
       if (!value("graphics.smooth_texture_loading").has_value())
         (*environment)["MOCKTAIL_ETC2_ENCODE_BUDGET"] = *quality == "quality" ? "0" : "1";
-      (*environment)["MOCKTAIL_SMALL_TEXTURE_UPSCALE"] = "1";
+      // Quality restores the decoder's default enlargement even when a
+      // performance profile selected the memory-saving factor. Process
+      // environment overrides are still applied by the loader afterwards.
+      if (*quality == "quality") {
+        environment->erase("MOCKTAIL_SMALL_TEXTURE_UPSCALE");
+      } else {
+        (*environment)["MOCKTAIL_SMALL_TEXTURE_UPSCALE"] = "1";
+      }
     }
   }
   for (const auto& [key, variable] :
