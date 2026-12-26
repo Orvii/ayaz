@@ -72,6 +72,17 @@ TEST(BuildProfileTest, FindsCurrentPayloadAsSupported) {
   EXPECT_EQ(bridge.current_vtable_index(), 8U);
 }
 
+TEST(BuildProfileTest, FindsRoblox2750WithoutRemovingFallbacks) {
+  const auto result = FindBuildProfile(kManifestPath,
+      "13370089d386084707905b264a71676e09fdd532");
+  ASSERT_TRUE(result && result.profile) << result.error;
+  EXPECT_EQ(result.profile->version_name, "2.750.2046");
+  EXPECT_EQ(result.profile->version_code, 25104U);
+  EXPECT_TRUE(result.profile->default_allowed);
+  EXPECT_FALSE(result.profile->allow_legacy_binary_patches);
+  EXPECT_TRUE(result.profile->fmod_output_device_bridge.has_value());
+}
+
 TEST(BuildProfileTest, ReportsUnknownBuildWithoutInventingProfile) {
   const ProfileLookupResult result = FindBuildProfile(
       kManifestPath, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
