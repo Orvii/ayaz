@@ -383,12 +383,13 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
     COMPILE_OPTIONS -Wno-array-bounds
   )
 endif()
-target_link_libraries(mocktail_runtime PUBLIC Threads::Threads)
+# Public runtime headers expose nlohmann::json; propagate its include path.
+target_link_libraries(mocktail_runtime PUBLIC Threads::Threads
+  nlohmann_json::nlohmann_json)
 target_link_libraries(mocktail_runtime PRIVATE
   Vulkan::Headers
   OpenSSL::Crypto
   CURL::libcurl
-  nlohmann_json::nlohmann_json
   PkgConfig::GIO
   PkgConfig::LIBYAML
   PkgConfig::LIBPNG
