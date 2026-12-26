@@ -12,7 +12,7 @@ namespace nightcap::ui {
 
 inline constexpr std::string_view kRobloxLinksKey = "roblox_links";
 inline constexpr std::string_view kDesktopEntry =
-    "io.github.CoderDayton.nightcap.desktop";
+    "io.github.Orvii.Ayaz.desktop";
 
 // False in the Flatpak, whose defaults the desktop never reads.
 bool CanChangeLinkHandler();
