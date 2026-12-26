@@ -32,6 +32,14 @@ the guest timeline feature, GPU decode policy and texture quality unchanged.
 `MOCKTAIL_ETC2_ASYNC_DECODE=1` restores the asynchronous upload path for
 diagnosis; `0` forces synchronous preparation on every GPU. This may
 increase CPU submit latency.
+
+On Haswell, the same-surface Vulkan text compositor also defaults off.
+This avoids importing the game device into libplacebo and adding overlay
+dispatches and semaphore hand-offs to presentation. The in-game text HUD
+is unavailable in this mode; texture quality and guest device features
+are unchanged. `MOCKTAIL_VULKAN_TEXT_OVERLAY=1` opts in for diagnosis,
+while `0` disables this compositor on any GPU. This is an isolation
+measure, not a proven fix for #28.
 `MOCKTAIL_ETC2_GPU_DECODE=0` still forces CPU decode;
 exact `1` opts into GPU decoding on Haswell for diagnosis only and may cause
 device loss. The mitigation still needs validation on affected hardware; it

@@ -73,6 +73,11 @@ bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties
 bool Etc2AsyncDecodeSupported(const VkPhysicalDeviceProperties& properties,
                               const char* value);
 
+// Same-surface Vulkan text compositing defaults off on Haswell while
+// investigating device loss. Exact "1" opts in; "0" disables it everywhere.
+bool VulkanTextOverlaySupported(const VkPhysicalDeviceProperties& properties,
+                                const char* value);
+
 // Independent of the BC encoder policy: only Haswell defaults to CPU ETC2
 // decode (#28). "0" disables GPU decode everywhere; exact "1" explicitly
 // opts into the existing GPU decoder on Haswell for diagnostic use.

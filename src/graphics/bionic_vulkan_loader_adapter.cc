@@ -2899,15 +2899,24 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                                   gpu_decode_policy);
   }
 
+  const bool overlay_allowed = mocktail::graphics::VulkanTextOverlaySupported(
+      properties, std::getenv("MOCKTAIL_VULKAN_TEXT_OVERLAY"));
+  // Without a registered device, the compositor forwards the original
+  // present; it never imports the device or wraps its swapchain images.
   const bool registered =
-      enabled.placebo_required && graphics_family != UINT32_MAX &&
+      overlay_allowed && enabled.placebo_required &&
+      graphics_family != UINT32_MAX &&
       State().text_overlay.RegisterDevice(
           instance, physical_device, *device, VK_API_VERSION_1_2,
           create_info->ppEnabledExtensionNames,
           create_info->enabledExtensionCount, graphics_family, graphics_count,
           &enabled.root, host_get_instance_proc_addr,
           host_get_device_proc_addr);
-  if (!registered) {
+  if (!overlay_allowed) {
+    std::fprintf(stderr,
+                 "  [vulkan] same-surface Vulkan text compositor disabled "
+                 "by compatibility policy or environment\n");
+  } else if (!registered) {
     std::fprintf(stderr,
                  "  [vulkan] same-surface text compositor unavailable for "
                  "this VkDevice\n");
