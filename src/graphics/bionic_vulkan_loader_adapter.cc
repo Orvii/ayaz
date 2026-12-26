@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "etc2-submit.h"
+#include "dispatch-cache.h"
 #include "present-profile.h"
 #include "mocktail/graphics/android_vulkan_wsi_adapter.h"
 #include "mocktail/graphics/chrome_trace_writer.h"
@@ -409,41 +410,29 @@ PFN_vkVoidFunction HostDeviceProc(VkDevice device, const char* name) {
 }
 
 static std::atomic<uint64_t> g_dispatch_generation{1};
+static std::atomic<uint64_t> g_queue_generation{1};
+static std::atomic<uint64_t> g_command_generation{1};
 
-struct ThreadQueueDispatchCache {
-  uint64_t generation = 0;
-  VkQueue queue = VK_NULL_HANDLE;
-  AdapterState::DeviceDispatch dispatch{};
-};
-static thread_local ThreadQueueDispatchCache t_queue_cache;
-
-struct ThreadDeviceDispatchCache {
-  uint64_t generation = 0;
-  VkDevice device = VK_NULL_HANDLE;
-  AdapterState::DeviceDispatch dispatch{};
-};
-static thread_local ThreadDeviceDispatchCache t_device_cache;
-
-struct ThreadCommandBufferDispatchCache {
-  uint64_t generation = 0;
-  VkCommandBuffer command_buffer = VK_NULL_HANDLE;
-  AdapterState::DeviceDispatch dispatch{};
-};
-static thread_local ThreadCommandBufferDispatchCache t_command_buffer_cache;
+using mocktail::graphics::detail::DispatchCache;
+static thread_local DispatchCache<VkQueue, AdapterState::DeviceDispatch>
+    t_queue_cache;
+static thread_local DispatchCache<VkDevice, AdapterState::DeviceDispatch, 1>
+    t_device_cache;
+static thread_local DispatchCache<VkCommandBuffer, AdapterState::DeviceDispatch>
+    t_command_buffer_cache;
 
 void InvalidateFastDispatchCaches() {
   g_dispatch_generation.fetch_add(1, std::memory_order_release);
+  g_queue_generation.fetch_add(1, std::memory_order_release);
+  g_command_generation.fetch_add(1, std::memory_order_release);
 }
 
 static const AdapterState::DeviceDispatch kEmptyDeviceDispatch{};
 
 const AdapterState::DeviceDispatch& HostDispatchForQueue(VkQueue queue) {
-  const uint64_t gen = g_dispatch_generation.load(std::memory_order_acquire);
-  if (__builtin_expect(queue != VK_NULL_HANDLE &&
-                           t_queue_cache.queue == queue &&
-                           t_queue_cache.generation == gen,
-                       1)) {
-    return t_queue_cache.dispatch;
+  const uint64_t gen = g_queue_generation.load(std::memory_order_acquire);
+  if (const auto* cached = t_queue_cache.Find(queue, gen)) {
+    return *cached;
   }
   AdapterState& state = State();
   std::lock_guard<std::mutex> lock(state.mutex);
@@ -461,21 +450,15 @@ const AdapterState::DeviceDispatch& HostDispatchForQueue(VkQueue queue) {
         return candidate.device == binding->device;
       });
   if (dispatch != state.device_dispatches.end()) {
-    t_queue_cache.generation = gen;
-    t_queue_cache.queue = queue;
-    t_queue_cache.dispatch = *dispatch;
-    return t_queue_cache.dispatch;
+    return t_queue_cache.Store(queue, gen, *dispatch);
   }
   return kEmptyDeviceDispatch;
 }
 
 const AdapterState::DeviceDispatch& HostDispatchForDevice(VkDevice device) {
   const uint64_t gen = g_dispatch_generation.load(std::memory_order_acquire);
-  if (__builtin_expect(device != VK_NULL_HANDLE &&
-                           t_device_cache.device == device &&
-                           t_device_cache.generation == gen,
-                       1)) {
-    return t_device_cache.dispatch;
+  if (const auto* cached = t_device_cache.Find(device, gen)) {
+    return *cached;
   }
   AdapterState& state = State();
   std::lock_guard<std::mutex> lock(state.mutex);
@@ -485,23 +468,16 @@ const AdapterState::DeviceDispatch& HostDispatchForDevice(VkDevice device) {
         return candidate.device == device;
       });
   if (dispatch != state.device_dispatches.end()) {
-    t_device_cache.generation = gen;
-    t_device_cache.device = device;
-    t_device_cache.dispatch = *dispatch;
-    return t_device_cache.dispatch;
+    return t_device_cache.Store(device, gen, *dispatch);
   }
   return kEmptyDeviceDispatch;
 }
 
 const AdapterState::DeviceDispatch& HostDispatchForCommandBuffer(
     VkCommandBuffer command_buffer) {
-  const uint64_t gen = g_dispatch_generation.load(std::memory_order_acquire);
-  if (__builtin_expect(command_buffer != VK_NULL_HANDLE &&
-                           t_command_buffer_cache.command_buffer ==
-                               command_buffer &&
-                           t_command_buffer_cache.generation == gen,
-                       1)) {
-    return t_command_buffer_cache.dispatch;
+  const uint64_t gen = g_command_generation.load(std::memory_order_acquire);
+  if (const auto* cached = t_command_buffer_cache.Find(command_buffer, gen)) {
+    return *cached;
   }
   AdapterState& state = State();
   std::lock_guard<std::mutex> lock(state.mutex);
@@ -516,10 +492,7 @@ const AdapterState::DeviceDispatch& HostDispatchForCommandBuffer(
         return candidate.device == device;
       });
   if (dispatch != state.device_dispatches.end()) {
-    t_command_buffer_cache.generation = gen;
-    t_command_buffer_cache.command_buffer = command_buffer;
-    t_command_buffer_cache.dispatch = *dispatch;
-    return t_command_buffer_cache.dispatch;
+    return t_command_buffer_cache.Store(command_buffer, gen, *dispatch);
   }
   return kEmptyDeviceDispatch;
 }
@@ -605,11 +578,13 @@ void RegisterHostQueueBinding(VkDevice device, VkQueue queue) {
                      return candidate.queue == queue;
                    });
   if (existing != state.queue_bindings.end()) {
-    existing->device = device;
+    if (existing->device != device) {
+      existing->device = device;
+      g_queue_generation.fetch_add(1, std::memory_order_release);
+    }
   } else {
     state.queue_bindings.push_back({queue, device});
   }
-  InvalidateFastDispatchCaches();
 }
 
 template <typename Predicate>
@@ -634,9 +609,15 @@ void RegisterHostCommandBuffers(VkDevice device, VkCommandPool command_pool,
     if (command_buffer == VK_NULL_HANDLE) {
       continue;
     }
-    state.command_buffer_bindings[command_buffer] = {device, command_pool};
+    auto [it, inserted] = state.command_buffer_bindings.try_emplace(
+        command_buffer, AdapterState::CommandBufferBinding{device, command_pool});
+    if (!inserted) {
+      if (it->second.device != device || it->second.command_pool != command_pool) {
+        it->second = {device, command_pool};
+        g_command_generation.fetch_add(1, std::memory_order_release);
+      }
+    }
   }
-  InvalidateFastDispatchCaches();
 }
 
 void RemoveHostCommandBuffers(VkDevice device, VkCommandPool command_pool,
@@ -656,7 +637,7 @@ void RemoveHostCommandBuffers(VkDevice device, VkCommandPool command_pool,
       state.command_buffer_bindings.erase(binding);
     }
   }
-  InvalidateFastDispatchCaches();
+  g_command_generation.fetch_add(1, std::memory_order_release);
 }
 
 void RemoveHostCommandPoolBindings(VkDevice device,
@@ -667,7 +648,7 @@ void RemoveHostCommandPoolBindings(VkDevice device,
       &state, [device, command_pool](const auto& binding) {
         return binding.device == device && binding.command_pool == command_pool;
       });
-  InvalidateFastDispatchCaches();
+  g_command_generation.fetch_add(1, std::memory_order_release);
 }
 
 void RemoveHostDeviceDispatch(VkDevice device) {

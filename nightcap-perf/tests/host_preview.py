@@ -17,6 +17,17 @@ def check_host(g, p, en, shot):
         "720p FSR",
         "720p NIS",
     ]
+    assert p.scale.count() == 8
+    p.scale.setCurrentIndex(g.SCALES.index("540-linear"))
+    p.texture.setCurrentIndex(g.TEXTURES.index("memory"))
+    assert p.mode() == "perf@auto:540-linear:memory"
+    assert p.launch_info()["texture"] == "memory"
+    new_options = p.profile_data()
+    p.flag_reset.click()
+    assert p.mode() == "perf"
+    p.apply_profile(new_options)
+    assert p.mode() == "perf@auto:540-linear:memory"
+    p.flag_reset.click()
     p.workers.setCurrentIndex(4)
     assert p.mode() == "perf@4:native"
     assert p.flag_reset.isEnabled()
@@ -52,6 +63,7 @@ def check_host(g, p, en, shot):
         {"workers": 4},
         {"scale": "720"},
         {"scale": "native!"},
+        {"texture": "unknown"},
     ):
         try:
             p.apply_profile({**exported, **bad})
@@ -86,6 +98,7 @@ def check_host(g, p, en, shot):
     }
     p.apply_profile(fallback)
     assert not p.workers.isEnabled() and not p.scale.isEnabled()
+    assert not p.texture.isEnabled()
     assert not p.record.isEnabled() and not p.record.isChecked()
     assert p.mode() == "fallback"
     assert p.launch_info()["workers"] == "auto"

@@ -126,7 +126,24 @@ bool IsThreadLocalEnvValid() {
 
 std::list<std::string> g_method_name_storage;
 std::list<std::string> g_method_signature_storage;
-std::unordered_map<std::string, jmethodID> g_method_ids;
+// Name/signature strings and descriptors never move. Use views for the
+// method cache so a repeated GetMethodID needs neither a temporary key
+// allocation nor the global reference/field lock.
+struct MethodKey {
+  std::string_view name;
+  std::string_view signature;
+  bool operator==(const MethodKey& other) const {
+    return name == other.name && signature == other.signature;
+  }
+};
+struct MethodKeyHash {
+  std::size_t operator()(const MethodKey& key) const {
+    const auto hash = std::hash<std::string_view>{};
+    return hash(key.name) * 31u ^ hash(key.signature);
+  }
+};
+std::mutex g_method_mutex;
+std::unordered_map<MethodKey, jmethodID, MethodKeyHash> g_method_ids;
 std::unordered_map<jobject, jlong> g_direct_buffer_capacities;
 bool g_android_graph_ready = false;
 bool g_fmod_initialized = true;
@@ -161,6 +178,7 @@ struct JniMethodDescriptor {
   const char* name = nullptr;
   const char* signature = nullptr;
   JniMethod method = JniMethod::kUnknown;
+  std::string getter_field;
 };
 
 std::list<JniMethodDescriptor> g_method_descriptors;
@@ -257,28 +275,42 @@ class UnhandledCallScope {
   bool outer_;
 };
 
+std::string GetterFieldName(const char* method_name);
+
+const std::string& CachedGetterFieldName(jmethodID id) {
+  static const std::string unknown = "unknown";
+  return id ? reinterpret_cast<const JniMethodDescriptor*>(id)->getter_field
+            : unknown;
+}
+
 jmethodID StoreMethodId(const char* name, const char* sig) {
-  JniStateGuard lock;
-  if (!name) {
-    return nullptr;
-  }
-  std::string key = name;
-  key += ':';
-  key += sig ? sig : "";
+  if (!name) return nullptr;
+  const MethodKey key{name, sig ? sig : ""};
+  // Immutable descriptors permit a small per-thread lookup cache. The
+  // input pointers may be temporary, so cache only the stored views.
+  struct Entry {
+    MethodKey key{};
+    jmethodID id = nullptr;
+  };
+  static thread_local std::array<Entry, 16> cache{};
+  auto& entry = cache[MethodKeyHash{}(key) % cache.size()];
+  if (entry.id && entry.key == key) return entry.id;
+
+  std::lock_guard<std::mutex> lock(g_method_mutex);
   auto it = g_method_ids.find(key);
-  if (it != g_method_ids.end()) {
-    return it->second;
+  if (it == g_method_ids.end()) {
+    g_method_name_storage.emplace_back(name);
+    g_method_signature_storage.emplace_back(sig ? sig : "");
+    const char* stored_name = g_method_name_storage.back().c_str();
+    const char* stored_signature = g_method_signature_storage.back().c_str();
+    g_method_descriptors.push_back(
+        {stored_name, stored_signature, LookupJniMethod(stored_name),
+         GetterFieldName(stored_name)});
+    const auto id = reinterpret_cast<jmethodID>(&g_method_descriptors.back());
+    it = g_method_ids.emplace(MethodKey{stored_name, stored_signature}, id).first;
   }
-  g_method_name_storage.emplace_back(name);
-  g_method_signature_storage.emplace_back(sig ? sig : "");
-  const char* stored_name = g_method_name_storage.back().c_str();
-  const char* stored_signature = g_method_signature_storage.back().c_str();
-  g_method_descriptors.push_back(
-      {stored_name, stored_signature, LookupJniMethod(stored_name)});
-  jmethodID method_id =
-      reinterpret_cast<jmethodID>(&g_method_descriptors.back());
-  g_method_ids[key] = method_id;
-  return method_id;
+  entry = {it->first, it->second};
+  return entry.id;
 }
 
 jobject ObjectResultForMethod(jmethodID method_id);
@@ -2172,7 +2204,7 @@ jobject ObjectResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (jobject value = ObjectFieldValue(obj, name)) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
+  const auto& field_name = CachedGetterFieldName(method_id);
   if (!field_name.empty()) {
     if (jobject value = ObjectFieldValue(obj, field_name.c_str())) {
       return value;
@@ -2280,7 +2312,7 @@ jboolean BooleanResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (value) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
+  const auto& field_name = CachedGetterFieldName(method_id);
   value = field_name.empty() ? JNI_FALSE
                              : BooleanFieldValue(obj, field_name.c_str());
   if (!value) {
@@ -2347,7 +2379,7 @@ jint IntResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (value != 0) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
+  const auto& field_name = CachedGetterFieldName(method_id);
   if (!field_name.empty()) {
     value = IntFieldValue(obj, field_name.c_str());
     if (value != 0) {
@@ -3996,7 +4028,7 @@ jlong LongResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (value != 0) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
+  const auto& field_name = CachedGetterFieldName(method_id);
   if (!field_name.empty()) {
     value = LongFieldValue(obj, field_name.c_str());
     if (value != 0) {
@@ -4392,7 +4424,7 @@ jfloat FloatResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (value != 0.0f) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
+  const auto& field_name = CachedGetterFieldName(method_id);
   value = field_name.empty() ? 0.0f
                              : FloatFieldValue(obj, field_name.c_str());
   if (value == 0.0f) {

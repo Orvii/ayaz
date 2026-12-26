@@ -108,6 +108,10 @@ fn host_profiles_and_scalers() {
         ("720-fsr", "1280", "720", "fsr"),
         ("900-fsr", "1600", "900", "fsr"),
         ("720-nis", "1280", "720", "nis"),
+        ("900-linear", "1600", "900", "linear"),
+        ("720-linear", "1280", "720", "linear"),
+        ("540-fsr", "960", "540", "fsr"),
+        ("540-linear", "960", "540", "linear"),
     ] {
         for workers in 1..=8 {
             let cmd = launch_with(&format!("login-max-record@{workers}:{preset}"), AYAZ).unwrap();
@@ -141,6 +145,30 @@ fn host_profiles_and_scalers() {
             assert!(!args.iter().any(|s| s.contains("CLIENT_SETTINGS")));
         }
     }
+}
+
+#[test]
+fn texture_quality_is_explicit_and_overrides_profile_defaults() {
+    for (texture, bc, budget) in [("quality", "0", "0"), ("memory", "1", "1")] {
+        for profile in ["base", "max", "perf"] {
+            let cmd = launch_with(&format!("{profile}@auto:native:{texture}"), AYAZ).unwrap();
+            assert_eq!(cmd.get_program(), "flatpak");
+            let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+            for (key, value) in [
+                ("MOCKTAIL_ETC2_BC_TRANSCODE", bc),
+                ("MOCKTAIL_ETC2_ENCODE_BUDGET", budget),
+                ("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "1"),
+            ] {
+                let prefix = format!("--env={key}=");
+                let matches: Vec<_> = args.iter().filter(|a| a.starts_with(&prefix)).collect();
+                assert_eq!(matches.len(), 1);
+                assert_eq!(*matches[0], format!("{prefix}{value}"));
+            }
+            assert!(!args.iter().any(|s| s.contains("CLIENT_SETTINGS")));
+        }
+    }
+    assert!(launch_with("max@auto:native:unknown", AYAZ).is_err());
+    assert!(launch_with("fallback@auto:native:quality", AYAZ).is_err());
 }
 
 #[test]

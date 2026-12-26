@@ -5,6 +5,7 @@ use std::{io, process::Command, thread};
 struct Host<'a> {
     workers: &'a str,
     scale: Option<(&'static str, &'static str, &'static str)>,
+    texture: &'a str,
 }
 
 impl Default for Host<'_> {
@@ -12,6 +13,7 @@ impl Default for Host<'_> {
         Self {
             workers: "auto",
             scale: None,
+            texture: "auto",
         }
     }
 }
@@ -23,6 +25,10 @@ impl<'a> Host<'a> {
         };
         let invalid = || io::Error::other("Geçersiz doku işçisi veya ölçekleme seçimi.");
         let (workers, preset) = suffix.split_once(':').ok_or_else(invalid)?;
+        let (preset, texture) = preset.split_once(':').unwrap_or((preset, "auto"));
+        if !matches!(texture, "auto" | "quality" | "memory") {
+            return Err(invalid());
+        }
         if workers != "auto" && !matches!(workers.as_bytes(), [b'1'..=b'8']) {
             return Err(invalid());
         }
@@ -31,9 +37,20 @@ impl<'a> Host<'a> {
             "720-fsr" => Some(("1280", "720", "fsr")),
             "720-nis" => Some(("1280", "720", "nis")),
             "900-fsr" => Some(("1600", "900", "fsr")),
+            "900-linear" => Some(("1600", "900", "linear")),
+            "720-linear" => Some(("1280", "720", "linear")),
+            "540-fsr" => Some(("960", "540", "fsr")),
+            "540-linear" => Some(("960", "540", "linear")),
             _ => return Err(invalid()),
         };
-        Ok((mode, Self { workers, scale }))
+        Ok((
+            mode,
+            Self {
+                workers,
+                scale,
+                texture,
+            },
+        ))
     }
 
     fn command(&self) -> Command {
@@ -178,8 +195,34 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
     if login {
         cmd.arg("--env=MOCKTAIL_NATIVE_LOGIN=0");
     }
+    // Explicit quality selection replaces profile defaults, not duplicate
+    // --env arguments. Low-VRAM emergency BC fallback remains in Player.
     for opt in options(profile)? {
+        if host.texture != "auto"
+            && (opt.starts_with("MOCKTAIL_ETC2_BC_TRANSCODE=")
+                || opt.starts_with("MOCKTAIL_ETC2_ENCODE_BUDGET=")
+                || opt.starts_with("MOCKTAIL_SMALL_TEXTURE_UPSCALE="))
+        {
+            continue;
+        }
         cmd.arg(format!("--env={opt}"));
+    }
+    match host.texture {
+        "quality" => {
+            cmd.args([
+                "--env=MOCKTAIL_ETC2_BC_TRANSCODE=0",
+                "--env=MOCKTAIL_ETC2_ENCODE_BUDGET=0",
+                "--env=MOCKTAIL_SMALL_TEXTURE_UPSCALE=1",
+            ]);
+        }
+        "memory" => {
+            cmd.args([
+                "--env=MOCKTAIL_ETC2_BC_TRANSCODE=1",
+                "--env=MOCKTAIL_ETC2_ENCODE_BUDGET=1",
+                "--env=MOCKTAIL_SMALL_TEXTURE_UPSCALE=1",
+            ]);
+        }
+        _ => {}
     }
     if local {
         cmd.arg(format!("--env=AYAZ_TEXTURE_WORKERS={}", host.workers));

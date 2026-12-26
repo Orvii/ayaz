@@ -171,6 +171,82 @@ TEST_F(JniFieldsTest, PopLocalFramePromotesOnlyOneResultReference) {
   }
 }
 
+TEST_F(JniFieldsTest, PromotedFieldMapsRetainObjectsAndRepeatedValues) {
+  const auto parent = env->AllocObject(clazz);
+  const auto child = env->NewStringUTF("shared");
+  std::array<jfieldID, 24> object_ids{};
+  std::array<jfieldID, 24> int_ids{};
+  for (unsigned i = 0; i < object_ids.size(); ++i) {
+    const auto name = "long_field_name_" + std::to_string(i);
+    object_ids[i] = env->GetFieldID(clazz, name.c_str(), "Ljava/lang/String;");
+    int_ids[i] = env->GetFieldID(clazz, name.c_str(), "I");
+    env->SetObjectField(parent, object_ids[i], child);
+    env->SetObjectField(parent, object_ids[i], child);
+    env->SetIntField(parent, int_ids[i], i + 17);
+  }
+  env->DeleteLocalRef(child);
+  for (unsigned i = 0; i < object_ids.size(); ++i) {
+    EXPECT_EQ(env->GetIntField(parent, int_ids[i]), int(i + 17));
+    const auto value = env->GetObjectField(parent, object_ids[i]);
+    EXPECT_EQ(ReadString(value), "shared");
+    env->DeleteLocalRef(value);
+  }
+  auto retained = env->GetObjectField(parent, object_ids.back());
+  env->DeleteLocalRef(parent);
+  EXPECT_EQ(ReadString(retained), "shared");
+  env->DeleteLocalRef(retained);
+}
+
+TEST_F(JniFieldsTest, OverflowLocalFramesPreserveDuplicatesAndOuterReferences) {
+  const auto outer = env->NewStringUTF("outer");
+  ASSERT_EQ(env->PushLocalFrame(64), JNI_OK);
+  std::array<jstring, 48> strings{};
+  for (unsigned i = 0; i < strings.size(); ++i) {
+    strings[i] = env->NewStringUTF(("ref_" + std::to_string(i)).c_str());
+    ASSERT_NE(strings[i], nullptr);
+    env->NewLocalRef(strings[i]);
+  }
+  env->NewLocalRef(outer);
+  for (unsigned i = 0; i < strings.size(); i += 2) {
+    env->DeleteLocalRef(strings[i]);
+    EXPECT_EQ(ReadString(strings[i]), "ref_" + std::to_string(i));
+  }
+  const auto retained = env->PopLocalFrame(strings.back());
+  EXPECT_EQ(ReadString(retained), "ref_47");
+  EXPECT_EQ(ReadString(outer), "outer");
+  env->DeleteLocalRef(retained);
+  env->DeleteLocalRef(outer);
+}
+
+TEST_F(JniFieldsTest, ConcurrentMethodIdsOwnTemporaryKeys) {
+  const auto initial = env->GetMethodID(clazz, "getLongFieldValue", "()I");
+  ASSERT_NE(initial, nullptr);
+  const auto object = env->AllocObject(clazz);
+  const auto field = env->GetFieldID(clazz, "longFieldValue", "I");
+  env->SetIntField(object, field, 91);
+  EXPECT_EQ(env->CallIntMethod(object, initial), 91);
+  std::array<std::thread, 4> threads;
+  for (auto& t : threads) {
+    t = std::thread([&] {
+      JNIEnv* worker = nullptr;
+      ASSERT_EQ(vm.GetJavaVM()->AttachCurrentThread(
+          reinterpret_cast<void**>(&worker), nullptr), JNI_OK);
+      for (int i = 0; i < 500; ++i) {
+        std::string name = "getLongFieldValue";
+        std::string sig = "()I";
+        EXPECT_EQ(worker->GetMethodID(clazz, name.c_str(), sig.c_str()), initial);
+        name.assign("other");
+        sig.assign("()J");
+        EXPECT_NE(worker->GetMethodID(clazz, name.c_str(), sig.c_str()), initial);
+      }
+      EXPECT_EQ(vm.GetJavaVM()->DetachCurrentThread(), JNI_OK);
+    });
+  }
+  for (auto& t : threads) t.join();
+  EXPECT_EQ(env->CallIntMethod(object, initial), 91);
+  env->DeleteLocalRef(object);
+}
+
 TEST_F(JniFieldsTest, ConcurrentPrimitiveFieldWritesPreserveAllValues) {
   constexpr int kThreads = 4;
   constexpr int kFields = 1000;

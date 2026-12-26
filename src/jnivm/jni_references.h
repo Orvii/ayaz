@@ -1,8 +1,12 @@
 #ifndef MOCKTAIL_JNIVM_JNI_REFERENCES_H_
 #define MOCKTAIL_JNIVM_JNI_REFERENCES_H_
 
+#include <memory>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "jnivm/jnivm.h"
 #include "mocktail/host-profile.h"
@@ -17,7 +21,11 @@ extern std::recursive_mutex g_jni_state_mutex;
 // same recursive mutex; counting those acquisitions would inflate lock cost.
 class JniStateGuard {
  public:
-  JniStateGuard() : tracker_(mocktail::profile::Local()) {
+  JniStateGuard() {
+    // All acquisitions in jnivm go through this guard. Nested helpers
+    // already own the state lock and need no recursive pthread operation.
+    if (depth_++ != 0) return;
+    tracker_ = mocktail::profile::Local();
     if (tracker_ == nullptr) {
       g_jni_state_mutex.lock();
       return;
@@ -25,6 +33,7 @@ class JniStateGuard {
     AcquireProfiled();
   }
   ~JniStateGuard() {
+    if (--depth_ != 0) return;
     g_jni_state_mutex.unlock();
     if (tracker_) FinishProfiled();
   }
@@ -32,15 +41,14 @@ class JniStateGuard {
   JniStateGuard& operator=(const JniStateGuard&) = delete;
 
  private:
-  // Keep the clock calls out of non-profiled JNI helpers.
   [[gnu::noinline]] void AcquireProfiled() {
     using namespace mocktail::profile;
-    if (tracker_->current == Area::JniState) {
+    previous_ = tracker_->current;
+    if (previous_ == Area::JniState) {
       tracker_ = nullptr;
       g_jni_state_mutex.lock();
       return;
     }
-    previous_ = tracker_->current;
     tracker_->Switch(Area::JniLock, Now());
     g_jni_state_mutex.lock();
     tracker_->Switch(Area::JniState, Now());
@@ -48,7 +56,8 @@ class JniStateGuard {
   [[gnu::noinline]] void FinishProfiled() {
     tracker_->Switch(previous_, mocktail::profile::Now());
   }
-  mocktail::profile::Tracker* tracker_;
+  inline static thread_local unsigned depth_ = 0;
+  mocktail::profile::Tracker* tracker_ = nullptr;
   mocktail::profile::Area previous_ = mocktail::profile::Area::Other;
 };
 
@@ -65,6 +74,60 @@ struct PseudoArray {
   std::vector<jobject> objects;
 };
 
+// Most Java compatibility objects have zero or a few fields of each type.
+// A compact vector avoids a bucket array and one allocation per field;
+// unusually large objects promote once to the previous hash-map strategy.
+template <class Value>
+class FieldMap {
+ public:
+  Value* Find(std::string_view name) {
+    if (large_) {
+      auto it = large_->find(name);
+      return it == large_->end() ? nullptr : &it->second;
+    }
+    for (auto& entry : small_) {
+      if (entry.first == name) return &entry.second;
+    }
+    return nullptr;
+  }
+  const Value* Find(std::string_view name) const {
+    if (large_) {
+      auto it = large_->find(name);
+      return it == large_->end() ? nullptr : &it->second;
+    }
+    for (const auto& entry : small_) {
+      if (entry.first == name) return &entry.second;
+    }
+    return nullptr;
+  }
+  Value& Insert(std::string_view interned) {
+    if (large_) return (*large_)[interned];
+    if (small_.size() == 8) {
+      auto map = std::make_unique<Large>();
+      map->reserve(16);
+      for (const auto& entry : small_) map->emplace(entry);
+      small_.clear();
+      decltype(small_){}.swap(small_);
+      large_ = std::move(map);
+      return (*large_)[interned];
+    }
+    return small_.emplace_back(interned, Value{}).second;
+  }
+  template <class Fn>
+  void ForEach(Fn fn) const {
+    if (large_) {
+      for (const auto& entry : *large_) fn(entry.second);
+    } else {
+      for (const auto& entry : small_) fn(entry.second);
+    }
+  }
+
+ private:
+  using Large = std::unordered_map<std::string_view, Value>;
+  std::vector<std::pair<std::string_view, Value>> small_;
+  std::unique_ptr<Large> large_;
+};
+
 struct PseudoJavaObject : Object {
   explicit PseudoJavaObject(std::shared_ptr<Class> cls)
       : Object(std::move(cls)) {}
@@ -72,11 +135,11 @@ struct PseudoJavaObject : Object {
   ~PseudoJavaObject() override;
 
   // Keys point into the interned field-name table, which is never freed.
-  std::unordered_map<std::string_view, jobject> object_fields;
-  std::unordered_map<std::string_view, jint> int_fields;
-  std::unordered_map<std::string_view, jlong> long_fields;
-  std::unordered_map<std::string_view, jfloat> float_fields;
-  std::unordered_map<std::string_view, jboolean> boolean_fields;
+  FieldMap<jobject> object_fields;
+  FieldMap<jint> int_fields;
+  FieldMap<jlong> long_fields;
+  FieldMap<jfloat> float_fields;
+  FieldMap<jboolean> boolean_fields;
 };
 
 bool TraceEnabled();

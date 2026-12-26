@@ -106,6 +106,7 @@ CSV_FIELDS = [
     "vram_pct",
     "workers",
     "scale",
+    "texture",
 ]
 
 
@@ -136,6 +137,7 @@ def csv_row(entry):
                 "grass",
                 "workers",
                 "scale",
+                "texture",
                 "package",
             )
         },
@@ -193,9 +195,11 @@ profiles = [
 ]
 targets = [30, 45, 50, 60, 75, 90, 100, 120, 144, 165, 240]
 WORKERS = ["auto", "1", "2", "3", "4", "5", "6", "7", "8"]
-SCALES = ["native", "900-fsr", "720-fsr", "720-nis"]
+SCALES = ["native", "900-fsr", "720-fsr", "720-nis", "900-linear", "720-linear", "540-fsr", "540-linear"]
+TEXTURES = ["auto", "quality", "memory"]
+TEXTURE_NAMES = ["Profil varsayılanı", "Önce doku kalitesi", "Önce FPS / bellek"]
 WORKER_NAMES = ["Otomatik", *WORKERS[1:]]
-SCALE_NAMES = ["Yerel (kapalı)", "900p FSR", "720p FSR", "720p NIS"]
+SCALE_NAMES = ["Yerel (kapalı)", "900p FSR", "720p FSR", "720p NIS", "900p Linear", "720p Linear", "540p FSR", "540p Linear"]
 RECORD_MODES = {
     "perf": "perf-record",
     "share": "record",
@@ -339,6 +343,12 @@ EN = {
     "Gamescope ön ayarı": "Gamescope preset",
     "Yerel (kapalı)": "Native (off)",
     "1080p çıkış, arayüz dahil, tam ekran. Gamescope gerekir; deneysel.": "1080p output, includes UI, full screen. Requires gamescope; experimental.",
+    "Doku kalitesi": "Texture quality",
+    "Profil varsayılanı": "Profile default",
+    "Önce doku kalitesi": "Prioritize texture quality",
+    "Önce FPS / bellek": "Prioritize FPS / memory",
+    "Kalite modu BC sıkıştırmayı yalnızca VRAM düşükken kullanır. FPS/bellek modu BC sıkıştırmayı tercih eder; doku kalitesi azalabilir.": "Quality mode uses BC compression only when VRAM is low. FPS/memory mode prefers BC compression; texture quality may be reduced.",
+    "Düşük çözünürlük daha az piksel işler fakat arayüz dahil keskinliği azaltabilir. 540p, 1080p piksel sayısının dörtte biridir.": "Lower resolution renders fewer pixels but can reduce sharpness, including UI. 540p uses one quarter of the pixels of 1080p.",
     "Maksimum FPS profilinde panel FastFlag’leri uygulanmaz.": "Panel FastFlags are not applied in the Maximum FPS profile.",
     "Varsayılana dön": "Reset to default",
     "Profili dışa aktar": "Export profile",
@@ -793,6 +803,7 @@ class Panel(QWidget):
         host = key != "fallback"
         self.workers.setEnabled(host)
         self.scale.setEnabled(host)
+        self.texture.setEnabled(host)
         flags = key != "max"
         self.aa.setEnabled(flags)
         self.grass.setEnabled(flags)
@@ -830,6 +841,7 @@ class Panel(QWidget):
         self.cfg.setValue("fps", self.fps.currentText())
         self.cfg.setValue("workers", self.workers_value())
         self.cfg.setValue("scale", self.scale_value())
+        self.cfg.setValue("texture", self.texture_value())
 
     def workers_value(self):
         return WORKERS[self.workers.currentIndex()]
@@ -837,13 +849,18 @@ class Panel(QWidget):
     def scale_value(self):
         return SCALES[self.scale.currentIndex()]
 
+    def texture_value(self):
+        return TEXTURES[self.texture.currentIndex()]
+
     def host_suffix(self):
         if profiles[self.profile.currentIndex()][1] == "fallback":
             return ""
         workers, scale = self.workers_value(), self.scale_value()
-        if workers == "auto" and scale == "native":
+        texture = self.texture_value()
+        if workers == "auto" and scale == "native" and texture == "auto":
             return ""
-        return f"@{workers}:{scale}"
+        suffix = f"@{workers}:{scale}"
+        return suffix if texture == "auto" else f"{suffix}:{texture}"
 
     def needs_gamescope(self):
         return (
@@ -1381,6 +1398,7 @@ class Panel(QWidget):
         if self.workers.isEnabled():
             self.workers.setCurrentIndex(0)
             self.scale.setCurrentIndex(0)
+            self.texture.setCurrentIndex(0)
 
     def flag_page(self):
         page = QWidget()
@@ -1446,8 +1464,10 @@ class Panel(QWidget):
         root.addLayout(host)
         self.workers = Selector()
         self.scale = Selector()
+        self.texture = Selector()
         saved_workers = self.cfg.value("workers", "auto")
         saved_scale = self.cfg.value("scale", "native")
+        saved_texture = self.cfg.value("texture", "auto")
         for widget, title, items, helptext, values, current in [
             (
                 self.workers,
@@ -1476,7 +1496,22 @@ class Panel(QWidget):
             hint = label(t(helptext), 13, muted)
             hint.setWordWrap(True)
             c.addWidget(hint)
+            if widget is self.scale:
+                quality_hint = label(t("Düşük çözünürlük daha az piksel işler fakat arayüz dahil keskinliği azaltabilir. 540p, 1080p piksel sayısının dörtte biridir."), 13, muted)
+                quality_hint.setWordWrap(True)
+                c.addWidget(quality_hint)
             widget.currentIndexChanged.connect(self.refresh)
+        texture_box = card()
+        root.addWidget(texture_box)
+        texture_layout = layout(texture_box, space=10, margin=16)
+        texture_layout.addWidget(label(t("Doku kalitesi"), 17, weight=650))
+        self.texture.addItems([t(item) for item in TEXTURE_NAMES])
+        self.texture.setCurrentIndex(TEXTURES.index(saved_texture) if saved_texture in TEXTURES else 0)
+        texture_layout.addWidget(self.texture)
+        hint = label(t("Kalite modu BC sıkıştırmayı yalnızca VRAM düşükken kullanır. FPS/bellek modu BC sıkıştırmayı tercih eder; doku kalitesi azalabilir."), 13, muted)
+        hint.setWordWrap(True)
+        texture_layout.addWidget(hint)
+        self.texture.currentIndexChanged.connect(self.refresh)
         actions = layout(h=True)
         root.addLayout(actions)
         self.flag_reset = button(t("Varsayılana dön"), self.reset_flags)
@@ -1517,6 +1552,7 @@ class Panel(QWidget):
             else ["auto", "still", "off"][self.grass.currentIndex()],
             "workers": "auto" if host_off else self.workers_value(),
             "scale": "native" if host_off else self.scale_value(),
+            "texture": "auto" if host_off else self.texture_value(),
             "package": "stable"
             if key == "fallback"
             else ("legacy" if LEGACY else "ayaz"),
@@ -1559,6 +1595,7 @@ class Panel(QWidget):
             "grass": ["auto", "still", "off"][self.grass.currentIndex()],
             "workers": self.workers_value(),
             "scale": self.scale_value(),
+            "texture": self.texture_value(),
         }
 
     def apply_profile(self, data):
@@ -1571,12 +1608,13 @@ class Panel(QWidget):
         grass = ["auto", "still", "off"]
         workers = data.get("workers", data.get("texture_workers", "auto"))
         scale = data.get("scale", data.get("gamescope", "native"))
+        texture = data.get("texture", "auto")
         if (
             data.get("antialiasing", "auto") not in aa
             or data.get("grass", "auto") not in grass
         ):
             raise ValueError(t("FastFlag değeri tanınmıyor."))
-        if workers not in WORKERS or scale not in SCALES:
+        if workers not in WORKERS or scale not in SCALES or texture not in TEXTURES:
             raise ValueError(t("Ana makine ayarı tanınmıyor."))
         self.analysis.setChecked(False)
         self.profile.setCurrentIndex(keys.index(data["profile"]))
@@ -1585,6 +1623,7 @@ class Panel(QWidget):
         self.grass.setCurrentIndex(grass.index(data.get("grass", "auto")))
         self.workers.setCurrentIndex(WORKERS.index(workers))
         self.scale.setCurrentIndex(SCALES.index(scale))
+        self.texture.setCurrentIndex(TEXTURES.index(texture))
         self.record.setChecked(bool(data.get("record")) and self.record.isEnabled())
         if (
             data["profile"] == "max"

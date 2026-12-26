@@ -7,9 +7,29 @@ Build the launcher and Ayaz Player from the same tree. Old Player builds ignore 
 - **Maximum FPS** (`max`) requests Direct Vulkan, GameMode auto, unthrottled presentation, sleeping between engine polls, BC texture compression and its encoding budget. It disables small-texture enlargement, Ayaz's FPS HUD, asset overlay and texture replacements. It leaves game worker scheduling on auto and suppresses the panel's optional FastFlags. It is not an FPS unlocker; game, driver and compositor limits may still apply. Other runtime defaults and user configuration are not removed. PC profiles no longer force dynamic resolution off.
 - **Automatic** keeps the existing lightweight `share` selection for four or fewer available logical CPUs or an active OpenH264 helper. It also selects `share` if a single DRM card reports up to 4096 MiB of VRAM. Otherwise it uses `base`. It does not force Gamescope.
 - **Graphics and CPU → Texture workers** controls CPU ETC2 work only, not game scripts or GPU decoding. `auto` counts physical cores in the calling thread's allowed CPU set on first use. It budgets one fewer worker on three or more cores, falling back to half the logical CPUs for missing topology and serial processing for unknown affinity. Manual `1` through `8` includes the caller and is bounded by allowed logical CPUs. The small-job threshold can reduce this further. This is not core pinning. Compare `auto` and `2` during a repeatable loading sequence, not just a stationary view.
-- **Gamescope** is optional. The native option does not use it. The other presets request a fullscreen nested 1280×720 or 1600×900 window scaled to 1920×1080 by FSR 1 or 720p NIS, including the UI. A recent Gamescope with Wayland exposure and forced nested fullscreen is required. The nested window does not load or save normal desktop geometry. Lower resolution may help a saturated GPU but costs sharpness and adds a compositor. If launching fails or input behaves differently, select Native.
+- **Gamescope** is optional. Native does not use it. The other presets
+  request a fullscreen nested 960×540, 1280×720 or 1600×900 window scaled
+  to 1920×1080, including the UI. Linear uses simple filtering; FSR 1 and
+  720p NIS offer alternative reconstruction. 540p renders one quarter of
+  the 1080p pixels, but this is not a fourfold FPS guarantee. A recent
+  Gamescope with Wayland exposure and forced nested fullscreen is required.
+  The nested window does not load or save normal desktop geometry. Lower
+  resolution can cost sharpness and adds a compositor. If launching fails
+  or input behaves differently, select Native.
+- **Texture quality** is independent of resolution. Profile default
+  preserves the existing profile behavior. Prioritize texture quality
+  requests decoded textures with the existing low-VRAM BC safety fallback,
+  disables the fast encoding budget, and disables extra texture
+  enlargement. Prioritize FPS/memory prefers BC compression, retains the
+  encoding budget, and disables extra enlargement; BC encoding is lossy.
+  Neither selection changes game flags. These choices apply at next launch.
 
-To preview without launching anything, use `nightcap-perf 'max-record@4:720-fsr' --dry-run`. The suffix is optional: `@<auto|1..8>:<native|720-fsr|720-nis|900-fsr>`. Profile exports store these separately as `workers` and `scale`. Older profile files default to `auto` and `native`.
+Preview without launching anything:
+`nightcap-perf 'max-record@4:540-linear:quality' --dry-run`.
+The suffix is optional:
+`@<auto|1..8>:<native|900-fsr|900-linear|720-fsr|720-nis|720-linear|540-fsr|540-linear>[:<auto|quality|memory>]`.
+Profile exports store `workers`, `scale` and `texture` separately.
+Old profiles default to `auto`, `native` and profile-default textures.
 
 ## Evidence
 
