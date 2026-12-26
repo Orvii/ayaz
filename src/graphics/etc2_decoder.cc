@@ -474,7 +474,9 @@ unsigned DetectTextureWorkers(const char* value) {
   const unsigned physical = requested == 0 && logical > 1
                                 ? CountPhysicalCores(allowed)
                                 : 0;
-  return ResolveTextureWorkers(requested, logical, physical);
+  const unsigned reserve =
+      ParseTextureWorkers(std::getenv("AYAZ_TEXTURE_WORKER_RESERVE")) == 2 ? 2 : 1;
+  return ResolveTextureWorkers(requested, logical, physical, reserve);
 }
 
 bool DecodeEtcImage(EtcFormat format, const std::uint8_t* source,

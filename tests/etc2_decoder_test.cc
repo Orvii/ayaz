@@ -282,6 +282,14 @@ TEST(Etc2DecoderTest, TextureWorkerCapsRespectAffinityAndPhysicalCores) {
   EXPECT_EQ(ResolveTextureWorkers(0, 32, 16), 8U);
   EXPECT_EQ(ResolveTextureWorkers(0, 8, 0), 3U);
   EXPECT_EQ(ResolveTextureWorkers(8, 2, 1), 2U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 12, 6, 2), 4U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 6, 3, 2), 1U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 4, 2, 2), 2U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 8, 0, 2), 2U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 1, 1, 2), 1U);
+  EXPECT_EQ(ResolveTextureWorkers(8, 12, 6, 2), 8U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 12, 6, 0), 5U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 12, 6, 99), 4U);
 
   cpu_set_t allowed;
   if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {

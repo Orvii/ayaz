@@ -72,3 +72,7 @@ Panel günde en fazla bir kez upstream Nightcap'in son sürümünü GitHub'dan s
 GitHub sürümündeki `ayaz-<sürüm>-x86_64.tar.gz` arşivini aç ve `./install.sh` çalıştır. Betik `SHA256SUMS` dosyasını denetler, başlatıcıyı `~/.local/bin`, paketi ve görselleri `~/.local/share/ayaz` altına kopyalar. `./install.sh --remove` başlatıcıyı kaldırır.
 
 Sürümler `v*` etiketiyle `.github/workflows/release.yml` tarafından derlenir. `AYAZ_GPG_PRIVATE_KEY` gizli değeri tanımlıysa Flatpak paketi ve `SHA256SUMS` imzalanır. Görseller ve üretim istemleri art dizinindedir.
+
+### Doku işçisi bütçesi
+
+Otomatik doku işçisi seçimi, izin verilen fiziksel çekirdekleri temel alır. Yayın profili üç veya daha fazla fiziksel çekirdekte iki çekirdeklik hesaplama payı bırakır; diğer profiller bir çekirdeklik pay bırakır. Bu bir çekirdek sabitleme işlemi değildir. Elle seçilen 1–8 işçi önceliklidir ve CPU affinity sınırını aşmaz. `AYAZ_TEXTURE_WORKER_RESERVE=2` ile native testlerde aynı politika denenebilir. Gerçek oyun performansı A/B ölçülmelidir.

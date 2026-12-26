@@ -183,6 +183,13 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
     }
     if local {
         cmd.arg(format!("--env=AYAZ_TEXTURE_WORKERS={}", host.workers));
+        // Leave extra headroom for sharing without overriding manual worker counts.
+        let reserve = if host.workers == "auto" && profile == "share" {
+            2
+        } else {
+            1
+        };
+        cmd.arg(format!("--env=AYAZ_TEXTURE_WORKER_RESERVE={reserve}"));
     }
     if let Some((width, height, _)) = host.scale {
         cmd.arg(format!("--env=MOCKTAIL_WIN_WIDTH={width}"))

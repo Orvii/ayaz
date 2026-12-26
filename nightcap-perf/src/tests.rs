@@ -226,3 +226,27 @@ fn analysis_only_changes_instrumentation() {
             .any(|a| a == "--env=MOCKTAIL_FRAMES_ONLY=1")
     );
 }
+
+#[test]
+fn sharing_reserves_cpu_headroom_only_for_auto_workers() {
+    for (mode, reserve) in [
+        ("share", "2"),
+        ("perf", "2"),
+        ("base", "1"),
+        ("share@5:native", "1"),
+    ] {
+        let cmd = launch_with(mode, AYAZ).unwrap();
+        assert!(
+            cmd.get_args()
+                .any(|arg| arg == format!("--env=AYAZ_TEXTURE_WORKER_RESERVE={reserve}").as_str())
+        );
+    }
+    assert!(
+        !launch_with("fallback", AYAZ)
+            .unwrap()
+            .get_args()
+            .any(|arg| arg
+                .to_string_lossy()
+                .contains("AYAZ_TEXTURE_WORKER_RESERVE"))
+    );
+}

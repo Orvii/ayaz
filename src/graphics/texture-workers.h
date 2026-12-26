@@ -24,13 +24,15 @@ inline unsigned ParseTextureWorkers(const char* value) {
 }
 
 inline unsigned ResolveTextureWorkers(unsigned requested, unsigned logical,
-                                      unsigned physical) {
+                                      unsigned physical, unsigned reserve = 1) {
   logical = std::max(1U, logical);
   if (requested == 0) {
     // Without SMT topology, half the allowed logical CPUs is conservative.
     physical = physical == 0 ? std::max(1U, logical / 2)
                              : std::min(physical, logical);
-    requested = physical >= 3 ? physical - 1 : physical;
+    // Leave CPU headroom for rendering and, optionally, streaming.
+    reserve = std::clamp(reserve, 1U, 2U);
+    requested = physical >= 3 ? std::max(1U, physical - reserve) : physical;
   }
   return std::min({requested, logical, kMaxTextureWorkers});
 }
