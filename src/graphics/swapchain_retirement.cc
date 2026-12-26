@@ -86,6 +86,9 @@ VkSwapchainKHR SwapchainRetirement::Reuse(VkDevice device,
                                           VkSwapchainKHR old_swapchain,
                                           const SwapchainShape& shape) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (lost_devices_.count(device) != 0) {
+    return VK_NULL_HANDLE;
+  }
   if (old_swapchain != VK_NULL_HANDLE) {
     const auto found = live_.find(old_swapchain);
     if (found == live_.end() || retired_.count(old_swapchain) != 0) {
@@ -168,6 +171,16 @@ void SwapchainRetirement::Retired(VkSwapchainKHR old_swapchain) {
   retired_.insert(old_swapchain);
 }
 
+void SwapchainRetirement::MarkDeviceLost(VkDevice device) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  lost_devices_.insert(device);
+}
+
+void SwapchainRetirement::ForgetDevice(VkDevice device) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  lost_devices_.erase(device);
+}
+
 HeldSwapchain SwapchainRetirement::Destroyed(
     VkDevice device, VkSwapchainKHR swapchain,
     const VkAllocationCallbacks* allocator) {
@@ -186,7 +199,7 @@ HeldSwapchain SwapchainRetirement::Destroyed(
     }
     live_.erase(found);
   }
-  if (retired_.erase(swapchain) != 0) {
+  if (retired_.erase(swapchain) != 0 || lost_devices_.count(device) != 0) {
     destroyed.reusable.reset();
     return destroyed;
   }
@@ -197,7 +210,7 @@ HeldSwapchain SwapchainRetirement::TakeForCreate(VkDevice device,
                                                  VkSwapchainKHR* old_swapchain) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (held_ && held_.device == device && old_swapchain != nullptr &&
-      *old_swapchain == VK_NULL_HANDLE) {
+       *old_swapchain == VK_NULL_HANDLE && lost_devices_.count(device) == 0) {
     *old_swapchain = held_.swapchain;
   }
   return std::exchange(held_, HeldSwapchain{});
