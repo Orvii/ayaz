@@ -514,8 +514,8 @@ void UpdateAppImageMenu(const mocktail::runtime::Environment& environment,
           mocktail::runtime::RunningAppImage(environment),
           mocktail::runtime::AppImageIcon(environment), [&environment] {
             return mocktail::runtime::AskYesNo(
-                environment, "Add Nightcap to the app menu?",
-                "Nightcap will show in your app menu and can open Roblox "
+                environment, "Add Ayaz to the app menu?",
+                "Ayaz will show in your app menu and can open Roblox "
                 "links. If you delete this AppImage, the entry goes away.",
                 "No Thanks", "Add");
           });
@@ -797,7 +797,7 @@ int main(int argc, char* argv[]) {
       }
       (void)mocktail::runtime::ShowFailureDialog(
           mocktail::runtime::ProcessEnvironment(),
-          "Nightcap could not open that Roblox link.\n\n" + command_line.error);
+          "Ayaz could not open that Roblox link.\n\n" + command_line.error);
     }
     return EXIT_FAILURE;
   }
@@ -941,16 +941,16 @@ int main(int argc, char* argv[]) {
                   << forward_status.message() << '\n';
         (void)mocktail::runtime::ShowFailureDialog(
             environment,
-            "Nightcap is already running, but the requested experience "
+            "Ayaz is already running, but the requested experience "
             "could not be sent to it.");
       } else if (instance_lock->already_running()) {
         std::cerr << "[FATAL] Mocktail is already running for this user\n";
         (void)mocktail::runtime::ShowFailureDialog(
-            environment, "An instance of Nightcap is already running.");
+            environment, "An instance of Ayaz is already running.");
       } else {
         std::cerr << "[FATAL] " << instance_lock->error() << '\n';
         (void)mocktail::runtime::ShowFailureDialog(
-            environment, "Nightcap could not acquire its launch lock.");
+            environment, "Ayaz could not acquire its launch lock.");
       }
       return EXIT_FAILURE;
     }
@@ -980,12 +980,12 @@ int main(int argc, char* argv[]) {
     if (!roblox_data_lock->acquired()) {
       std::cerr << "[FATAL] Roblox data is in use"
                 << (roblox_data_lock->already_running()
-                        ? std::string(" by another Nightcap or a cache clear")
+                        ? std::string(" by another Ayaz or a cache clear")
                         : ": " + roblox_data_lock->error())
                 << '\n';
       (void)mocktail::runtime::ShowFailureDialog(
           environment,
-          "Nightcap could not start because another Nightcap is using its "
+          "Ayaz could not start because another Ayaz is using its "
           "Roblox data, or its cache is being cleared.");
       return EXIT_FAILURE;
     }
@@ -1009,7 +1009,7 @@ int main(int argc, char* argv[]) {
     std::cerr << "[FATAL] Cannot prepare " << paths.config_file() << ": "
               << config_bootstrap.error << '\n';
     (void)mocktail::runtime::ShowFailureDialog(
-        environment, "Nightcap could not prepare its configuration.");
+        environment, "Ayaz could not prepare its configuration.");
     return EXIT_FAILURE;
   }
   const std::shared_ptr<const mocktail::runtime::Environment> unexported =
@@ -1024,7 +1024,7 @@ int main(int argc, char* argv[]) {
     std::cerr << "[FATAL] Cannot load " << paths.config_file() << ": "
               << runtime_config.error << '\n';
     (void)mocktail::runtime::ShowFailureDialog(
-        environment, "Nightcap could not load its configuration.");
+        environment, "Ayaz could not load its configuration.");
     return EXIT_FAILURE;
   }
   for (const mocktail::runtime::IgnoredConfigKey& ignored :
@@ -1110,7 +1110,7 @@ int main(int argc, char* argv[]) {
                  "execution.\n";
     (void)mocktail::runtime::ShowFailureDialog(
         environment,
-        "Nightcap cannot start with unsupported legacy thread "
+        "Ayaz cannot start with unsupported legacy thread "
         "overrides enabled.");
     return EXIT_FAILURE;
   }
@@ -1262,7 +1262,7 @@ int main(int argc, char* argv[]) {
       break;
   }
   failure_dialog = mocktail::runtime::FailureDialogMonitor::Start(
-      environment, "Nightcap could not start Roblox.");
+      environment, "Ayaz could not start Roblox.");
   failure_dialog.SetLogFolder(paths.logs_root() / "sessions");
   if (session_log) {
     failure_dialog.SetSessionLog(session_log.path());
@@ -1270,7 +1270,7 @@ int main(int argc, char* argv[]) {
   if (use_memory_limit) {
     if (!memory_limit_watchdog.Start(memory_limit_bytes, &command_line_error)) {
       failure_dialog.SetMessage(
-          "Nightcap could not start its memory safety monitor.");
+          "Ayaz could not start its memory safety monitor.");
       std::cerr << "[FATAL] " << command_line_error << '\n';
       return EXIT_FAILURE;
     }
@@ -1304,7 +1304,7 @@ int main(int argc, char* argv[]) {
       return EXIT_FAILURE;
     }
     failure_dialog.SetMessage(
-        "Nightcap could not update or verify the Roblox installation.");
+        "Ayaz could not update or verify the Roblox installation.");
     const auto preflight_started = std::chrono::steady_clock::now();
     const mocktail::runtime::PayloadUpdatePreflightResult update_preflight =
         mocktail::runtime::RunPayloadUpdatePreflight(
@@ -1316,7 +1316,7 @@ int main(int argc, char* argv[]) {
       if (!update_preflight.details.empty()) {
         std::cerr << ": " << update_preflight.details;
         failure_dialog.SetMessage(
-            "Nightcap could not update or verify the Roblox installation.\n\n" +
+            "Ayaz could not update or verify the Roblox installation.\n\n" +
             mocktail::runtime::DescribeUpdateFailure(
                 update_preflight.details));
       }
@@ -1339,7 +1339,7 @@ int main(int argc, char* argv[]) {
         return gate == NightcapGate::kFailed ? EXIT_FAILURE : EXIT_SUCCESS;
       }
     }
-    failure_dialog.SetMessage("Nightcap could not finish starting Roblox.");
+    failure_dialog.SetMessage("Ayaz could not finish starting Roblox.");
     background_update.Start(environment, paths, std::chrono::minutes(30),
                             mocktail::runtime::QueryRobloxUpgradeAction);
   }
