@@ -2762,6 +2762,38 @@ TEST(VulkanEtc2EmulationTest, DecodesOffTheCallingThreadWithATimeline) {
   EXPECT_EQ(SignalledValues(), std::vector<std::uint64_t>{wait.value});
 }
 
+TEST(VulkanEtc2EmulationTest, CachedMappedUploadPreservesBytesAndLifetime) {
+  const VkDevice device = FakeHandle<VkDevice>(0x68);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x268);
+  const VkDeviceMemory source_memory = FakeHandle<VkDeviceMemory>(kSourceMemory);
+  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x768);
+  for (bool async : {false, true}) {
+    g_source.fill(0);
+    g_staging.fill(0xAA);
+    ResetSignalledValues();
+    auto memory = HostVisibleMemory();
+    memory.memoryTypes[0].propertyFlags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    VulkanEtc2Emulation emulation;
+    emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x69), true,
+                             memory, FakeGetDeviceProcAddr, async);
+    VkMemoryAllocateInfo allocation{};
+    allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocation.memoryTypeIndex = 0;
+    allocation.allocationSize = g_source.size();
+    emulation.TrackAllocation(device, &allocation, source_memory);
+    RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
+    const auto wait = emulation.PrepareSubmit(&command_buffer, 1, async);
+    EXPECT_EQ(wait.semaphore != VK_NULL_HANDLE, async);
+    emulation.UnmapMemory(device, source_memory);
+    EXPECT_EQ(g_staging[0], 134);
+    if (async) {
+      ASSERT_FALSE(SignalledValues().empty());
+      EXPECT_GE(SignalledValues().back(), wait.value);
+    }
+    emulation.ReleaseCommandBuffer(command_buffer);
+  }
+}
+
 TEST(VulkanEtc2EmulationTest, DecodesOnTheCallerWithoutATimeline) {
   const VkDevice device = FakeHandle<VkDevice>(0x19);
   const VkBuffer source = FakeHandle<VkBuffer>(0x209);

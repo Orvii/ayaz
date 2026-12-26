@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <iterator>
@@ -380,6 +382,43 @@ TEST(Etc2DecoderTest, RunsAFunctionAcrossPooledWorkersWithoutNewThreads) {
   RunOnDecodeWorkers(run, &second, 3);
   EXPECT_EQ(second.calls.load(), 3);
   EXPECT_EQ(ThreadCount(), pooled);
+}
+
+TEST(Etc2DecoderTest, OverlappingBatchesKeepIndependentContexts) {
+  struct Gate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    unsigned entered = 0;
+    bool release = false;
+  } gate;
+  const auto blocked = [](void* context) {
+    auto& g = *static_cast<Gate*>(context);
+    std::unique_lock<std::mutex> lock(g.mutex);
+    ++g.entered;
+    g.cv.notify_all();
+    g.cv.wait(lock, [&] { return g.release; });
+  };
+  std::thread first([&] { RunOnDecodeWorkers(blocked, &gate, 2); });
+  bool ready;
+  {
+    std::unique_lock<std::mutex> lock(gate.mutex);
+    ready = gate.cv.wait_for(lock, std::chrono::seconds(3),
+                             [&] { return gate.entered == 2; });
+  }
+  EXPECT_TRUE(ready);
+  std::atomic<unsigned> second{0};
+  const auto count = [](void* context) {
+    static_cast<std::atomic<unsigned>*>(context)->fetch_add(1);
+  };
+  RunOnDecodeWorkers(count, &second, 2);
+  EXPECT_EQ(second.load(), 2u);
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.release = true;
+  }
+  gate.cv.notify_all();
+  first.join();
+  EXPECT_EQ(gate.entered, 2u);
 }
 
 TEST(Etc2DecoderTest, AdaptiveBandsMatchSerialDecodeWithInvalidNeighbors) {

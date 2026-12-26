@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #include "jni_references.h"
 
@@ -139,15 +142,28 @@ std::vector<jchar> MakeUtf16Vector(const jchar* utf16, jsize length) {
   return {};
 }
 
-struct PseudoStringObject : PseudoJavaObject {
-  PseudoStringObject(std::shared_ptr<Class> cls, const char* input)
-      : PseudoJavaObject(std::move(cls)) {
+bool IsAscii(const std::uint8_t* bytes, std::size_t size) {
+#if defined(__SSE2__)
+  while (size >= 16) {
+    const auto chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes));
+    if (_mm_movemask_epi8(chunk) != 0) return false;
+    bytes += 16;
+    size -= 16;
+  }
+#endif
+  return std::all_of(bytes, bytes + size, [](std::uint8_t c) { return c < 128; });
+}
+
+// Construct immutable text buffers without holding the global JNI state lock.
+// Publishing the object and its reference still requires that lock.
+struct StringData {
+  explicit StringData(const char* input) {
     if (!input) return;
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(input);
     const std::size_t size = std::strlen(input);
     // ASCII up to the terminator is canonical in both encodings. Widen it
     // directly instead of decoding and then re-encoding every byte.
-    if (std::all_of(bytes, bytes + size, [](std::uint8_t c) { return c < 128; })) {
+    if (IsAscii(bytes, size)) {
       chars.assign(bytes, bytes + size);
       value.assign(input, size);
       return;
@@ -156,8 +172,7 @@ struct PseudoStringObject : PseudoJavaObject {
     Encode();
   }
 
-  PseudoStringObject(std::shared_ptr<Class> cls, std::vector<jchar> text)
-      : PseudoJavaObject(std::move(cls)), chars(std::move(text)) {
+  explicit StringData(std::vector<jchar> text) : chars(std::move(text)) {
     Encode();
   }
 
@@ -176,6 +191,11 @@ struct PseudoStringObject : PseudoJavaObject {
   std::vector<jchar> chars;
   std::string value;
   std::string modified_utf8;
+};
+
+struct PseudoStringObject : PseudoJavaObject, StringData {
+  PseudoStringObject(std::shared_ptr<Class> cls, StringData&& data)
+      : PseudoJavaObject(std::move(cls)), StringData(std::move(data)) {}
 };
 
 }  // namespace
@@ -199,21 +219,22 @@ static std::shared_ptr<Class> StringClass() {
 }
 
 jstring MakeString(const char* utf) {
+  StringData data(utf);
   JniStateGuard lock;
-  auto object = std::make_unique<PseudoStringObject>(StringClass(), utf);
+  auto object = std::make_unique<PseudoStringObject>(StringClass(), std::move(data));
   jobject handle = StoreObject(std::move(object));
   jstring str = reinterpret_cast<jstring>(handle);
-  g_known_strings.insert(str);
+  MarkKnownString(str);
   return str;
 }
 
 jstring MakeUtf16String(const jchar* utf16, jsize length) {
+  StringData data(MakeUtf16Vector(utf16, length));
   JniStateGuard lock;
-  auto object = std::make_unique<PseudoStringObject>(
-      StringClass(), MakeUtf16Vector(utf16, length));
+  auto object = std::make_unique<PseudoStringObject>(StringClass(), std::move(data));
   jobject handle = StoreObject(std::move(object));
   jstring str = reinterpret_cast<jstring>(handle);
-  g_known_strings.insert(str);
+  MarkKnownString(str);
   return str;
 }
 
@@ -310,7 +331,7 @@ const char* StringChars(jstring str) {
   if (!str) {
     return nullptr;
   }
-  if (g_known_strings.find(str) != g_known_strings.end()) {
+  if (IsKnownString(str)) {
     auto* string_object = static_cast<PseudoStringObject*>(
         PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
     return string_object != nullptr ? string_object->ModifiedUtf8().c_str() : "";
@@ -326,7 +347,7 @@ const jchar* StringUtf16Chars(jstring str) {
   if (!str) {
     return nullptr;
   }
-  if (g_known_strings.find(str) != g_known_strings.end()) {
+  if (IsKnownString(str)) {
     auto* string_object = static_cast<PseudoStringObject*>(
         PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
     return string_object && !string_object->chars.empty()
@@ -341,7 +362,7 @@ const jchar* StringUtf16Chars(jstring str) {
 
 jsize StringUtf16Length(jstring str) {
   JniStateGuard lock;
-  if (g_known_strings.find(str) != g_known_strings.end()) {
+  if (IsKnownString(str)) {
     auto* string_object = static_cast<PseudoStringObject*>(
         PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
     return string_object != nullptr
@@ -357,7 +378,7 @@ jsize StringUtf16Length(jstring str) {
 
 jsize StringModifiedUtf8Length(jstring str) {
   JniStateGuard lock;
-  if (g_known_strings.find(str) != g_known_strings.end()) {
+  if (IsKnownString(str)) {
     auto* string_object = static_cast<PseudoStringObject*>(
         PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
     return string_object != nullptr

@@ -1018,6 +1018,9 @@ struct DecodeBatch {
   // the copy's completion. Unmapping or freeing that memory drains pending
   // decodes first, so the pointers stay dereferenceable.
   std::vector<const std::uint8_t*> deferred_sources;
+  // Only a single tightly packed, already mapped HOST_CACHED upload may
+  // bypass the gather. The normal deferred-read ticket protects its lifetime.
+  bool direct_cached_source = false;
   std::vector<BlockCopy> block_copies;
 };
 
@@ -1903,7 +1906,7 @@ struct VulkanEtc2Emulation::State {
   std::atomic<std::uint64_t> barrier_log_ns{0};
   std::unordered_map<VkBuffer, BufferBinding> buffers;
   std::unordered_map<VkDeviceMemory, Mapping> mappings;
-  std::unordered_map<VkDeviceMemory, bool> host_readable;
+  std::unordered_map<VkDeviceMemory, VkMemoryPropertyFlags> allocation_flags;
   std::unordered_map<VkDeviceMemory, std::uint64_t> deferred_reads;
   std::unordered_map<VkCommandBuffer, CommandRecord> commands;
   struct QueueFamily {
@@ -3495,17 +3498,25 @@ struct VulkanEtc2Emulation::State {
                     static_cast<std::int64_t>(batch.source_bytes));
     trace_scope.Arg("decoded_bytes",
                     static_cast<std::int64_t>(batch.decoded_bytes));
-    batch.source.EnsureSize(batch.source_bytes);
+    const std::uint8_t* compressed = nullptr;
+    if (batch.direct_cached_source) {
+      compressed = batch.deferred_sources.front();
+      trace_scope.Arg("direct_cached_source", 1);
+    } else {
+      batch.source.EnsureSize(batch.source_bytes);
+      if (!batch.deferred_sources.empty()) {
+        GatherCompressed(batch.uploads, batch.deferred_sources,
+                         batch.source.data());
+      }
+      compressed = batch.source.data();
+    }
     if (batch.decoded.size() < batch.decoded_bytes) {
       batch.decoded.resize(batch.decoded_bytes);
     }
-    if (!batch.deferred_sources.empty()) {
-      GatherCompressed(batch.uploads, batch.deferred_sources,
-                       batch.source.data());
-      batch.deferred_sources.clear();
-    }
-    DecodeAndEmit(batch.uploads, batch.source.data(), batch.decoded.data(),
+    DecodeAndEmit(batch.uploads, compressed, batch.decoded.data(),
                   batch.block_copies);
+    batch.deferred_sources.clear();
+    batch.direct_cached_source = false;
     SignalDecoded(batch.device, batch.ticket);
   }
 
@@ -3527,7 +3538,7 @@ struct VulkanEtc2Emulation::State {
   // Decodes every layer of every upload and writes the host texels. Shared by
   // the dispatcher and by the synchronous path.
   void DecodeAndEmit(const std::vector<PendingUpload>& uploads,
-                     std::uint8_t* source_base, std::uint8_t* decoded_base,
+                     const std::uint8_t* source_base, std::uint8_t* decoded_base,
                      const std::vector<BlockCopy>& block_copies) {
     profile::Scope texture(profile::Area::Texture);
     std::vector<EtcDecodeJob> jobs;
@@ -3537,7 +3548,7 @@ struct VulkanEtc2Emulation::State {
     VkDeviceSize compressed_offset = 0;
     VkDeviceSize decoded_offset = 0;
     for (const PendingUpload& upload : uploads) {
-      std::uint8_t* source = source_base + compressed_offset;
+      const std::uint8_t* source = source_base + compressed_offset;
       std::uint8_t* decoded = decoded_base + decoded_offset;
       const VkDeviceSize compressed_layer = upload.compressed / upload.layers;
       const VkDeviceSize decoded_layer = upload.decoded / upload.layers;
@@ -4880,11 +4891,9 @@ void VulkanEtc2Emulation::TrackAllocation(VkDevice device,
       info->memoryTypeIndex >= dev->memory.memoryTypeCount) {
     return;
   }
-  const bool readable =
-      (dev->memory.memoryTypes[info->memoryTypeIndex].propertyFlags &
-       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+  const auto flags = dev->memory.memoryTypes[info->memoryTypeIndex].propertyFlags;
   std::lock_guard<std::mutex> lock(state_->mutex);
-  state_->host_readable[memory] = readable;
+  state_->allocation_flags[memory] = flags;
 }
 
 VkResult VulkanEtc2Emulation::BindBufferMemory(VkDevice device, VkBuffer buffer,
@@ -4991,7 +5000,7 @@ void VulkanEtc2Emulation::FreeMemory(VkDevice device, VkDeviceMemory memory,
     state_->WaitForReadsOf(memory);
     std::lock_guard<std::mutex> lock(state_->mutex);
     state_->mappings.erase(memory);
-    state_->host_readable.erase(memory);
+    state_->allocation_flags.erase(memory);
   }
   dev->free_memory(device, memory, allocator);
 }
@@ -6213,6 +6222,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize memory_offset = 0;
     VkDeviceMemory source_memory = VK_NULL_HANDLE;
+    bool host_cached = false;
   };
   std::vector<Work> work;
   std::vector<BlockCopy> block_copies;
@@ -6244,10 +6254,15 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         const VkDeviceSize absolute =
             binding->second.offset + upload.source_offset;
         const auto mapping = state_->mappings.find(binding->second.memory);
-        const auto readable =
-            state_->host_readable.find(binding->second.memory);
+        const auto allocation =
+            state_->allocation_flags.find(binding->second.memory);
+        const auto flags = allocation == state_->allocation_flags.end()
+                               ? VkMemoryPropertyFlags{0}
+                               : allocation->second;
+        item.host_cached = (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
         if (mapping == state_->mappings.end() &&
-            readable != state_->host_readable.end() && !readable->second) {
+            allocation != state_->allocation_flags.end() &&
+            (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0) {
           LogFailure(upload.keep_only
                          ? "kept no blocks of an upload the host cannot read"
                          : "upload source is in memory the host cannot read");
@@ -6367,15 +6382,15 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     std::uint8_t* data = nullptr;
   };
   std::unordered_map<VkDeviceMemory, TemporaryMapping> temporary;
-  struct Copy {
-    const std::uint8_t* source = nullptr;
-    VkDeviceSize compressed = 0;
-    VkDeviceSize decoded = 0;
-  };
-  std::vector<Copy> copies;
-  std::vector<const PendingUpload*> copied_uploads;
+  // Build the final owned upload and source arrays in one pass, rather than
+  // allocating two intermediate vectors and walking them again.
+  std::vector<PendingUpload> uploads;
+  std::vector<const std::uint8_t*> sources;
+  uploads.reserve(work.size());
+  sources.reserve(work.size());
   VkDeviceSize compressed_total = 0;
   VkDeviceSize decoded_total = 0;
+  bool all_cached = true;
   for (const Work& item : work) {
     const PendingUpload& upload = item.upload;
     const std::uint8_t* source = item.source;
@@ -6398,12 +6413,13 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       }
       source = found->second.data + item.memory_offset;
     }
-    copies.push_back({source, upload.compressed, upload.decoded});
-    copied_uploads.push_back(&upload);
+    uploads.push_back(upload);
+    sources.push_back(source);
+    all_cached = all_cached && item.host_cached && item.source != nullptr;
     compressed_total += upload.compressed;
     decoded_total += upload.decoded;
   }
-  trace_scope.Arg("uploads", static_cast<std::int64_t>(copies.size()));
+  trace_scope.Arg("uploads", static_cast<std::int64_t>(uploads.size()));
   trace_scope.Arg("compressed_bytes",
                   static_cast<std::int64_t>(compressed_total));
   trace_scope.Arg("decoded_bytes", static_cast<std::int64_t>(decoded_total));
@@ -6413,45 +6429,47 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     batch = state_->AcquireBatch();
     batch->device = batch_device;
   }
-  // Owned copies, so the decode never reads the caller's stack.
-  std::vector<PendingUpload> uploads;
-  uploads.reserve(copied_uploads.size());
-  for (const PendingUpload* upload : copied_uploads) {
-    uploads.push_back(*upload);
-  }
-  std::vector<const std::uint8_t*> sources;
-  sources.reserve(copies.size());
-  for (const Copy& copy : copies) {
-    sources.push_back(copy.source);
-  }
-
   // Reading the application's staging means reading write-combined memory,
   // which is slow enough to show in a frame. When nothing had to be mapped
   // for this batch, the application's own mapping stays valid until the copy
   // completes, so the gather moves to the dispatcher with the decode and the
   // submitting thread keeps only the bookkeeping.
   const bool defer_gather = async && temporary.empty() && gpu_waits;
+  // Keep streaming copies for write-combined/unknown mappings, padded
+  // images, and non-deferred async work. Only cached, tightly packed memory
+  // can avoid the intermediate copy without changing its lifetime.
+  const bool direct_cached_source = all_cached && temporary.empty() &&
+      uploads.size() == 1 &&
+      uploads.front().source_span == uploads.front().compressed;
 
   if (!async) {
     std::lock_guard<std::mutex> scratch_lock(state_->scratch_mutex);
-    state_->scratch_source.EnsureSize(compressed_total);
+    const std::uint8_t* compressed = nullptr;
+    if (direct_cached_source) {
+      compressed = sources.front();
+      trace_scope.Arg("direct_cached_source", 1);
+    } else {
+      state_->scratch_source.EnsureSize(compressed_total);
+      GatherCompressed(uploads, sources, state_->scratch_source.data());
+      compressed = state_->scratch_source.data();
+    }
     if (state_->scratch_decoded.size() < decoded_total) {
       state_->scratch_decoded.resize(decoded_total);
     }
-    GatherCompressed(uploads, sources, state_->scratch_source.data());
     for (const auto& [memory, mapping] : temporary) {
       if (mapping.dev->unmap_memory != nullptr) {
         mapping.dev->unmap_memory(mapping.dev->device, memory);
       }
     }
     state_->WaitForTicket(state_->IssuedTicket());
-    state_->DecodeAndEmit(uploads, state_->scratch_source.data(),
+    state_->DecodeAndEmit(uploads, compressed,
                           state_->scratch_decoded.data(), block_copies);
     return result;
   }
 
   batch->source_bytes = compressed_total;
   batch->decoded_bytes = decoded_total;
+  batch->direct_cached_source = defer_gather && direct_cached_source;
   if (defer_gather) {
     batch->deferred_sources = std::move(sources);
   } else {

@@ -175,5 +175,69 @@ TEST(Etc2Submit, NoMatchReturnsOriginalAndWaitOnlyKeepsCommands) {
   }
 }
 
+TEST(Etc2Submit, ReuseClearsTimelineAndBinaryWaits) {
+  Decoder decoder;
+  VkSubmitInfo input{};
+  input.commandBufferCount = 1;
+  input.pCommandBuffers = &kCommand;
+  const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  input.waitSemaphoreCount = 1;
+  input.pWaitSemaphores = &kBinary;
+  input.pWaitDstStageMask = &stage;
+  input.signalSemaphoreCount = 1;
+  input.pSignalSemaphores = &kBinary;
+  SubmitScratch<VkSubmitInfo> scratch;
+  ASSERT_NE(PrepareEtc2Submit(decoder, kQueue, 1, &input, scratch), &input);
+  input.waitSemaphoreCount = input.signalSemaphoreCount = 0;
+  input.pWaitSemaphores = input.pSignalSemaphores = nullptr;
+  input.pWaitDstStageMask = nullptr;
+  const auto* result = PrepareEtc2Submit(decoder, kQueue, 1, &input, scratch);
+  ASSERT_NE(result, &input);
+  ASSERT_EQ(result->waitSemaphoreCount, 1u);
+  EXPECT_EQ(result->pWaitSemaphores[0], kWait);
+  const auto* timeline =
+      static_cast<const VkTimelineSemaphoreSubmitInfo*>(result->pNext);
+  ASSERT_NE(timeline, nullptr);
+  EXPECT_EQ(timeline->waitSemaphoreValueCount, 1u);
+  EXPECT_EQ(timeline->pWaitSemaphoreValues[0], 2u);
+  EXPECT_EQ(timeline->signalSemaphoreValueCount, 0u);
+  EXPECT_EQ(timeline->pSignalSemaphoreValues, nullptr);
+  decoder.tracked = false;
+  EXPECT_EQ(PrepareEtc2Submit(decoder, kQueue, 1, &input, scratch), &input);
+}
+
+TEST(Etc2Submit, ScratchLeaseReusesStorageButIsReentrant) {
+  Decoder decoder;
+  VkCommandBufferSubmitInfo buffer{};
+  buffer.commandBuffer = kCommand;
+  VkSubmitInfo2 input{};
+  input.commandBufferInfoCount = 1;
+  input.pCommandBufferInfos = &buffer;
+  SubmitScratch<VkSubmitInfo2>* address = nullptr;
+  {
+    SubmitScratchLease<VkSubmitInfo2> outer;
+    address = &outer.Get();
+    const auto* first = PrepareEtc2Submit(decoder, kQueue, 1, &input, outer);
+    ASSERT_NE(first, &input);
+    {
+      SubmitScratchLease<VkSubmitInfo2> inner;
+      EXPECT_NE(&inner.Get(), address);
+      ASSERT_NE(PrepareEtc2Submit(decoder, kQueue, 1, &input, inner), &input);
+    }
+    EXPECT_EQ(first->commandBufferInfoCount, 2u);
+    EXPECT_EQ(first->pCommandBufferInfos[0].commandBuffer, kDecode);
+  }
+  SubmitScratchLease<VkSubmitInfo2> no_work;
+  decoder.tracked = false;
+  EXPECT_EQ(PrepareEtc2Submit(decoder, kQueue, 1, &input, no_work), &input);
+  decoder.tracked = true;
+  SubmitScratchLease<VkSubmitInfo2> next;
+  EXPECT_EQ(&next.Get(), address);
+  const auto* second = PrepareEtc2Submit(decoder, kQueue, 1, &input, next);
+  ASSERT_EQ(second->commandBufferInfoCount, 2u);
+  EXPECT_EQ(second->pCommandBufferInfos[1].commandBuffer, kCommand);
+  EXPECT_EQ(second->waitSemaphoreInfoCount, 1u);
+}
+
 }  // namespace
 }  // namespace mocktail::graphics::detail

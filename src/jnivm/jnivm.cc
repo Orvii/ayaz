@@ -608,8 +608,7 @@ bool IsJavaStringGetBytesMethod(jobject obj, jmethodID method_id) {
     return false;
   }
   JniStateGuard lock;
-  return g_known_strings.find(reinterpret_cast<jstring>(obj)) !=
-         g_known_strings.end();
+  return IsKnownString(reinterpret_cast<jstring>(obj));
 }
 
 std::string TrimString(const std::string& value) {

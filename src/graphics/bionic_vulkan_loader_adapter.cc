@@ -973,7 +973,7 @@ bool IsGlobalAdapterProc(const char* name) {
 
 using mocktail::graphics::detail::FindFeature;
 using mocktail::graphics::detail::PrepareEtc2Submit;
-using mocktail::graphics::detail::SubmitScratch;
+using mocktail::graphics::detail::SubmitScratchLease;
 
 struct EnabledDeviceFeatures {
   VkPhysicalDeviceFeatures2 root{};
@@ -2799,7 +2799,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
   scope.Arg("submits", submit_count);
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
-  SubmitScratch<VkSubmitInfo> scratch;
+  SubmitScratchLease<VkSubmitInfo> scratch;
   const VkSubmitInfo* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
   preparation.Finish();
@@ -2825,7 +2825,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
   scope.Arg("submits", submit_count);
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
-  SubmitScratch<VkSubmitInfo2> scratch;
+  SubmitScratchLease<VkSubmitInfo2> scratch;
   const VkSubmitInfo2* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
   preparation.Finish();
@@ -2851,7 +2851,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
   scope.Arg("submits", submit_count);
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
-  SubmitScratch<VkSubmitInfo2> scratch;
+  SubmitScratchLease<VkSubmitInfo2> scratch;
   const VkSubmitInfo2* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
   preparation.Finish();

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <type_traits>
 #include <vector>
 
 #include "mocktail/graphics/vulkan_etc2_emulation.h"
@@ -47,6 +48,60 @@ struct SubmitScratch {
   std::vector<SubmitArrays<Submit>> arrays;
 };
 
+// One reusable slot per submitting thread. Reentrant calls use an independent
+// local owner, and abnormal submissions do not retain unbounded scratch space.
+template <class Submit>
+class SubmitScratchLease {
+ public:
+  SubmitScratchLease() = default;
+  ~SubmitScratchLease() {
+    if (!owns_) return;
+    auto& scratch = slot_->scratch;
+    // Only a rewritten submission could have increased retained storage.
+    if (!scratch.rewritten.empty()) {
+      bool oversized = scratch.rewritten.capacity() > 64 ||
+                       scratch.arrays.capacity() > 64;
+      for (const auto& data : scratch.arrays) {
+        oversized = oversized || data.commands.capacity() > 1024 ||
+                    data.waits.capacity() > 1024;
+        if constexpr (std::is_same_v<Submit, VkSubmitInfo>) {
+          oversized = oversized || data.stages.capacity() > 1024 ||
+                      data.wait_values.capacity() > 1024 ||
+                      data.signal_values.capacity() > 1024;
+        }
+      }
+      if (oversized) scratch = {};
+    }
+    slot_->busy = false;
+  }
+  SubmitScratchLease(const SubmitScratchLease&) = delete;
+  SubmitScratchLease& operator=(const SubmitScratchLease&) = delete;
+
+  SubmitScratch<Submit>& Get() {
+    if (!slot_) {
+      slot_ = &GetSlot();
+      if (!slot_->busy) {
+        slot_->busy = true;
+        owns_ = true;
+      }
+    }
+    return owns_ ? slot_->scratch : local_;
+  }
+
+ private:
+  struct Slot {
+    SubmitScratch<Submit> scratch;
+    bool busy = false;
+  };
+  static Slot& GetSlot() {
+    static thread_local Slot slot;
+    return slot;
+  }
+  Slot* slot_ = nullptr;
+  SubmitScratch<Submit> local_;
+  bool owns_ = false;
+};
+
 inline void AddDecode(const VkSubmitInfo& original, VkSubmitInfo& target,
                       SubmitArrays<VkSubmitInfo>& data,
                       const Etc2SubmitWait& wait) {
@@ -72,6 +127,8 @@ inline void AddDecode(const VkSubmitInfo& original, VkSubmitInfo& target,
   if (wait.semaphore == VK_NULL_HANDLE) return;
 
   const auto count = original.waitSemaphoreCount;
+  data.waits.clear();
+  data.stages.clear();
   data.waits.reserve(count + 1);
   data.stages.reserve(count + 1);
   if (count != 0) {
@@ -83,16 +140,17 @@ inline void AddDecode(const VkSubmitInfo& original, VkSubmitInfo& target,
   data.waits.push_back(wait.semaphore);
   // The earliest consumer of the decoded staging bytes is a transfer.
   data.stages.push_back(VK_PIPELINE_STAGE_TRANSFER_BIT);
-  data.wait_values.resize(data.waits.size(), 0);
+  data.wait_values.assign(data.waits.size(), 0);
   data.wait_values.back() = wait.value;
   auto& timeline = data.timeline;
+  timeline = {};
   timeline.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
   timeline.pNext = original.pNext;
   timeline.waitSemaphoreValueCount =
       static_cast<std::uint32_t>(data.waits.size());
   timeline.pWaitSemaphoreValues = data.wait_values.data();
   if (original.signalSemaphoreCount != 0) {
-    data.signal_values.resize(original.signalSemaphoreCount, 0);
+    data.signal_values.assign(original.signalSemaphoreCount, 0);
     timeline.signalSemaphoreValueCount = original.signalSemaphoreCount;
     timeline.pSignalSemaphoreValues = data.signal_values.data();
   }
@@ -106,6 +164,7 @@ inline void AddDecode(const VkSubmitInfo2& original, VkSubmitInfo2& target,
                       SubmitArrays<VkSubmitInfo2>& data,
                       const Etc2SubmitWait& wait) {
   if (!wait.decode_commands.empty()) {
+    data.commands.clear();
     data.commands.reserve(wait.decode_commands.size() +
                           original.commandBufferInfoCount);
     for (VkCommandBuffer decode : wait.decode_commands) {
@@ -123,6 +182,7 @@ inline void AddDecode(const VkSubmitInfo2& original, VkSubmitInfo2& target,
   }
   if (wait.semaphore == VK_NULL_HANDLE) return;
   const auto count = original.waitSemaphoreInfoCount;
+  data.waits.clear();
   data.waits.reserve(count + 1);
   if (count != 0) {
     data.waits.assign(original.pWaitSemaphoreInfos,
@@ -170,22 +230,42 @@ Etc2SubmitWait DecodeWait(Emulation& etc2, VkQueue queue,
   return etc2.PrepareSubmit(handles, count, true, queue);
 }
 
-template <class Emulation, class Submit>
-const Submit* PrepareEtc2Submit(Emulation& etc2, VkQueue queue,
-                                std::uint32_t count, const Submit* submits,
-                                SubmitScratch<Submit>& scratch) {
+template <class Emulation, class Submit, class GetScratch>
+const Submit* PrepareEtc2SubmitImpl(Emulation& etc2, VkQueue queue,
+                                    std::uint32_t count, const Submit* submits,
+                                    GetScratch get_scratch) {
   if (submits == nullptr || count == 0 || !etc2.HasCommands()) return submits;
+  SubmitScratch<Submit>* scratch = nullptr;
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto wait = DecodeWait(etc2, queue, submits[i]);
     if (wait.semaphore == VK_NULL_HANDLE && wait.decode_commands.empty())
       continue;
-    if (scratch.rewritten.empty()) {
-      scratch.rewritten.assign(submits, submits + count);
-      scratch.arrays.resize(count);
+    if (!scratch) {
+      // Ordinary submits never even access thread-local scratch storage.
+      scratch = &get_scratch();
+      scratch->rewritten.assign(submits, submits + count);
+      scratch->arrays.resize(count);
     }
-    AddDecode(submits[i], scratch.rewritten[i], scratch.arrays[i], wait);
+    AddDecode(submits[i], scratch->rewritten[i], scratch->arrays[i], wait);
   }
-  return scratch.rewritten.empty() ? submits : scratch.rewritten.data();
+  return scratch ? scratch->rewritten.data() : submits;
+}
+
+template <class Emulation, class Submit>
+const Submit* PrepareEtc2Submit(Emulation& etc2, VkQueue queue,
+                                std::uint32_t count, const Submit* submits,
+                                SubmitScratch<Submit>& scratch) {
+  scratch.rewritten.clear();
+  return PrepareEtc2SubmitImpl(etc2, queue, count, submits,
+                              [&]() -> auto& { return scratch; });
+}
+
+template <class Emulation, class Submit>
+const Submit* PrepareEtc2Submit(Emulation& etc2, VkQueue queue,
+                                std::uint32_t count, const Submit* submits,
+                                SubmitScratchLease<Submit>& scratch) {
+  return PrepareEtc2SubmitImpl(etc2, queue, count, submits,
+                              [&]() -> auto& { return scratch.Get(); });
 }
 
 }  // namespace mocktail::graphics::detail

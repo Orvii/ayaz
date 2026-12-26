@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <cstdlib>
 #include <pthread.h>
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #include <immintrin.h>
@@ -145,10 +146,23 @@ void DecodeRgbBlock(const std::uint8_t* b, bool punchthrough,
     for (int i = 0; i < 4; ++i) {
       paint32[i] = MakeRgba32(paint[i][0], paint[i][1], paint[i][2], 255);
     }
-    for (int texel = 0; texel < 16; ++texel) {
-      const int index = index_of(texel);
-      out32[texel] = (!opaque && index == 2) ? 0 : paint32[index];
+    if (!opaque) paint32[2] = 0;
+#if defined(__SSSE3__) || defined(__x86_64__) || defined(_M_X64)
+    const __m128i colors =
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(paint32));
+    for (int x = 0; x < 4; ++x) {
+      const int combo = (((msb >> (x * 4)) & 15) << 4) |
+                        ((lsb >> (x * 4)) & 15);
+      const __m128i mask = _mm_load_si128(
+          reinterpret_cast<const __m128i*>(kColShuffleTable.masks[combo]));
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(out32 + x * 4),
+                       _mm_shuffle_epi8(colors, mask));
     }
+#else
+    for (int texel = 0; texel < 16; ++texel) {
+      out32[texel] = paint32[index_of(texel)];
+    }
+#endif
     return;
   }
 
@@ -163,6 +177,25 @@ void DecodeRgbBlock(const std::uint8_t* b, bool punchthrough,
     const int rv = Expand6(((b[5] & 7) << 3) | (b[6] >> 5));
     const int gv = Expand7(((b[6] & 31) << 2) | (b[7] >> 6));
     const int bv = Expand6(b[7] & 63);
+#if defined(__SSE2__)
+    // The signed channel numerators fit in int16_t. Calculate two adjacent
+    // texels per vector, then saturate four packed RGBA pixels in one pass.
+    const auto dr = rv - ro, dg = gv - go, db = bv - bo;
+    const __m128i step_x = _mm_setr_epi16(
+        rh - ro, gh - go, bh - bo, 0, rh - ro, gh - go, bh - bo, 0);
+    const __m128i step_y2 = _mm_setr_epi16(
+        2 * dr, 2 * dg, 2 * db, 0, 2 * dr, 2 * dg, 2 * db, 0);
+    __m128i base = _mm_setr_epi16(
+        4 * ro + 2, 4 * go + 2, 4 * bo + 2, 1020,
+        4 * ro + 2 + dr, 4 * go + 2 + dg, 4 * bo + 2 + db, 1020);
+    for (int x = 0; x < 4; ++x) {
+      const __m128i lo = _mm_srai_epi16(base, 2);
+      const __m128i hi = _mm_srai_epi16(_mm_add_epi16(base, step_y2), 2);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(out32 + x * 4),
+                       _mm_packus_epi16(lo, hi));
+      base = _mm_add_epi16(base, step_x);
+    }
+#else
     for (int x = 0; x < 4; ++x) {
       for (int y = 0; y < 4; ++y) {
         out32[x * 4 + y] = MakeRgba32(
@@ -171,6 +204,7 @@ void DecodeRgbBlock(const std::uint8_t* b, bool punchthrough,
             (x * (bh - bo) + y * (bv - bo) + 4 * bo + 2) >> 2, 255);
       }
     }
+#endif
     return;
   }
 
@@ -282,6 +316,67 @@ inline std::uint64_t ReadEacBits(const std::uint8_t* b) {
 
 inline int EacIndexFromBits(std::uint64_t bits, int texel) {
   return static_cast<int>((bits >> (45 - texel * 3)) & 7);
+}
+
+// Exact EAC alpha: two groups of eight texels, with 3-bit palette indices
+// extracted in parallel. Keep the original scalar path for older CPUs.
+inline void ApplyEacAlphaScalar(const std::uint8_t* block,
+                                std::uint32_t* cols) {
+  const std::uint64_t bits = ReadEacBits(block);
+  const int multiplier = block[1] >> 4;
+  const auto& table = kEacModifiers[block[1] & 15];
+  std::uint8_t palette[8];
+  for (int i = 0; i < 8; ++i) {
+    palette[i] = Clamp255(block[0] + table[i] * multiplier);
+  }
+  for (int i = 0; i < 16; ++i) {
+    cols[i] = (cols[i] & 0x00ffffffU) |
+              (static_cast<std::uint32_t>(palette[EacIndexFromBits(bits, i)])
+               << 24);
+  }
+}
+
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+__attribute__((target("avx2")))
+void ApplyEacAlphaAvx2(const std::uint8_t* block, std::uint32_t* cols) {
+  const std::uint64_t bits = ReadEacBits(block);
+  const __m256i rgb = _mm256_set1_epi32(0x00ffffff);
+  const __m256i shifts = _mm256_setr_epi32(21, 18, 15, 12, 9, 6, 3, 0);
+  const __m256i index_mask = _mm256_set1_epi32(7);
+  const __m256i modifiers = _mm256_loadu_si256(
+      reinterpret_cast<const __m256i*>(kEacModifiers[block[1] & 15]));
+  const __m256i values = _mm256_add_epi32(
+      _mm256_set1_epi32(block[0]),
+      _mm256_mullo_epi32(modifiers, _mm256_set1_epi32(block[1] >> 4)));
+  const __m256i palette = _mm256_slli_epi32(
+      _mm256_min_epi32(_mm256_max_epi32(values, _mm256_setzero_si256()),
+                       _mm256_set1_epi32(255)), 24);
+  for (unsigned half = 0; half < 2; ++half) {
+    const auto part = static_cast<std::uint32_t>(
+        half == 0 ? bits >> 24 : bits & 0xffffffU);
+    const __m256i indices = _mm256_and_si256(
+        _mm256_srlv_epi32(_mm256_set1_epi32(part), shifts), index_mask);
+    const __m256i pixels = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(cols + half * 8));
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(cols + half * 8),
+        _mm256_or_si256(_mm256_and_si256(pixels, rgb),
+                        _mm256_permutevar8x32_epi32(palette, indices)));
+  }
+}
+#endif
+
+using EacAlphaDecoder = void (*)(const std::uint8_t*, std::uint32_t*);
+
+EacAlphaDecoder SelectEacAlphaDecoder() {
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+  // The override is useful for exact fallback comparisons and diagnostics.
+  const char* scalar = std::getenv("AYAZ_ETC2_SCALAR_ALPHA");
+  if ((!scalar || std::strcmp(scalar, "1") != 0) &&
+      __builtin_cpu_supports("avx2")) {
+    return ApplyEacAlphaAvx2;
+  }
+#endif
+  return ApplyEacAlphaScalar;
 }
 
 inline std::uint16_t DecodeR11Modifier(const std::uint8_t* b, int multiplier,
@@ -443,51 +538,50 @@ class DecodePool {
     return *pool;
   }
 
-  // Calls run(context) on the calling thread and on pooled workers, `workers`
-  // calls in all. Returns false without calling it when another batch
-  // already holds the pool or no worker could be started, leaving the whole
-  // batch to the caller.
+  // Each call owns its context and completion state. Simultaneous batches
+  // can borrow idle helpers instead of forcing a busy batch onto one caller.
+  // The pool remains bounded and no caller waits for a helper reservation.
   bool Run(void (*run)(void*), void* context, std::size_t workers) {
-    if (workers < 2) {
-      return false;
-    }
-    std::unique_lock<std::mutex> batch(batch_mutex_, std::try_to_lock);
-    if (!batch.owns_lock()) {
-      return false;
-    }
-    const std::size_t helpers = Reserve(workers - 1);
-    if (helpers == 0) {
-      return false;
-    }
+    if (workers < 2) return false;
+    Batch batch(run, context);
+    std::size_t helpers = 0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      run_ = run;
-      context_ = context;
-      unclaimed_ = helpers;
-      running_.store(helpers, std::memory_order_relaxed);
+      const std::size_t wanted =
+          std::min(workers - 1, kHelperLimit);
+      ReserveLocked(std::min(reserved_ + wanted, kHelperLimit));
+      helpers = std::min(wanted, threads_ - reserved_);
+      if (helpers == 0) return false;
+      batch.remaining = helpers;
+      reserved_ += helpers;
+      for (std::size_t i = 0; i < helpers; ++i) {
+        pending_[pending_count_++] = &batch;
+      }
     }
-    for (std::size_t i = 0; i < helpers; ++i) {
-      ready_.notify_one();
-    }
+    for (std::size_t i = 0; i < helpers; ++i) ready_.notify_one();
     run(context);
-    if (running_.load(std::memory_order_acquire) > 0) {
-      std::unique_lock<std::mutex> lock(done_mutex_);
-      done_.wait(lock, [this] {
-        return running_.load(std::memory_order_acquire) == 0;
-      });
-    }
-    run_ = nullptr;
-    context_ = nullptr;
+    std::unique_lock<std::mutex> lock(batch.mutex);
+    batch.done.wait(lock, [&batch] { return batch.remaining == 0; });
     return true;
   }
 
  private:
+  static constexpr std::size_t kHelperLimit = kMaxTextureWorkers - 1;
+  struct Batch {
+    Batch(void (*callback)(void*), void* value)
+        : run(callback), context(value) {}
+    void (*run)(void*);
+    void* context;
+    std::mutex mutex;
+    std::condition_variable done;
+    std::size_t remaining = 0;
+  };
+
   DecodePool() = default;
 
-  // Grows the pool towards `wanted` and reports how many workers exist, so a
-  // pthread_create failure degrades instead of deadlocking the wait below.
-  std::size_t Reserve(std::size_t wanted) {
-    std::lock_guard<std::mutex> lock(mutex_);
+  // Called with mutex_ held. A failed pthread_create leaves the remaining
+  // work on existing workers or on the caller.
+  void ReserveLocked(std::size_t wanted) {
     while (threads_ < wanted) {
       pthread_t worker;
       if (pthread_create(&worker, nullptr, &DecodePool::RunWorker, this) != 0) {
@@ -496,7 +590,6 @@ class DecodePool {
       pthread_detach(worker);
       ++threads_;
     }
-    return std::min(threads_, wanted);
   }
 
   static void* RunWorker(void* pool) {
@@ -506,32 +599,31 @@ class DecodePool {
 
   void WorkerLoop() {
     for (;;) {
-      void (*run)(void*) = nullptr;
-      void* context = nullptr;
+      Batch* batch;
       {
         std::unique_lock<std::mutex> lock(mutex_);
-        ready_.wait(lock, [this] { return unclaimed_ > 0; });
-        --unclaimed_;
-        run = run_;
-        context = context_;
+        ready_.wait(lock, [this] { return pending_count_ != 0; });
+        batch = pending_[--pending_count_];
       }
-      run(context);
-      if (running_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        std::lock_guard<std::mutex> lock(done_mutex_);
-        done_.notify_one();
+      batch->run(batch->context);
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        --reserved_;
+      }
+      {
+        // The caller cannot destroy its stack-owned Batch until the last
+        // helper drops this lock. Do not access batch after this block.
+        std::lock_guard<std::mutex> lock(batch->mutex);
+        if (--batch->remaining == 0) batch->done.notify_one();
       }
     }
   }
 
-  std::mutex batch_mutex_;
   std::mutex mutex_;
-  std::mutex done_mutex_;
   std::condition_variable ready_;
-  std::condition_variable done_;
-  void (*run_)(void*) = nullptr;
-  void* context_ = nullptr;
-  std::size_t unclaimed_ = 0;
-  std::atomic<std::size_t> running_{0};
+  std::array<Batch*, kHelperLimit> pending_{};
+  std::size_t pending_count_ = 0;
+  std::size_t reserved_ = 0;
   std::size_t threads_ = 0;
 };
 
@@ -605,8 +697,8 @@ void RunOnDecodeWorkers(void (*run)(void*), void* context,
   if (run == nullptr) {
     return;
   }
-  // The pool declines when it is already busy; the caller drains the whole
-  // batch itself then, exactly as a single-threaded batch does.
+  // If no helper is available, the caller drains the whole batch. Other
+  // active batches never block this reservation.
   if (worker_count < 2 ||
       !DecodePool::Instance().Run(run, context, worker_count)) {
     run(context);
@@ -641,6 +733,8 @@ bool DecodeEtcImageBlockRows(EtcFormat format, const std::uint8_t* source,
                                format == EtcFormat::kEtc2Rgb8A1 ||
                                format == EtcFormat::kEtc2Rgba8);
 
+  static const EacAlphaDecoder apply_alpha = SelectEacAlphaDecoder();
+
   for (std::uint64_t by = first_block_row; by < end_block_row; ++by) {
     for (std::uint64_t bx = 0; bx < blocks_wide; ++bx) {
       const std::uint8_t* block =
@@ -652,22 +746,7 @@ bool DecodeEtcImageBlockRows(EtcFormat format, const std::uint8_t* source,
           DecodeRgbBlock(block, format == EtcFormat::kEtc2Rgb8A1, cols);
         } else {
           DecodeRgbBlock(block + 8, false, cols);
-          const std::uint64_t alpha_bits = ReadEacBits(block);
-          const int alpha_base = block[0];
-          const int alpha_multiplier = block[1] >> 4;
-          const auto& alpha_table = kEacModifiers[block[1] & 15];
-          std::uint8_t alpha_palette[8];
-          for (int i = 0; i < 8; ++i) {
-            alpha_palette[i] =
-                Clamp255(alpha_base + alpha_table[i] * alpha_multiplier);
-          }
-          for (int texel = 0; texel < 16; ++texel) {
-            cols[texel] =
-                (cols[texel] & 0x00FFFFFF) |
-                (static_cast<std::uint32_t>(
-                     alpha_palette[EacIndexFromBits(alpha_bits, texel)])
-                 << 24);
-          }
+          apply_alpha(block, cols);
         }
 
         if (interior) {

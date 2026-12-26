@@ -52,7 +52,9 @@ class JniStateGuard {
   mocktail::profile::Area previous_ = mocktail::profile::Area::Other;
 };
 
-extern std::unordered_set<jstring> g_known_strings;
+// The caller holds the JNI state lock.
+bool IsKnownString(jstring str);
+void MarkKnownString(jstring str);
 
 inline constexpr uint32_t kJniSegmentCapacity = 100000;
 inline constexpr uint32_t kJniHandleShift = 16;
