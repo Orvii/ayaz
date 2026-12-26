@@ -228,8 +228,11 @@ You can also edit the file by hand. Useful options:
 - **Host FPS cap:** off, or 30–240 FPS from the offered values. This limits
   presentation independently of Roblox's graphics FPS setting.
 - **Texture workers:** automatic or 1–8 ETC2 conversion threads.
-- **CPU waiting method:** sleep, TPAUSE, MWAITX, or active spinning. Hardware
-  support and fallback behavior depend on the runtime; sleep is the default.
+- **CPU waiting method:** automatic, sleep, TPAUSE, MWAITX, or active spinning.
+  Empty configuration and base/competitive profiles preserve CPU/governor-aware
+  automatic selection. Streaming/maximum profiles default to sleep; an explicit
+  choice overrides them. Streaming/competitive/maximum profiles set the
+  small-texture enlargement factor to 1 unless overridden in the environment.
 
 These changes take effect on the next game launch. The old launcher's
 measurement history, Discord A/B reports and gamescope scaling panel have not

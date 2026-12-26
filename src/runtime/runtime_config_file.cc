@@ -628,7 +628,10 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       environment->emplace("MOCKTAIL_GAMEMODE", "auto");
       environment->emplace("MOCKTAIL_ETC2_BC_TRANSCODE", "1");
       environment->emplace("MOCKTAIL_ETC2_ENCODE_BUDGET", "1");
-      environment->emplace("MOCKTAIL_ENGINE_PUMP_REST", "sleep");
+      environment->emplace("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "1");
+      if (*profile == "share" || *profile == "max") {
+        environment->emplace("MOCKTAIL_ENGINE_PUMP_REST", "sleep");
+      }
       environment->emplace("MOCKTAIL_VSYNC", *profile == "share" ? "auto" : "off");
       if (*profile == "max") {
         environment->emplace("MOCKTAIL_OVERLAY_FPS", "0");
@@ -645,13 +648,15 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
         std::tuple{"performance.host_fps", "NIGHTCAP_HOST_FPS",
                    std::vector<std::string>{"0", "30", "45", "50", "60", "75", "90", "100", "120", "144", "165", "240"}},
         std::tuple{"performance.engine_pump_rest", "MOCKTAIL_ENGINE_PUMP_REST",
-                   std::vector<std::string>{"sleep", "tpause", "mwaitx", "spin"}}}) {
+                   std::vector<std::string>{"auto", "sleep", "tpause", "mwaitx", "spin"}}}) {
     if (const auto setting = value(key); setting.has_value()) {
       if (std::find(allowed.begin(), allowed.end(), *setting) == allowed.end()) {
         *error = std::string(key) + " has an unsupported value";
         return false;
       }
-      (*environment)[variable] = *setting;
+      (*environment)[variable] =
+          std::string_view(key) == "performance.engine_pump_rest" && *setting == "auto"
+              ? "" : *setting;
     }
   }
   if (const auto multithreaded_rendering =
@@ -1471,7 +1476,12 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
                           error) &&
       SetEnvironmentValue("AYAZ_TEXTURE_WORKERS", config.texture_workers(), error) &&
       SetEnvironmentValue("NIGHTCAP_HOST_FPS", config.host_fps(), error) &&
-      SetEnvironmentValue("MOCKTAIL_ENGINE_PUMP_REST", config.engine_pump_rest(), error) &&
+      (config.engine_pump_rest().empty()
+           ? UnsetEnvironmentValue("MOCKTAIL_ENGINE_PUMP_REST", error)
+           : SetEnvironmentValue("MOCKTAIL_ENGINE_PUMP_REST", config.engine_pump_rest(), error)) &&
+      (config.small_texture_upscale().empty()
+           ? UnsetEnvironmentValue("MOCKTAIL_SMALL_TEXTURE_UPSCALE", error)
+           : SetEnvironmentValue("MOCKTAIL_SMALL_TEXTURE_UPSCALE", config.small_texture_upscale(), error)) &&
       SetEnvironmentValue("MOCKTAIL_ASSET_OVERLAY",
                           config.asset_overlay() ? "1" : "0", error) &&
       SetEnvironmentValue("MOCKTAIL_TEXTURE_OVERRIDES",

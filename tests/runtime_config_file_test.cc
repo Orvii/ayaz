@@ -1,5 +1,6 @@
 // Modified by vii from komaruworld/mocktail. See README "About this fork".
 #include "runtime/runtime_config_file.h"
+#include "runtime/engine_pump_rest.h"
 
 #include <gtest/gtest.h>
 #include <sys/stat.h>
@@ -1868,6 +1869,55 @@ TEST(RuntimeConfigFileTest, ValidatesAndExportsPresentModes) {
   EXPECT_FALSE(ExportRuntimeConfigEnvironment(
       RuntimeConfig::FromEnvironment(invalid), &error));
   unsetenv("MOCKTAIL_PRESENT_MODE");
+}
+
+TEST(RuntimeConfigFileTest, EffectiveAyazProfilesPreserveAutomaticRestAndTextureBudget) {
+  for (const char* profile : {"", "base", "play", "share", "max"}) {
+    SCOPED_TRACE(profile);
+    TemporaryDirectory temporary;
+    const std::string yaml = std::string("version: 1\n") +
+        (*profile ? std::string("performance:\n  profile: ") + profile + "\n" : "");
+    const auto file = temporary.Write(yaml);
+    const auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
+    ASSERT_TRUE(loaded) << loaded.error;
+    const bool sleeps = std::string(profile) == "share" || std::string(profile) == "max";
+    const bool budget = *profile && std::string(profile) != "base";
+    EXPECT_EQ(loaded.config.engine_pump_rest(), sleeps ? "sleep" : "");
+    EXPECT_EQ(loaded.config.small_texture_upscale(), budget ? "1" : "");
+    std::string error;
+    ASSERT_TRUE(ExportRuntimeConfigEnvironment(loaded.config, &error)) << error;
+    if (sleeps) EXPECT_STREQ(getenv("MOCKTAIL_ENGINE_PUMP_REST"), "sleep");
+    else EXPECT_EQ(getenv("MOCKTAIL_ENGINE_PUMP_REST"), nullptr);
+    EnginePumpRestInputs inputs;
+    inputs.cpu_has_mwaitx = true;
+    inputs.override = getenv("MOCKTAIL_ENGINE_PUMP_REST");
+    EXPECT_EQ(ChooseEnginePumpRestMode(inputs),
+              sleeps ? EnginePumpRestMode::kSleep : EnginePumpRestMode::kMwaitx);
+    if (budget) EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "1");
+    else EXPECT_EQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), nullptr);
+  }
+  unsetenv("MOCKTAIL_ENGINE_PUMP_REST");
+  unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE");
+}
+
+TEST(RuntimeConfigFileTest, EffectiveAyazProfilesRespectExplicitRestOverrides) {
+  for (const char* mode : {"auto", "sleep", "mwaitx", "tpause", "spin"}) {
+    TemporaryDirectory temporary;
+    const auto file = temporary.Write(std::string("version: 1\nperformance:\n  profile: max\n  engine_pump_rest: ") + mode + "\n");
+    const auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
+    ASSERT_TRUE(loaded) << loaded.error;
+    EXPECT_EQ(loaded.config.engine_pump_rest(), std::string(mode) == "auto" ? "" : mode);
+    const auto overridden = LoadRuntimeConfig(
+        MapEnvironment({{"MOCKTAIL_ENGINE_PUMP_REST", "mwaitx"},
+                        {"MOCKTAIL_SMALL_TEXTURE_UPSCALE", "2"}}), file);
+    ASSERT_TRUE(overridden) << overridden.error;
+    std::string error;
+    ASSERT_TRUE(ExportRuntimeConfigEnvironment(overridden.config, &error)) << error;
+    EXPECT_STREQ(getenv("MOCKTAIL_ENGINE_PUMP_REST"), "mwaitx");
+    EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "2");
+  }
+  unsetenv("MOCKTAIL_ENGINE_PUMP_REST");
+  unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE");
 }
 
 TEST(RuntimeConfigFileTest, LoadsAyazPerformanceControlsAndExportsThem) {

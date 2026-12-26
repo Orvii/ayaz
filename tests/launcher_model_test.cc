@@ -242,7 +242,9 @@ TEST(LauncherModelTest, OffersOnlySwitchesAndChoices) {
 TEST(LauncherModelTest, GivesEachSettingItsGroupForContext) {
   for (const QuickSettingCandidate& candidate : QuickSettingCandidates()) {
     if (candidate.setting->key == "overlay.fps") {
-      EXPECT_EQ(candidate.context, "Performance overlay");
+      ASSERT_NE(candidate.group, nullptr);
+      EXPECT_EQ(candidate.group->settings.front().key, "overlay.fps");
+      EXPECT_EQ(candidate.context, candidate.group->title);
     }
     EXPECT_FALSE(candidate.context.empty()) << candidate.setting->key;
   }
@@ -354,7 +356,7 @@ TEST(UpdateStripTest, AnUpdateWaitsForTheGameToClose) {
   facts.nightcap_latest = "0.6.2";
   facts.nightcap_can_install = true;
   strip = DescribeUpdateStrip(facts);
-  EXPECT_EQ(strip.title, "Ayaz 0.6.2 yayımlandı. Update once the game closes.");
+  EXPECT_EQ(strip.title, "Ayaz 0.6.2 is out. Update once the game closes.");
   EXPECT_FALSE(strip.button_enabled);
 }
 
@@ -406,7 +408,7 @@ TEST(UpdateStripTest, RobloxComesBeforeNightcap) {
   EXPECT_EQ(DescribeUpdateStrip(facts).action, UpdateStripAction::kRoblox);
   facts.roblox_newer.clear();
   const UpdateStrip strip = DescribeUpdateStrip(facts);
-  EXPECT_EQ(strip.title, "Ayaz 0.6.2 yayımlandı. Yüklü sürüm: 0.6.1.");
+  EXPECT_EQ(strip.title, "Ayaz 0.6.2 is out. You have 0.6.1.");
   EXPECT_EQ(strip.button, "How to update");
   EXPECT_EQ(strip.action, UpdateStripAction::kNightcapHowTo);
   facts.nightcap_can_install = true;
@@ -421,7 +423,7 @@ TEST(UpdateStripTest, ShowsProgressAndHidesWhenCurrent) {
   EXPECT_TRUE(strip.button.empty());
   facts = UpdateStripFacts{};
   facts.nightcap_installing = true;
-  EXPECT_EQ(DescribeUpdateStrip(facts).title, "Updating Nightcap…");
+  EXPECT_EQ(DescribeUpdateStrip(facts).title, "Updating Ayaz…");
   EXPECT_TRUE(DescribeUpdateStrip(UpdateStripFacts{}).title.empty());
 }
 
@@ -433,7 +435,7 @@ TEST(UpdateStripTest, NamesTheDownloadWhileRobloxIsMissing) {
             "Roblox downloads when you play · 163 MB");
   EXPECT_EQ(HomeStatusText(false, false, "", 0), "Roblox downloads when you play");
   EXPECT_EQ(HomeStatusText(false, false, "2.749.1427", 0), "Ready · Roblox 2.749.1427");
-  EXPECT_EQ(HomeStatusText(false, true, "2.749.1427", 0), "Nightcap is running");
+  EXPECT_EQ(HomeStatusText(false, true, "2.749.1427", 0), "Ayaz is running");
   EXPECT_EQ(HomeStatusText(true, true, "2.749.1427", 0), "Starting Roblox…");
 }
 

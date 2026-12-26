@@ -102,6 +102,8 @@ struct QuickSettingCandidate {
   // Its group's title, or the page's when the group has none: "Frame rate"
   // alone does not say it is the overlay's.
   std::string_view context;
+  // Stable group identity, independent of translated display labels.
+  const SettingsGroup* group = nullptr;
 };
 
 std::vector<QuickSettingCandidate> QuickSettingCandidates();

@@ -226,6 +226,7 @@ class RuntimeConfig {
   const std::string& texture_workers() const { return texture_workers_; }
   const std::string& host_fps() const { return host_fps_; }
   const std::string& engine_pump_rest() const { return engine_pump_rest_; }
+  const std::string& small_texture_upscale() const { return small_texture_upscale_; }
   // Off, the asset_overlay folder is ignored.
   bool asset_overlay() const { return asset_overlay_; }
   bool texture_overrides() const { return texture_overrides_; }
@@ -294,7 +295,8 @@ class RuntimeConfig {
   bool smooth_texture_loading_ = true;
   std::string texture_workers_ = "auto";
   std::string host_fps_ = "0";
-  std::string engine_pump_rest_ = "sleep";
+  std::string engine_pump_rest_;
+  std::string small_texture_upscale_;
   bool asset_overlay_ = true;
   bool texture_overrides_ = true;
   std::string present_mode_ = "auto";

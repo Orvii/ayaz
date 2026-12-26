@@ -115,7 +115,7 @@ std::vector<QuickSettingCandidate> QuickSettingCandidates() {
             std::find(kNotQuickSettings.begin(), kNotQuickSettings.end(),
                       setting.key) == kNotQuickSettings.end()) {
           candidates.push_back({&setting, page.title,
-                                group.title.empty() ? page.title : group.title});
+                                group.title.empty() ? page.title : group.title, &group});
         }
       }
     }
@@ -322,7 +322,7 @@ UpdateStrip DescribeUpdateStrip(const UpdateStripFacts& facts) {
     strip.button_enabled = !facts.game_running;
     strip.action = UpdateStripAction::kRoblox;
   } else if (facts.nightcap_installing) {
-    strip.title = "Updating Ayaz...";
+    strip.title = "Updating Ayaz…";
   } else if (!facts.nightcap_latest.empty()) {
     strip.title = "Ayaz " + facts.nightcap_latest + " is out.";
     if (facts.nightcap_can_install) {

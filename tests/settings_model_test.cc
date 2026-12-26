@@ -251,7 +251,7 @@ TEST_F(SettingsModelTest, TheAdvancedPageOpensTheConfigFolder) {
 TEST_F(SettingsModelTest, TheCustomizeSectionHoldsAppearanceAndFiles) {
   std::vector<std::string_view> customize;
   for (const SettingsPage& page : SettingsPages()) {
-    if (page.section == "KİŞİSELLEŞTİRME") customize.push_back(page.name);
+    if (page.section == "Customize") customize.push_back(page.name);
   }
   EXPECT_EQ(customize,
             (std::vector<std::string_view>{"appearance", "sounds", "files"}));
@@ -313,7 +313,7 @@ const SettingsPage& PageNamed(std::string_view name) {
 TEST_F(SettingsModelTest, TheLastPageIsAboutWithNightcapsOwnUpdates) {
   const SettingsPage& about = SettingsPages().back();
   EXPECT_EQ(about.name, "about");
-  EXPECT_EQ(about.section, "DİĞER");
+  EXPECT_EQ(about.section, "Other");
   ASSERT_FALSE(about.groups.empty());
   const auto& settings = about.groups.front().settings;
   ASSERT_EQ(settings.size(), 2u);
@@ -1055,14 +1055,14 @@ TEST_F(SettingsModelTest, ChoiceIndexMapsDefaultsAndOtherSpellings) {
 }
 
 TEST_F(SettingsModelTest, PresentModeDefaultNamesTheModeVsyncPicks) {
-  EXPECT_EQ(PresentModeDefaultLabel("off", ""), "Varsayılan (Immediate)");
-  EXPECT_EQ(PresentModeDefaultLabel("0", "60"), "Varsayılan (Immediate)");
-  EXPECT_EQ(PresentModeDefaultLabel("", "unlimited"), "Varsayılan (Immediate)");
+  EXPECT_EQ(PresentModeDefaultLabel("off", ""), "Default (Immediate)");
+  EXPECT_EQ(PresentModeDefaultLabel("0", "60"), "Default (Immediate)");
+  EXPECT_EQ(PresentModeDefaultLabel("", "unlimited"), "Default (Immediate)");
   EXPECT_EQ(PresentModeDefaultLabel("auto", "unlimited"),
-            "Varsayılan (Immediate)");
-  EXPECT_EQ(PresentModeDefaultLabel("", ""), "Varsayılan (VSync)");
-  EXPECT_EQ(PresentModeDefaultLabel("auto", "display"), "Varsayılan (VSync)");
-  EXPECT_EQ(PresentModeDefaultLabel("on", "unlimited"), "Varsayılan (VSync)");
+            "Default (Immediate)");
+  EXPECT_EQ(PresentModeDefaultLabel("", ""), "Default (VSync)");
+  EXPECT_EQ(PresentModeDefaultLabel("auto", "display"), "Default (VSync)");
+  EXPECT_EQ(PresentModeDefaultLabel("on", "unlimited"), "Default (VSync)");
 }
 
 TEST_F(SettingsModelTest, PresentModeIsGreyedOutOnOpenGl) {
@@ -1083,9 +1083,9 @@ TEST_F(SettingsModelTest, DocumentNamesTheDefaultPresentMode) {
   ASSERT_TRUE(document.Load(&error)) << error;
   const Setting& present_mode = Find("graphics.present_mode");
   ASSERT_TRUE(document.Set("graphics.vsync", "off", &error)) << error;
-  EXPECT_EQ(document.DefaultChoiceLabel(present_mode), "Varsayılan (Immediate)");
+  EXPECT_EQ(document.DefaultChoiceLabel(present_mode), "Default (Immediate)");
   ASSERT_TRUE(document.Set("graphics.vsync", "on", &error)) << error;
-  EXPECT_EQ(document.DefaultChoiceLabel(present_mode), "Varsayılan (VSync)");
+  EXPECT_EQ(document.DefaultChoiceLabel(present_mode), "Default (VSync)");
   EXPECT_EQ(document.DefaultChoiceLabel(Find("graphics.backend")), "");
 }
 
@@ -1298,6 +1298,7 @@ TEST_F(SettingsModelTest, LocationAndPerformanceOverlayAreSeparateGroups) {
   EXPECT_EQ(location->settings[0].key, "overlay.location");
   EXPECT_EQ(location->settings[1].key, "overlay.location_flag");
   EXPECT_EQ(location->settings[2].key, "overlay.location_offset");
+  EXPECT_NE(location, performance);
   EXPECT_EQ(performance->title, "Performance overlay");
   ASSERT_EQ(performance->settings.size(), 3U);
   EXPECT_EQ(performance->settings[0].key, "overlay.fps");
