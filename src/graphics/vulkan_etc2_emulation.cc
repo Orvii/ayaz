@@ -6693,7 +6693,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       return result;
     }
     // A secondary's orders sit where vkCmdExecuteCommands recorded it.
-    auto collect = [this, &work, &block_copies](const CommandRecord& record,
+    auto collect = [this, &work, &block_copies, &result](const CommandRecord& record,
                                                 std::uint64_t base) {
       for (const BlockCopy& copy : record.block_copies) {
         block_copies.push_back(copy);
@@ -6704,6 +6704,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         if (binding == state_->buffers.end() ||
             binding->second.device != upload.device) {
           LogFailure("upload source buffer has no tracked memory binding");
+          if (!upload.keep_only) result.status = VK_ERROR_UNKNOWN;
           continue;
         }
         Work item;
@@ -6732,6 +6733,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
           LogFailure(upload.keep_only
                          ? "kept no blocks of an upload the host cannot read"
                          : "upload source is in memory the host cannot read");
+          if (!upload.keep_only) result.status = VK_ERROR_UNKNOWN;
           continue;
         }
         if (mapping == state_->mappings.end()) {
@@ -6748,6 +6750,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
                         (absolute - mapping->second.offset);
         } else {
           LogFailure("upload source lies outside the mapped range");
+          if (!upload.keep_only) result.status = VK_ERROR_UNKNOWN;
           continue;
         }
         work.push_back(item);
@@ -6771,7 +6774,10 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       }
     }
   }
-  if (work.empty() && block_copies.empty()) {
+  // The recorded GPU copies still reference the staging slices. A missing
+  // required CPU upload cannot be treated as a successful preparation.
+  if (result.status != VK_SUCCESS ||
+      (work.empty() && block_copies.empty())) {
     return result;
   }
   VkDevice batch_device = VK_NULL_HANDLE;
@@ -6887,10 +6893,21 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       if (found == temporary.end()) {
         const HostDevice* dev = state_->Find(upload.device);
         void* data = nullptr;
-        if (dev == nullptr || dev->map_memory == nullptr ||
-            dev->map_memory(dev->device, item.memory, 0, VK_WHOLE_SIZE, 0,
-                            &data) != VK_SUCCESS) {
+        const VkResult mapped = dev != nullptr && dev->map_memory != nullptr
+            ? dev->map_memory(dev->device, item.memory, 0, VK_WHOLE_SIZE, 0,
+                              &data)
+            : VK_ERROR_UNKNOWN;
+        if (mapped != VK_SUCCESS || data == nullptr) {
           LogFailure("could not map an unmapped upload source");
+          if (mapped == VK_ERROR_DEVICE_LOST || !upload.keep_only) {
+            // Queue submit cannot return VK_ERROR_MEMORY_MAP_FAILED.
+            result.status =
+                mapped == VK_ERROR_DEVICE_LOST ||
+                        mapped == VK_ERROR_OUT_OF_HOST_MEMORY ||
+                        mapped == VK_ERROR_OUT_OF_DEVICE_MEMORY
+                    ? mapped : VK_ERROR_UNKNOWN;
+            break;
+          }
           continue;
         }
         found = temporary
@@ -6906,6 +6923,14 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     all_cached = all_cached && item.host_cached && item.source != nullptr;
     compressed_total += upload.compressed;
     decoded_total += upload.decoded;
+  }
+  if (result.status != VK_SUCCESS) {
+    for (const auto& [memory, mapping] : temporary) {
+      if (mapping.dev->unmap_memory != nullptr) {
+        mapping.dev->unmap_memory(mapping.dev->device, memory);
+      }
+    }
+    return result;
   }
   trace_scope.Arg("uploads", static_cast<std::int64_t>(uploads.size()));
   trace_scope.Arg("compressed_bytes",
