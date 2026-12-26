@@ -338,6 +338,8 @@ struct ImageRecord {
   // Application-side level-0 extent; mip extents derive from it.
   std::uint32_t width = 0;
   std::uint32_t height = 0;
+  std::uint32_t mip_levels = 0;
+  std::uint32_t array_layers = 0;
   std::shared_ptr<const RgbaImage> override_image;
   EmulatedTextureBytes bytes;
   // The host image is BC7/BC4/BC5 and uploads are transcoded on the GPU.
@@ -839,6 +841,7 @@ struct CommandRecord {
   std::vector<BlockCopy> block_copies;
   // Recording order of the uploads and block copies above.
   std::uint64_t next_order = 0;
+  VkResult preparation_error = VK_SUCCESS;
 
   void AddUploads(const std::vector<PendingUpload>& added) {
     for (const PendingUpload& upload : added) {
@@ -1145,14 +1148,20 @@ bool ScaledAxis(std::uint32_t base, std::uint32_t scale, std::uint32_t mip,
                 std::int32_t offset, std::uint32_t extent,
                 std::uint32_t* texels, std::uint32_t* host_start,
                 std::uint32_t* host_end) {
+  if (base == 0 || scale == 0 || mip >= 32 || extent == 0 ||
+      VkDeviceSize{base} * scale > std::numeric_limits<std::uint32_t>::max()) {
+    return false;
+  }
   const std::uint32_t app_mip = std::max<std::uint32_t>(1, base >> mip);
   const std::uint32_t host_mip =
       std::max<std::uint32_t>(1, (base * scale) >> mip);
   if (offset < 0 || static_cast<std::uint32_t>(offset) >= app_mip) {
     return false;
   }
-  const std::uint32_t app_end =
-      std::min(app_mip, static_cast<std::uint32_t>(offset) + extent);
+  const std::uint32_t app_end = static_cast<std::uint32_t>(
+      std::min<VkDeviceSize>(app_mip,
+                            VkDeviceSize{static_cast<std::uint32_t>(offset)} +
+                                extent));
   const std::uint32_t start = static_cast<std::uint32_t>(offset) * scale;
   const std::uint32_t end =
       app_end == app_mip ? host_mip : std::min(host_mip, app_end * scale);
@@ -1264,6 +1273,33 @@ bool SplitForStaging(const ImageRecord& record, std::uint32_t count,
   return true;
 }
 
+// The driver sees uncompressed texels, not the application's block grid.
+template <typename Region>
+bool ValidUploadRegion(const ImageRecord& record, const Region& region) {
+  const auto& sub = region.imageSubresource;
+  const auto mip = sub.mipLevel;
+  if (mip >= 32 || (record.mip_levels != 0 && mip >= record.mip_levels) ||
+      sub.layerCount == 0 ||
+      (record.array_layers != 0 &&
+       (sub.baseArrayLayer >= record.array_layers ||
+        sub.layerCount > record.array_layers - sub.baseArrayLayer)) ||
+      region.imageOffset.z != 0 || region.imageExtent.depth != 1) {
+    return false;
+  }
+  const auto axis = [](std::uint32_t base, std::uint32_t mip,
+                       std::int32_t offset, std::uint32_t extent) {
+    if (base == 0 || offset < 0 || extent == 0) return false;
+    const VkDeviceSize edge = std::max<std::uint32_t>(1, base >> mip);
+    const auto start = static_cast<VkDeviceSize>(offset);
+    if (start >= edge) return false;
+    // Accept block-rounded edge extents, as the existing upscaler does.
+    const VkDeviceSize remaining = edge - start;
+    return extent <= ((remaining + 3) / 4) * 4;
+  };
+  return axis(record.width, mip, region.imageOffset.x, region.imageExtent.width) &&
+         axis(record.height, mip, region.imageOffset.y, region.imageExtent.height);
+}
+
 template <typename Region>
 bool PlanRegions(const ImageRecord& record, VkDevice device, VkBuffer source,
                  VkImage destination, std::uint32_t count,
@@ -1277,7 +1313,8 @@ bool PlanRegions(const ImageRecord& record, VkDevice device, VkBuffer source,
   for (std::uint32_t index = 0; index < count; ++index) {
     const Region& region = regions[index];
     PendingUpload upload;
-    if (!Etc2UploadByteCounts(record.format.etc_format, region.imageExtent,
+    if (!ValidUploadRegion(record, region) ||
+        !Etc2UploadByteCounts(record.format.etc_format, region.imageExtent,
                               region.imageSubresource.layerCount,
                               &upload.compressed, &upload.decoded)) {
       return false;
@@ -1316,7 +1353,7 @@ bool PlanRegions(const ImageRecord& record, VkDevice device, VkBuffer source,
     copy.bufferImageHeight = 0;
     // An upscaled image's own levels are uncompressed on the host, so a
     // block-rounded region stops at the mip's edge as a scaled one does.
-    if (scale > 1 || record.mip_offset != 0) {
+    if (scale > 1 || record.mip_offset != 0 || !record.transcoded) {
       const std::uint32_t mip = region.imageSubresource.mipLevel;
       const auto axis = [&](std::uint32_t base, std::int32_t offset,
                             std::uint32_t extent, std::uint32_t* source,
@@ -1346,9 +1383,11 @@ bool PlanRegions(const ImageRecord& record, VkDevice device, VkBuffer source,
                            &upload.target_bytes) ||
           !detail::MulSize(upload.target_bytes,
                            EtcDecodedTexelBytes(upload.format),
+                           &upload.target_bytes) ||
+          !detail::MulSize(upload.target_bytes, upload.layers,
                            &upload.target_bytes)) return false;
       upload.full_mip =
-          region.imageOffset.x == 0 && region.imageOffset.y == 0 &&
+          upload.layers == 1 && region.imageOffset.x == 0 && region.imageOffset.y == 0 &&
           upload.source_width == std::max<std::uint32_t>(1, record.width >> mip) &&
           upload.source_height == std::max<std::uint32_t>(1, record.height >> mip);
     } else {
@@ -2245,9 +2284,14 @@ struct VulkanEtc2Emulation::State {
       }
       const std::size_t texel = EtcDecodedTexelBytes(upload.format);
       const std::size_t row = std::size_t{upload.target_width} * texel;
-      for (std::uint32_t y = 0; y < upload.target_height; ++y) {
-        std::memcpy(upload.target + y * row,
-                    decoded + std::size_t{y} * upload.width * texel, row);
+      const auto src_layer = upload.decoded / upload.layers;
+      const auto dst_layer = upload.target_bytes / upload.layers;
+      for (std::uint32_t layer = 0; layer < upload.layers; ++layer) {
+        for (std::uint32_t y = 0; y < upload.target_height; ++y) {
+          std::memcpy(upload.target + layer * dst_layer + y * row,
+                      decoded + layer * src_layer +
+                          std::size_t{y} * upload.width * texel, row);
+        }
       }
     }
   }
@@ -3125,6 +3169,14 @@ struct VulkanEtc2Emulation::State {
                    const ImageRecord& record, VkBuffer source,
                    VkImage destination, std::uint32_t count,
                    const Region* regions, const Emit& emit) {
+    if (regions == nullptr || count == 0 ||
+        std::any_of(regions, regions + count, [&](const Region& region) {
+          return !ValidUploadRegion(record, region);
+        })) {
+      LogFailure("invalid ETC2 upload mip, layer or extent");
+      RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
+      return;
+    }
     if (record.top == 0) {
       UploadRecord(dev, command_buffer, record, source, destination, count,
                    regions, emit);
@@ -3178,6 +3230,7 @@ struct VulkanEtc2Emulation::State {
     if (!PlanRegions(record, dev.device, source, destination, count, regions,
                      &rewritten, &uploads, &total)) {
       LogFailure("skipped an upload with an unsupported region");
+      RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
       return;
     }
     WidenPartialUploads(command_buffer, record, destination, &uploads,
@@ -3188,11 +3241,14 @@ struct VulkanEtc2Emulation::State {
       rewritten[index].bufferOffset = total;
       if (!detail::AddSize(total, uploads[index].target_bytes, &total)) {
         LogFailure("CPU staging size overflows");
+        RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
         return;
       }
     }
     if (!AcquireStaging(dev, total, &staging)) {
       LogFailure("could not allocate a host-visible staging buffer");
+      RecordPreparationError(dev.device, command_buffer,
+                             VK_ERROR_OUT_OF_DEVICE_MEMORY);
       return;
     }
     for (PendingUpload& upload : uploads) {
@@ -3487,6 +3543,10 @@ struct VulkanEtc2Emulation::State {
     const bool dev_record = counters && counters->active.load(std::memory_order_relaxed);
     const auto queue_record = queue_families.find(queue);
     const auto add = [&](CommandRecord& record) {
+      if (record.preparation_error != VK_SUCCESS) {
+        status = record.preparation_error;
+        return;
+      }
       cpu_work |= !record.uploads.empty() || !record.block_copies.empty();
       if (record.gpu_uploads.empty()) return;
       if (queue_record == queue_families.end() ||
@@ -3643,6 +3703,15 @@ struct VulkanEtc2Emulation::State {
     return retired != retired_images.end() && ticket <= retired->second
                ? images.end()
                : found;
+  }
+
+  void RecordPreparationError(VkDevice device, VkCommandBuffer command_buffer,
+                              VkResult error) {
+    std::lock_guard<std::mutex> lock(mutex);
+    CommandRecord& record = commands[command_buffer];
+    record.device = device;
+    if (record.preparation_error == VK_SUCCESS) record.preparation_error = error;
+    has_commands.store(true, std::memory_order_release);
   }
 
   void Record(VkCommandBuffer command_buffer,
@@ -4810,6 +4879,8 @@ VkResult VulkanEtc2Emulation::CreateImage(VkDevice device,
       record.top = top;
       record.width = create_info->extent.width;
       record.height = create_info->extent.height;
+      record.mip_levels = create_info->mipLevels;
+      record.array_layers = create_info->arrayLayers;
       record.bytes = bytes;
       record.transcoded = transcoded;
       record.beside_bc = compresses;
