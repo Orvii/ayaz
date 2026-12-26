@@ -230,6 +230,10 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       "graphics.present_mode",
       "performance.profile",
       "performance.texture_workers",
+      "performance.adaptive_texture_workers",
+      "performance.developer_telemetry",
+      "performance.etc2_wave_size",
+      "performance.texture_quality",
       "performance.host_fps",
       "performance.engine_pump_rest",
       "performance.multithreaded_rendering",
@@ -642,8 +646,36 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       }
     }
   }
+  if (const auto quality = value("performance.texture_quality"); quality.has_value()) {
+    if (*quality != "auto" && *quality != "quality" && *quality != "memory") {
+      *error = "performance.texture_quality must be auto, quality, or memory";
+      return false;
+    }
+    if (*quality != "auto") {
+      // Explicitly saved graphics settings win over this independent preset.
+      if (!value("graphics.texture_compression").has_value())
+        (*environment)["MOCKTAIL_ETC2_BC_TRANSCODE"] = *quality == "quality" ? "0" : "1";
+      if (!value("graphics.smooth_texture_loading").has_value())
+        (*environment)["MOCKTAIL_ETC2_ENCODE_BUDGET"] = *quality == "quality" ? "0" : "1";
+      (*environment)["MOCKTAIL_SMALL_TEXTURE_UPSCALE"] = "1";
+    }
+  }
+  for (const auto& [key, variable] :
+       {std::pair{"performance.adaptive_texture_workers", "AYAZ_ADAPTIVE_TEXTURE_WORKERS"},
+        std::pair{"performance.developer_telemetry", "AYAZ_DEVELOPER_TELEMETRY"}}) {
+    if (const auto setting = value(key); setting.has_value()) {
+      bool parsed = false;
+      if (!ParseBoolean(*setting, &parsed)) {
+        *error = std::string(key) + " must be true or false";
+        return false;
+      }
+      (*environment)[variable] = parsed ? "1" : "0";
+    }
+  }
   for (const auto& [key, variable, allowed] :
-       {std::tuple{"performance.texture_workers", "AYAZ_TEXTURE_WORKERS",
+       {std::tuple{"performance.etc2_wave_size", "AYAZ_ETC2_WAVE_SIZE",
+                   std::vector<std::string>{"auto", "32"}},
+        std::tuple{"performance.texture_workers", "AYAZ_TEXTURE_WORKERS",
                    std::vector<std::string>{"auto", "1", "2", "3", "4", "5", "6", "7", "8"}},
         std::tuple{"performance.host_fps", "NIGHTCAP_HOST_FPS",
                    std::vector<std::string>{"0", "30", "45", "50", "60", "75", "90", "100", "120", "144", "165", "240"}},
@@ -1475,6 +1507,11 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
                           config.smooth_texture_loading() ? "1" : "0",
                           error) &&
       SetEnvironmentValue("AYAZ_TEXTURE_WORKERS", config.texture_workers(), error) &&
+      SetEnvironmentValue("AYAZ_ADAPTIVE_TEXTURE_WORKERS",
+                          config.adaptive_texture_workers() ? "1" : "0", error) &&
+      SetEnvironmentValue("AYAZ_DEVELOPER_TELEMETRY",
+                          config.developer_telemetry() ? "1" : "0", error) &&
+      SetEnvironmentValue("AYAZ_ETC2_WAVE_SIZE", config.etc2_wave_size(), error) &&
       SetEnvironmentValue("NIGHTCAP_HOST_FPS", config.host_fps(), error) &&
       (config.engine_pump_rest().empty()
            ? UnsetEnvironmentValue("MOCKTAIL_ENGINE_PUMP_REST", error)

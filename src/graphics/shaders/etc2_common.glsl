@@ -11,18 +11,31 @@ const uint kRg11Signed = 6u;
 
 const int kDistance[8] = int[8](3, 6, 11, 16, 23, 32, 41, 64);
 const int kDelta[8] = int[8](0, 1, 2, 3, -4, -3, -2, -1);
-const int kEtc1Modifiers[32] = int[32](
-    2, 8, -2, -8, 5, 17, -5, -17, 9, 29, -9, -29, 13, 42, -13, -42,
-    18, 60, -18, -60, 24, 80, -24, -80, 33, 106, -33, -106, 47, 183, -47, -183);
-const int kEacModifiers[128] = int[128](
-    -3, -6, -9, -15, 2, 5, 8, 14, -3, -7, -10, -13, 2, 6, 9, 12,
-    -2, -5, -8, -13, 1, 4, 7, 12, -2, -4, -6, -13, 1, 3, 5, 12,
-    -3, -6, -8, -12, 2, 5, 7, 11, -3, -7, -9, -11, 2, 6, 8, 10,
-    -4, -7, -8, -11, 3, 6, 7, 10, -3, -5, -8, -11, 2, 4, 7, 10,
-    -2, -6, -8, -10, 1, 5, 7, 9, -2, -5, -8, -10, 1, 4, 7, 9,
-    -2, -4, -8, -10, 1, 3, 7, 9, -2, -5, -7, -10, 1, 4, 6, 9,
-    -3, -4, -7, -10, 2, 3, 6, 9, -1, -2, -3, -10, 0, 1, 2, 9,
-    -4, -6, -8, -9, 3, 5, 7, 8, -3, -5, -7, -9, 2, 4, 6, 8);
+// Each ETC1 table is two magnitudes with a selector-controlled sign.
+const uint kEtc1Packed[8] = uint[8](
+    2u | (8u << 8u), 5u | (17u << 8u),
+    9u | (29u << 8u), 13u | (42u << 8u),
+    18u | (60u << 8u), 24u | (80u << 8u),
+    33u | (106u << 8u), 47u | (183u << 8u));
+// Four signed modifier bytes per word. Loading one pair per block avoids
+// dynamically indexing a 128-element table for every decoded texel.
+const uvec2 kEacPacked[16] = uvec2[16](
+    uvec2(0xf1f7fafdu, 0x0e080502u),
+    uvec2(0xf3f6f9fdu, 0x0c090602u),
+    uvec2(0xf3f8fbfeu, 0x0c070401u),
+    uvec2(0xf3fafcfeu, 0x0c050301u),
+    uvec2(0xf4f8fafdu, 0x0b070502u),
+    uvec2(0xf5f7f9fdu, 0x0a080602u),
+    uvec2(0xf5f8f9fcu, 0x0a070603u),
+    uvec2(0xf5f8fbfdu, 0x0a070402u),
+    uvec2(0xf6f8fafeu, 0x09070501u),
+    uvec2(0xf6f8fbfeu, 0x09070401u),
+    uvec2(0xf6f8fcfeu, 0x09070301u),
+    uvec2(0xf6f9fbfeu, 0x09060401u),
+    uvec2(0xf6f9fcfdu, 0x09060302u),
+    uvec2(0xf6fdfeffu, 0x09020100u),
+    uvec2(0xf7f8fafcu, 0x08070503u),
+    uvec2(0xf7f9fbfdu, 0x08060402u));
 
 int Byte(uint word, uint index) {
   return int((src[word + (index >> 2u)] >> ((index & 3u) * 8u)) & 0xFFu);
@@ -110,7 +123,8 @@ void DecodeRgb(uint word, bool punchthrough, out uint texels[16]) {
     base[0] = ivec3(Expand5(b[0] >> 3), Expand5(b[1] >> 3), Expand5(b[2] >> 3));
     base[1] = ivec3(Expand5(r_sum), Expand5(g_sum), Expand5(b_sum));
   }
-  int tables[2] = int[2](b[3] >> 5, (b[3] >> 2) & 7);
+  uint table0 = kEtc1Packed[b[3] >> 5];
+  uint table1 = kEtc1Packed[(b[3] >> 2) & 7];
   bool flipped = (b[3] & 1) != 0;
   for (int x = 0; x < 4; ++x) {
     for (int y = 0; y < 4; ++y) {
@@ -120,31 +134,56 @@ void DecodeRgb(uint word, bool punchthrough, out uint texels[16]) {
       if (!opaque && index == 2) {
         texels[t] = 0u;
       } else {
-        int modifier = (!opaque && index == 0) ? 0 : kEtc1Modifiers[tables[sub] * 4 + index];
+        uint packed = sub == 0 ? table0 : table1;
+        int magnitude = int((packed >> ((index & 1) * 8)) & 255u);
+        int modifier = (!opaque && index == 0) ? 0 :
+                       ((index & 2) != 0 ? -magnitude : magnitude);
         texels[t] = Rgba(base[sub] + modifier, 255);
       }
     }
   }
 }
 
-int EacIndex(uint word, int t) {
-  int high = (Byte(word, 2u) << 16) | (Byte(word, 3u) << 8) | Byte(word, 4u);
-  int low = (Byte(word, 5u) << 16) | (Byte(word, 6u) << 8) | Byte(word, 7u);
-  int shift = 45 - t * 3;
-  return shift >= 24 ? (high >> (shift - 24)) & 7 : (low >> shift) & 7;
+// Each invocation consumes an entire block. Load its two words once and
+// unpack the selectors/parameters outside the per-texel loops.
+struct EacBlock {
+  uint high;
+  uint low;
+  int base;
+  uvec2 modifiers;
+  int multiplier;
+};
+
+EacBlock LoadEacBlock(uint word) {
+  uint a = src[word];
+  uint b = src[word + 1u];
+  uint high = ((a >> 16u) & 255u) << 16u |
+              ((a >> 24u) & 255u) << 8u | (b & 255u);
+  uint low = ((b >> 8u) & 255u) << 16u |
+             ((b >> 16u) & 255u) << 8u | (b >> 24u);
+  int b1 = int((a >> 8u) & 255u);
+  return EacBlock(high, low, int(a & 255u), kEacPacked[b1 & 15], b1 >> 4);
 }
 
-uint EacValue(uint word, int index, bool is_signed) {
-  int b0 = Byte(word, 0u);
-  int b1 = Byte(word, 1u);
-  int multiplier = b1 >> 4;
-  int modifier = kEacModifiers[(b1 & 15) * 8 + index];
-  int scaled = multiplier != 0 ? modifier * multiplier * 8 : modifier;
+int EacIndex(EacBlock block, int t) {
+  int shift = 45 - t * 3;
+  return int((shift >= 24 ? (block.high >> (shift - 24)) :
+                             (block.low >> shift)) & 7u);
+}
+
+int EacModifier(EacBlock block, int index) {
+  return bitfieldExtract(int(index < 4 ? block.modifiers.x : block.modifiers.y),
+                         (index & 3) * 8, 8);
+}
+
+uint EacValue(EacBlock block, int index, bool is_signed) {
+  int modifier = EacModifier(block, index);
+  int scaled = modifier * max(1, block.multiplier * 8);
   if (!is_signed) {
-    int value = clamp(b0 * 8 + 4 + scaled, 0, 2047);
+    int value = clamp(block.base * 8 + 4 + scaled, 0, 2047);
     return uint((value << 5) | (value >> 6));
   }
-  int base = max(-127, b0 >= 128 ? b0 - 256 : b0);
+  int base = max(-127, block.base >= 128 ? block.base - 256 : block.base);
   int value = clamp(base * 8 + scaled, -1023, 1023);
   int magnitude = abs(value);
   int expanded = (magnitude << 5) | (magnitude >> 5);
@@ -156,12 +195,11 @@ uint EacValue(uint word, int index, bool is_signed) {
 void DecodeColorBlock(uint word, uint format, out uint texels[16]) {
   if (format == kRgba8) {
     DecodeRgb(word + 2u, false, texels);
-    int alpha_base = Byte(word, 0u);
-    int b1 = Byte(word, 1u);
-    int multiplier = b1 >> 4;
+    EacBlock alpha_block = LoadEacBlock(word);
     for (int t = 0; t < 16; ++t) {
-      int alpha = clamp(alpha_base + kEacModifiers[(b1 & 15) * 8 + EacIndex(word, t)] * multiplier,
-                        0, 255);
+      int alpha = clamp(alpha_block.base +
+          EacModifier(alpha_block, EacIndex(alpha_block, t)) *
+          alpha_block.multiplier, 0, 255);
       texels[t] = (texels[t] & 0x00FFFFFFu) | (uint(alpha) << 24u);
     }
   } else {

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
@@ -34,11 +33,66 @@ enum class SegmentType : uint8_t {
 // to the same runtime class object, and class handles are never released, so
 // every FindClass/GetObjectClass used to consume a fresh permanent segment
 // slot and exhaust the table during long sessions.
-// Each frame counts how many local references it holds per handle, so
-// DeleteLocalRef costs one hash lookup per open frame.
-using LocalFrame = std::unordered_map<jobject, uint32_t>;
-// A plain pointer, because a guest thread may detach from a pthread key
-// destructor, after C++ has destroyed this thread's other thread_locals.
+// Most JNI calls hold just a handful of local references. Keep those in
+// the thread's frame itself, without hashing or allocating a node for every
+// input/string/object. Large frames retain O(1) lookup via the overflow map.
+class LocalFrame {
+ public:
+  void Add(jobject obj) {
+    for (std::size_t i = 0; i < size_; ++i) {
+      if (local_[i].first == obj) {
+        ++local_[i].second;
+        return;
+      }
+    }
+    if (!overflow_.empty()) {
+      auto it = overflow_.find(obj);
+      if (it != overflow_.end()) {
+        ++it->second;
+        return;
+      }
+    }
+    if (size_ < local_.size()) {
+      local_[size_++] = {obj, 1};
+    } else {
+      ++overflow_[obj];
+    }
+  }
+
+  bool Remove(jobject obj) {
+    for (std::size_t i = 0; i < size_; ++i) {
+      if (local_[i].first != obj) continue;
+      if (--local_[i].second == 0) {
+        local_[i] = local_[--size_];
+      }
+      return true;
+    }
+    auto it = overflow_.find(obj);
+    if (it == overflow_.end()) return false;
+    if (--it->second == 0) overflow_.erase(it);
+    return true;
+  }
+
+  template <class Fn>
+  void ForEach(Fn fn) const {
+    for (std::size_t i = 0; i < size_; ++i)
+      fn(local_[i].first, local_[i].second);
+    for (const auto& [obj, count] : overflow_) fn(obj, count);
+  }
+
+  bool Small() const { return overflow_.empty(); }
+
+  void Clear() {
+    size_ = 0;
+    overflow_.clear();
+  }
+
+ private:
+  std::array<std::pair<jobject, uint32_t>, 8> local_{};
+  std::size_t size_ = 0;
+  std::unordered_map<jobject, uint32_t> overflow_;
+};
+// Retain upstream TLS lifetime: detach may occur in a pthread-key destructor.
 thread_local std::vector<LocalFrame>* g_local_frames = nullptr;
 std::recursive_mutex g_jni_state_mutex;
 // Encoded handles already carry a bounded index. Group ownership, counts
@@ -49,6 +103,7 @@ struct SlotMetadata {
   std::unique_ptr<Object> object;
   uint32_t refs = 0;
   bool is_string = false;
+  bool singleton = false;
 };
 using SlotPage = std::array<SlotMetadata, kSlotPageSize>;
 static std::array<std::unique_ptr<SlotPage>,
@@ -58,12 +113,10 @@ static std::size_t g_live_object_count = 0;
 // External handles (including raw array pointers) retain their original map.
 static std::unordered_map<jobject, uint32_t> g_external_ref_counts;
 std::shared_ptr<void> g_segment_owners[kJniSegmentCapacity];
-std::unordered_set<jclass> g_known_classes;
 // One handle per Class. Class slots are never freed, so the table holds at
 // most one slot per distinct class.
 std::unordered_map<const Class*, jclass> g_class_handles;
 std::unordered_map<std::string, jobject> g_singleton_objects;
-std::unordered_set<jobject> g_singleton_handles;
 std::unordered_map<std::string, std::shared_ptr<Class>> g_fallback_classes;
 std::unordered_map<jarray, std::unique_ptr<PseudoArray>> g_array_storage;
 static std::atomic<uint8_t> g_segment_types[kJniSegmentCapacity] = {};
@@ -148,6 +201,15 @@ void MarkKnownString(jstring str) {
 
 static void ReleaseJniReferences(jobject obj, uint32_t count);
 
+void ReleaseLocalFrame(const LocalFrame& frame) {
+  if (frame.Small()) {
+    JniStateGuard lock;
+    frame.ForEach(ReleaseJniReferences);
+  } else {
+    frame.ForEach(ReleaseJniReferences);
+  }
+}
+
 void EnsureLocalFrame() {
   if (g_local_frames == nullptr) {
     g_local_frames = new std::vector<LocalFrame>(1);
@@ -159,7 +221,7 @@ void RegisterLocalRef(jobject obj) {
     return;
   }
   EnsureLocalFrame();
-  ++g_local_frames->back()[obj];
+  g_local_frames->back().Add(obj);
 }
 
 void UnregisterLocalRef(jobject obj) {
@@ -168,13 +230,7 @@ void UnregisterLocalRef(jobject obj) {
   }
   for (auto frame = g_local_frames->rbegin(); frame != g_local_frames->rend();
        ++frame) {
-    auto it = frame->find(obj);
-    if (it != frame->end()) {
-      if (--it->second == 0) {
-        frame->erase(it);
-      }
-      return;
-    }
+    if (frame->Remove(obj)) return;
   }
 }
 
@@ -187,9 +243,7 @@ void ReleaseThreadLocalRefs() {
     return;
   }
   for (const LocalFrame& frame : *frames) {
-    for (const auto& [obj, count] : frame) {
-      ReleaseJniReferences(obj, count);
-    }
+    ReleaseLocalFrame(frame);
   }
 }
 
@@ -294,7 +348,6 @@ jclass StoreClass(std::shared_ptr<Class> cls) {
   }
   jclass handle = reinterpret_cast<jclass>(
       JniHandleFromIndex(static_cast<uint32_t>(index)));
-  g_known_classes.insert(handle);
   g_class_handles.emplace(raw_ptr, handle);
   return handle;
 }
@@ -311,6 +364,7 @@ jobject StoreObject(std::unique_ptr<Object> object) {
   slot.object = std::move(object);
   slot.refs = 1;
   slot.is_string = false;
+  slot.singleton = false;
   ++g_live_object_count;
   RegisterLocalRef(handle);
   return handle;
@@ -328,28 +382,12 @@ static void ReleaseJniReferences(jobject obj, uint32_t count) {
   // already released. Releasing it again would queue its slot twice.
   if (!DropRefCount(obj, count)) return;
 
-  auto arr_it = g_array_storage.find(reinterpret_cast<jarray>(obj));
-  if (arr_it != g_array_storage.end()) {
-    std::unique_ptr<PseudoArray> dying_array = std::move(arr_it->second);
-    std::vector<jobject> elements = std::move(dying_array->objects);
-    g_array_storage.erase(arr_it);
-    // Release after detaching the array: elements may recursively erase other
-    // arrays. Keep dying_array alive until those releases have completed.
-    for (jobject element : elements) {
-      ReleaseJniReference(element);
-    }
-    return;
-  }
-  if (g_known_classes.find(reinterpret_cast<jclass>(obj)) !=
-      g_known_classes.end()) {
-    return;
-  }
-  if (g_singleton_handles.count(obj) != 0) {
-    return;
-  }
   if (IsSegmentHandle(obj)) {
     const uint32_t index = JniIndexFromHandle(obj);
     auto* slot = FindSlot(index);
+    if (g_segment_types[index].load(std::memory_order_relaxed) ==
+        static_cast<uint8_t>(SegmentType::kClass) ||
+        (slot && slot->singleton)) return;
     if (slot) slot->is_string = false;
     g_segment_types[index].store(static_cast<uint8_t>(SegmentType::kEmpty),
                                  std::memory_order_release);
@@ -361,6 +399,14 @@ static void ReleaseJniReferences(jobject obj, uint32_t count) {
       auto dying_object = std::move(slot->object);
       if (dying_object) --g_live_object_count;
     }
+    return;
+  }
+  auto arr_it = g_array_storage.find(reinterpret_cast<jarray>(obj));
+  if (arr_it != g_array_storage.end()) {
+    std::unique_ptr<PseudoArray> dying_array = std::move(arr_it->second);
+    std::vector<jobject> elements = std::move(dying_array->objects);
+    g_array_storage.erase(arr_it);
+    for (jobject element : elements) ReleaseJniReference(element);
   }
 }
 
@@ -414,7 +460,7 @@ jobject SingletonObject(const std::string& class_name) {
   }
   jobject object = MakeObjectForClass(class_name);
   g_singleton_objects[class_name] = object;
-  g_singleton_handles.insert(object);
+  MarkSingletonHandle(object);
   return object;
 }
 
@@ -432,7 +478,9 @@ std::string_view ObjectClassName(jobject obj) {
 
 void MarkSingletonHandle(jobject obj) {
   JniStateGuard lock;
-  g_singleton_handles.insert(obj);
+  if (IsSegmentHandle(obj)) {
+    if (auto* slot = FindSlot(JniIndexFromHandle(obj))) slot->singleton = true;
+  }
 }
 
 // Logs once per process which classes hold the live handles, so the leak
@@ -518,7 +566,7 @@ jobjectArray MakeObjectArray(jsize len, jobject init) {
 }
 
 PseudoJavaObject::~PseudoJavaObject() {
-  for (const auto& field : object_fields) ReleaseJniReference(field.second);
+  object_fields.ForEach(ReleaseJniReference);
 }
 
 jobject NewLocalJniReference(jobject obj) {
@@ -546,10 +594,8 @@ jobject PopLocalJniFrame(jobject result) {
   if (g_local_frames->size() > 1)
     g_local_frames->pop_back();
   else
-    g_local_frames->back().clear();
-  for (const auto& [obj, count] : frame) {
-    ReleaseJniReferences(obj, count);
-  }
+    g_local_frames->back().Clear();
+  ReleaseLocalFrame(frame);
   RegisterLocalRef(result);
   return result;
 }

@@ -611,6 +611,9 @@ target_link_libraries(vulkan_host_fixture PRIVATE Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_host_fixture)
 
 add_executable(vulkan_loader_adapter_test vulkan_loader_adapter_test.cc)
+target_include_directories(vulkan_loader_adapter_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_options(vulkan_loader_adapter_test PRIVATE -Wl,--export-dynamic)
 target_link_libraries(vulkan_loader_adapter_test PRIVATE
   Vulkan::Headers SDL3::SDL3 GTest::gtest_main ${CMAKE_DL_LIBS}
 )
@@ -1250,6 +1253,7 @@ mocktail_apply_compile_options(chrome_trace_writer_test)
 
 add_executable(vulkan_object_reuse_test
   vulkan_object_reuse_test.cc
+  texture_wave32_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_object_reuse.cc
 )
 target_include_directories(vulkan_object_reuse_test PRIVATE
@@ -1929,6 +1933,9 @@ gtest_discover_tests(host_surface_commit_gate_test)
 gtest_discover_tests(vulkan_present_progress_gate_test)
 gtest_discover_tests(vulkan_text_overlay_compositor_test)
 gtest_discover_tests(etc2_decoder_test)
+add_test(NAME Etc2DecoderBaselineFallback
+  COMMAND ${CMAKE_COMMAND} -E env AYAZ_ETC2_BASELINE_RGB=1
+    AYAZ_ETC2_SCALAR_ALPHA=1 $<TARGET_FILE:etc2_decoder_test>)
 gtest_discover_tests(etc2_gpu_decoder_test)
 gtest_discover_tests(etc2_gpu_transcode_test)
 gtest_discover_tests(texture_override_test)
@@ -1945,7 +1952,29 @@ if(MOCKTAIL_MEDIANDK_FFMPEG)
 endif()
 gtest_discover_tests(texture_resample_test)
 gtest_discover_tests(chrome_trace_writer_test)
+add_executable(developer_telemetry_test developer_telemetry_test.cc
+  ${PROJECT_SOURCE_DIR}/src/runtime/developer_telemetry.cc)
+target_include_directories(developer_telemetry_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(developer_telemetry_test PRIVATE
+  GTest::gtest_main Threads::Threads nlohmann_json::nlohmann_json dl)
+target_link_options(developer_telemetry_test PRIVATE -Wl,--export-dynamic)
+mocktail_apply_compile_options(developer_telemetry_test)
+gtest_discover_tests(developer_telemetry_test)
+
+add_executable(developer_telemetry_benchmark EXCLUDE_FROM_ALL
+  perf/developer_telemetry_benchmark.cc
+  ${PROJECT_SOURCE_DIR}/src/runtime/developer_telemetry.cc)
+target_include_directories(developer_telemetry_benchmark PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(developer_telemetry_benchmark PRIVATE
+  Threads::Threads nlohmann_json::nlohmann_json dl)
+mocktail_apply_compile_options(developer_telemetry_benchmark)
+
 gtest_discover_tests(vulkan_etc2_emulation_test)
+add_test(NAME VulkanEtc2BaselineCopy
+  COMMAND ${CMAKE_COMMAND} -E env AYAZ_ETC2_BASELINE_COPY=1
+    $<TARGET_FILE:vulkan_etc2_emulation_test>)
 gtest_discover_tests(vulkan_etc2_gpu_emulation_test)
 gtest_discover_tests(deferred_teardown_test)
 gtest_discover_tests(swapchain_retirement_test)

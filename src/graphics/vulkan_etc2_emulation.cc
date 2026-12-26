@@ -1,4 +1,5 @@
 #include "mocktail/graphics/vulkan_etc2_emulation.h"
+#include "developer-telemetry.h"
 
 #include "vulkan_etc2_policy.h"
 #include "mocktail/graphics/bc_decoder.h"
@@ -9,10 +10,12 @@
 #include "texture-workers.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -88,7 +91,7 @@ bool ShouldLog(std::atomic<unsigned>* counter, unsigned limit) {
 }
 
 // Initialize on the decode path, after the host has configured affinity.
-unsigned DecodeWorkerCount() {
+unsigned ConfiguredDecodeWorkerCount() {
   static const unsigned count = DetectTextureWorkers(std::getenv("AYAZ_TEXTURE_WORKERS"));
   return count;
 }
@@ -200,6 +203,19 @@ std::string TakeEncodeLog(EncodeStats* stats, std::uint64_t now) {
   std::snprintf(part, sizeof(part), " est %.1f ms GPU (upscale %.1f ms)\n",
                 stats->estimated_ns / 1e6, stats->upscale_ns / 1e6);
   line += part;
+  if (auto* counters = telemetry::AdapterCounters();
+      counters && counters->active.load(std::memory_order_relaxed)) {
+    for (std::uint32_t kind = 0; kind < 2; ++kind) {
+      std::uint64_t total = 0;
+      for (auto count : stats->by_size[kind]) total += count;
+      (kind == 0 ? counters->bc_transcodes : counters->bc_upscales)
+          .fetch_add(total, std::memory_order_relaxed);
+    }
+    counters->bc_fast.fetch_add(stats->fast, std::memory_order_relaxed);
+    counters->bc_estimated_ns.fetch_add(
+        static_cast<std::uint64_t>(std::max(0.0, stats->estimated_ns)),
+        std::memory_order_relaxed);
+  }
   *stats = {};
   stats->since_ns = now;
   return line;
@@ -209,6 +225,7 @@ struct HostDevice {
   VkDevice device = VK_NULL_HANDLE;
   bool emulated = false;
   bool bc_textures = false;
+  bool decode_wave32 = false;
   // BC only while video memory is low, which `bc_low_memory` tracks.
   bool bc_fallback = false;
   mutable std::atomic<bool> bc_low_memory{false};
@@ -433,10 +450,72 @@ struct StagingBlock {
   VkDeviceMemory memory = VK_NULL_HANDLE;
   VkDeviceSize capacity = 0;
   std::uint8_t* mapped = nullptr;
-  // First byte not yet handed out, and the ranges command buffers hold.
+  // Bump allocation remains the fast path. Reclaimed intervals below the
+  // high-water mark are sorted and coalesced; command-buffer retirement is
+  // the only operation that releases ranges.
+  struct Range {
+    VkDeviceSize offset;
+    VkDeviceSize bytes;
+  };
   VkDeviceSize head = 0;
   std::size_t live = 0;
   std::uint64_t idle_since_ns = 0;
+  std::vector<Range> free_ranges;
+
+  bool Allocate(VkDeviceSize bytes, VkDeviceSize* offset) {
+    for (auto it = free_ranges.begin(); it != free_ranges.end(); ++it) {
+      if (it->bytes < bytes) continue;
+      *offset = it->offset;
+      it->offset += bytes;
+      it->bytes -= bytes;
+      if (it->bytes == 0) free_ranges.erase(it);
+      ++live;
+      return true;
+    }
+    if (capacity - head < bytes) return false;
+    *offset = head;
+    head += bytes;
+    ++live;
+    return true;
+  }
+
+  void Release(VkDeviceSize offset, VkDeviceSize bytes) {
+    if (--live == 0) {
+      head = 0;
+      free_ranges.clear();
+      return;
+    }
+    // Common LIFO releases need neither a new node nor a search.
+    if (offset + bytes == head) {
+      head = offset;
+      if (!free_ranges.empty() &&
+          free_ranges.back().offset + free_ranges.back().bytes == head) {
+        head = free_ranges.back().offset;
+        free_ranges.pop_back();
+      }
+      return;
+    }
+    auto next = std::lower_bound(free_ranges.begin(), free_ranges.end(), offset,
+        [](const Range& range, VkDeviceSize value) { return range.offset < value; });
+    if (next != free_ranges.begin()) {
+      auto prior = next - 1;
+      if (prior->offset + prior->bytes == offset) {
+        prior->bytes += bytes;
+        if (next != free_ranges.end() &&
+            prior->offset + prior->bytes == next->offset) {
+          prior->bytes += next->bytes;
+          free_ranges.erase(next);
+        }
+        return;
+      }
+    }
+    if (next != free_ranges.end() && offset + bytes == next->offset) {
+      next->offset = offset;
+      next->bytes += bytes;
+      return;
+    }
+    free_ranges.insert(next, {offset, bytes});
+  }
   bool device_local = false;
   Etc2GpuBinding binding;
 };
@@ -445,6 +524,7 @@ struct StagingBlock {
 struct Staging {
   StagingBlock* block = nullptr;
   VkDeviceSize offset = 0;
+  VkDeviceSize bytes = 0;
 };
 
 // Ranges start on this boundary. It meets the bufferOffset rule of every
@@ -456,6 +536,8 @@ constexpr VkDeviceSize kStagingAlignment = 256;
 constexpr VkDeviceSize kIdleStagingBlocks = 4;
 // Decode batches kept for their buffers once they complete.
 constexpr std::size_t kMaxSpareBatches = 8;
+// A loading burst should not pin hundreds of MiB in idle CPU scratch.
+constexpr std::size_t kMaxSpareBatchBytes = 32 * 1024 * 1024;
 // Device-local staging for one GPU upload is capped at this many blocks,
 // 128 MiB at the default block size.
 constexpr VkDeviceSize kMaxGpuStagingBlocks = 8;
@@ -803,6 +885,13 @@ struct DecodeBatch {
   // bypass the gather. The normal deferred-read ticket protects its lifetime.
   bool direct_cached_source = false;
   std::vector<BlockCopy> block_copies;
+
+  std::size_t RetainedBytes() const {
+    return source.size() + decoded.capacity() +
+           uploads.capacity() * sizeof(PendingUpload) +
+           deferred_sources.capacity() * sizeof(const std::uint8_t*) +
+           block_copies.capacity() * sizeof(BlockCopy);
+  }
 };
 
 std::atomic<unsigned> g_image_logs{0};
@@ -915,7 +1004,7 @@ bool CreateStagingBlock(const HostDevice& dev, VkDeviceSize size,
 
 #if defined(__x86_64__)
 __attribute__((target("sse4.1")))
-inline void CopyHostVisibleMemory(std::uint8_t* dst, const std::uint8_t* src,
+void CopyHostVisibleMemorySse41(std::uint8_t* dst, const std::uint8_t* src,
                                   std::size_t bytes) {
   if ((reinterpret_cast<std::uintptr_t>(src) & 15) != 0 || bytes < 16) {
     std::memcpy(dst, src, bytes);
@@ -945,12 +1034,24 @@ inline void CopyHostVisibleMemory(std::uint8_t* dst, const std::uint8_t* src,
     std::memcpy(dst + i, src + i, bytes - i);
   }
 }
-#else
+#endif
+
 inline void CopyHostVisibleMemory(std::uint8_t* dst, const std::uint8_t* src,
                                   std::size_t bytes) {
+#if defined(__x86_64__)
+  static const bool stream_load = [] {
+    const char* baseline = std::getenv("AYAZ_ETC2_BASELINE_COPY");
+    return (!baseline || std::strcmp(baseline, "1") != 0) &&
+           __builtin_cpu_supports("sse4.1");
+  }();
+  if (stream_load && bytes >= 16 &&
+      (reinterpret_cast<std::uintptr_t>(src) & 15) == 0) {
+    CopyHostVisibleMemorySse41(dst, src, bytes);
+    return;
+  }
+#endif
   std::memcpy(dst, src, bytes);
 }
-#endif
 
 // Packs each upload's compressed bytes into `destination`, dropping the row
 // and layer padding the application may have asked for. Sources are parallel
@@ -1296,6 +1397,7 @@ struct VulkanEtc2Emulation::State {
     std::unique_ptr<Etc2GpuDecoder> gpu;
     Etc2GpuSpeed speed;
     std::uint32_t decode_family = 0;
+    bool decode_wave32 = false;
   };
   ParkedGpuDecoder parked_gpu;
   std::unordered_map<VkImage, ImageRecord> images;
@@ -1363,11 +1465,14 @@ struct VulkanEtc2Emulation::State {
                                                 std::memory_order_relaxed)) {
       return;
     }
+    const auto remaps = remapped_barriers.exchange(0, std::memory_order_relaxed);
+    if (auto* counters = telemetry::AdapterCounters();
+        counters && counters->active.load(std::memory_order_relaxed))
+      counters->barrier_remaps.fetch_add(remaps, std::memory_order_relaxed);
     std::fprintf(stderr,
                  "  [vulkan] %llu barriers on upscaled images remapped over "
                  "%.1f s\n",
-                 static_cast<unsigned long long>(remapped_barriers.exchange(
-                     0, std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(remaps),
                  static_cast<double>(now - since) / 1e9);
   }
 
@@ -1509,14 +1614,45 @@ struct VulkanEtc2Emulation::State {
   }
 
   struct DescriptorScratch {
-    VkWriteDescriptorSet single;
-    VkDescriptorImageInfo image;
-    std::vector<VkWriteDescriptorSet> writes;
-    std::vector<std::vector<VkDescriptorImageInfo>> images;
+    static constexpr std::size_t kInlineWrites = 8;
+    static constexpr std::size_t kInlineImages = 32;
+    std::array<VkWriteDescriptorSet, kInlineWrites> inline_writes;
+    std::array<VkDescriptorImageInfo, kInlineImages> inline_images;
+    std::size_t used_images = 0;
+    VkWriteDescriptorSet* patched_writes = nullptr;
+    std::vector<VkWriteDescriptorSet> heap_writes;
+    std::vector<std::vector<VkDescriptorImageInfo>> heap_images;
+
+    void CopyWrites(std::uint32_t count, const VkWriteDescriptorSet* writes) {
+      if (patched_writes) return;
+      if (count <= inline_writes.size()) {
+        patched_writes = inline_writes.data();
+      } else {
+        heap_writes.resize(count);
+        patched_writes = heap_writes.data();
+      }
+      // The ignored descriptor fields may be indeterminate.
+      std::memcpy(patched_writes, writes, count * sizeof(*writes));
+    }
+
+    VkDescriptorImageInfo* CopyImages(const VkDescriptorImageInfo* images,
+                                      std::uint32_t count) {
+      VkDescriptorImageInfo* target;
+      if (count <= inline_images.size() - used_images) {
+        target = inline_images.data() + used_images;
+        used_images += count;
+      } else {
+        heap_images.emplace_back(count);
+        target = heap_images.back().data();
+      }
+      std::memcpy(target, images, count * sizeof(*images));
+      return target;
+    }
   };
 
-  // Keep patched pointers alive until the host call returns, including when
-  // another descriptor update is recorded concurrently or reentrantly.
+  // All patched pointers stay alive until the host call returns, including
+  // concurrent and reentrant descriptor updates. Ordinary writes are passed
+  // through untouched; a common multi-write rewrite needs no allocation.
   const VkWriteDescriptorSet* ShiftWriteSamplers(
       std::uint32_t count, const VkWriteDescriptorSet* writes,
       DescriptorScratch& storage) {
@@ -1526,56 +1662,57 @@ struct VulkanEtc2Emulation::State {
     }
     for (std::uint32_t index = 0; index < count; ++index) {
       const VkWriteDescriptorSet& write = writes[index];
-      const bool separate =
-          write.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER;
+      const bool separate = write.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER;
       if ((!separate && write.descriptorType !=
                             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) ||
           write.pImageInfo == nullptr) {
         continue;
       }
-      std::vector<VkDescriptorImageInfo> patched;
-      for (std::uint32_t element = 0; element < write.descriptorCount;
-           ++element) {
+      VkDescriptorImageInfo* patched = nullptr;
+      for (std::uint32_t element = 0; element < write.descriptorCount; ++element) {
         const VkDescriptorImageInfo& info = write.pImageInfo[element];
-        // A separate sampler's imageView is ignored and may hold anything.
         const VkSampler shifted = ShiftedSampler(
             info.sampler, separate ? VK_NULL_HANDLE : info.imageView);
-        if (shifted == info.sampler) {
-          continue;
-        }
+        if (shifted == info.sampler) continue;
         if (count == 1 && write.descriptorCount == 1) {
-          // Vulkan permits ignored descriptor fields to be indeterminate.
-          // Copy the representations without evaluating unused pointers.
-          std::memcpy(&storage.image, &info, sizeof(info));
-          storage.image.sampler = shifted;
-          std::memcpy(&storage.single, &write, sizeof(write));
-          storage.single.pImageInfo = &storage.image;
-          return &storage.single;
+          std::memcpy(storage.inline_images.data(), &info, sizeof(info));
+          storage.inline_images[0].sampler = shifted;
+          std::memcpy(storage.inline_writes.data(), &write, sizeof(write));
+          storage.inline_writes[0].pImageInfo = storage.inline_images.data();
+          return storage.inline_writes.data();
         }
-        if (patched.empty()) {
-          patched.assign(write.pImageInfo,
-                         write.pImageInfo + write.descriptorCount);
+        if (!patched) {
+          storage.CopyWrites(count, writes);
+          patched = storage.CopyImages(write.pImageInfo, write.descriptorCount);
+          storage.patched_writes[index].pImageInfo = patched;
         }
         patched[element].sampler = shifted;
       }
-      if (patched.empty()) {
-        continue;
-      }
-      if (storage.writes.empty()) {
-        storage.writes.assign(writes, writes + count);
-        storage.images.reserve(count);
-      }
-      storage.images.push_back(std::move(patched));
-      storage.writes[index].pImageInfo = storage.images.back().data();
     }
-    return storage.writes.empty() ? writes : storage.writes.data();
+    return storage.patched_writes ? storage.patched_writes : writes;
   }
 
-  // The application's template data, or a copy in `scratch` with shifted
+  struct TemplateScratch {
+    alignas(std::max_align_t) std::array<std::uint8_t, 256> local;
+    std::vector<std::uint8_t> heap;
+    std::uint8_t* patched = nullptr;
+
+    void Copy(const std::uint8_t* bytes, std::size_t size) {
+      if (size <= local.size()) {
+        patched = local.data();
+      } else {
+        heap.resize(size);
+        patched = heap.data();
+      }
+      std::memcpy(patched, bytes, size);
+    }
+  };
+
+  // The application's template data, or a copy in scratch with shifted
   // samplers. Entries sit at arbitrary offsets, so they are read by memcpy.
   const void* ShiftTemplateSamplers(VkDescriptorUpdateTemplate update,
                                     const void* data,
-                                    std::vector<std::uint8_t>* scratch) {
+                                    TemplateScratch& scratch) {
     if (data == nullptr ||
         (!pairs_possible.load(std::memory_order_acquire) && !NotingBinds())) {
       return data;
@@ -1604,15 +1741,15 @@ struct VulkanEtc2Emulation::State {
         if (shifted == info.sampler) {
           continue;
         }
-        if (scratch->empty()) {
-          scratch->assign(bytes, bytes + images->data_size);
+        if (!scratch.patched) {
+          scratch.Copy(bytes, images->data_size);
         }
-        std::memcpy(scratch->data() + offset +
+        std::memcpy(scratch.patched + offset +
                         offsetof(VkDescriptorImageInfo, sampler),
                     &shifted, sizeof(shifted));
       }
     }
-    return scratch->empty() ? data : scratch->data();
+    return scratch.patched ? scratch.patched : data;
   }
 
   // Top level count of `image`, 0 for an image without any.
@@ -1752,6 +1889,17 @@ struct VulkanEtc2Emulation::State {
       if (record.asked_scale > 1) {
         ++at_scale[std::min<std::uint32_t>(3, TopLevelCount(record.scale))];
       }
+    }
+    if (auto* counters = telemetry::AdapterCounters();
+        counters && counters->active.load(std::memory_order_relaxed)) {
+      counters->texture_gpu_bytes.store(texture_bytes.decoded, std::memory_order_relaxed);
+      counters->texture_upscaled_bytes.store(upscaled_bytes, std::memory_order_relaxed);
+      counters->texture_cpu_bytes.store(kept, std::memory_order_relaxed);
+      counters->texture_budget_bytes.store(upscale_budget, std::memory_order_relaxed);
+      counters->texture_free_bytes.store(video_free, std::memory_order_relaxed);
+      counters->texture_free_known.store(video_free_known, std::memory_order_relaxed);
+      counters->texture_stats_at_ns.store(now, std::memory_order_relaxed);
+      counters->texture_memory_known.store(true, std::memory_order_release);
     }
     std::string budget;
     if (upscale_budget != 0) {
@@ -2251,10 +2399,19 @@ struct VulkanEtc2Emulation::State {
     }
     // DecodeAndEmit keeps uploads that share kept blocks in separate
     // batches, so a batch needs no order of its own.
+    // Avoid partition allocations for uniform runs, while preserving the
+    // existing level-zero-before-rest order for mixed runs.
+    const bool level_zero_first = jobs.front().upload->mip_level == 0;
+    if (std::all_of(jobs.begin(), jobs.end(), [&](const EmitJob& job) {
+          return (job.upload->mip_level == 0) == level_zero_first;
+        })) {
+      EmitPass(std::move(jobs), worker_count);
+      return;
+    }
     std::vector<EmitJob> level_zero;
     std::vector<EmitJob> rest;
-    for (const EmitJob& job : jobs) {
-      (job.upload->mip_level == 0 ? level_zero : rest).push_back(job);
+    for (auto& job : jobs) {
+      (job.upload->mip_level == 0 ? level_zero : rest).push_back(std::move(job));
     }
     EmitPass(std::move(level_zero), worker_count);
     EmitPass(std::move(rest), worker_count);
@@ -2358,6 +2515,10 @@ struct VulkanEtc2Emulation::State {
   // them, or from a new block of at least `staging_block_bytes`.
   bool AcquireStaging(const HostDevice& dev, VkDeviceSize size,
                       Staging* staging, bool device_local = false) {
+    if (size == 0 || size >
+        std::numeric_limits<VkDeviceSize>::max() - (kStagingAlignment - 1)) {
+      return false;
+    }
     const VkDeviceSize aligned =
         (size + kStagingAlignment - 1) / kStagingAlignment * kStagingAlignment;
     if (device_local && aligned > MaxGpuStagingBytes()) {
@@ -2368,12 +2529,11 @@ struct VulkanEtc2Emulation::State {
     {
       std::lock_guard<std::mutex> lock(mutex);
       for (const auto& block : staging_blocks) {
+        VkDeviceSize offset;
         if (block->device == dev.device &&
             block->device_local == device_local &&
-            block->capacity - block->head >= aligned) {
-          *staging = {block.get(), block->head};
-          block->head += aligned;
-          ++block->live;
+            block->Allocate(aligned, &offset)) {
+          *staging = {block.get(), offset, aligned};
           taken = true;
           break;
         }
@@ -2399,7 +2559,7 @@ struct VulkanEtc2Emulation::State {
     }
     block->head = aligned;
     block->live = 1;
-    *staging = {block.get(), 0};
+    *staging = {block.get(), 0, aligned};
     if (AddStagingBlock(std::move(block), false)) {
       RequestSpare(dev.device, device_local);
     }
@@ -2416,6 +2576,7 @@ struct VulkanEtc2Emulation::State {
     for (const auto& block : staging_blocks) {
       if (block->device == device && block->device_local == device_local) {
         room += block->capacity - block->head;
+        for (const auto& range : block->free_ranges) room += range.bytes;
       }
     }
     return room < staging_block_bytes / 2;
@@ -2585,8 +2746,8 @@ struct VulkanEtc2Emulation::State {
     {
       std::lock_guard<std::mutex> lock(mutex);
       for (const Staging& staging : released) {
-        if (--staging.block->live == 0) {
-          staging.block->head = 0;
+        staging.block->Release(staging.offset, staging.bytes);
+        if (staging.block->live == 0) {
           staging.block->idle_since_ns = now;
         }
       }
@@ -2600,7 +2761,9 @@ struct VulkanEtc2Emulation::State {
     std::unique_ptr<StagingBlock> doomed;
     {
       std::lock_guard<std::mutex> lock(mutex);
-      const VkDeviceSize idle_limit = kIdleStagingBlocks * staging_block_bytes;
+      const VkDeviceSize idle_blocks = video_memory != 0 &&
+          video_memory <= (VkDeviceSize{2} << 30) ? 2 : kIdleStagingBlocks;
+      const VkDeviceSize idle_limit = idle_blocks * staging_block_bytes;
       VkDeviceSize idle_bytes = 0;
       bool waiting = false;
       for (auto it = staging_blocks.begin(); it != staging_blocks.end();) {
@@ -3297,6 +3460,8 @@ struct VulkanEtc2Emulation::State {
     std::int64_t compressed_bytes = 0;
     std::int64_t decoded_bytes = 0;
     std::int64_t recorded_buffers = 0;
+    auto* counters = telemetry::AdapterCounters();
+    const bool dev_record = counters && counters->active.load(std::memory_order_relaxed);
     const auto queue_record = queue_families.find(queue);
     const auto add = [&](CommandRecord& record) {
       cpu_work |= !record.uploads.empty() || !record.block_copies.empty();
@@ -3305,7 +3470,7 @@ struct VulkanEtc2Emulation::State {
         LogFailure("GPU-decoded upload submitted to an unknown queue");
         return;
       }
-      if (trace != nullptr) {
+      if (trace != nullptr || dev_record) {
         for (const GpuUpload& upload : record.gpu_uploads) {
           ++uploads;
           compressed_bytes += static_cast<std::int64_t>(upload.source_span);
@@ -3341,6 +3506,12 @@ struct VulkanEtc2Emulation::State {
         const auto child = commands.find(secondary);
         if (child != commands.end()) add(child->second);
       }
+    }
+    if (dev_record && uploads > 0) {
+      counters->gpu_upload_attempts.fetch_add(uploads, std::memory_order_relaxed);
+      counters->gpu_source_span_bytes.fetch_add(compressed_bytes, std::memory_order_relaxed);
+      counters->gpu_output_bytes.fetch_add(decoded_bytes, std::memory_order_relaxed);
+      counters->gpu_command_record_attempts.fetch_add(recorded_buffers, std::memory_order_relaxed);
     }
     if (trace != nullptr && uploads > 0) {
       trace->Slice("etc2 gpu decode", "texture", start_ns, TraceClockNanos(),
@@ -3462,6 +3633,7 @@ struct VulkanEtc2Emulation::State {
   std::condition_variable queue_done;
   std::deque<std::unique_ptr<DecodeBatch>> queue;
   std::vector<std::unique_ptr<DecodeBatch>> spare_batches;
+  std::size_t spare_batch_bytes = 0;
   std::uint64_t issued_ticket = 0;
   // Written under queue_mutex; atomic so a satisfied wait skips the lock.
   std::atomic<std::uint64_t> completed_ticket{0};
@@ -3469,6 +3641,41 @@ struct VulkanEtc2Emulation::State {
   std::atomic<std::uint64_t> gathered_ticket{0};
   bool stopping = false;
   std::thread dispatcher;
+
+  // Read CPU pressure only on the background decode dispatcher, at most
+  // once per second. The submit/render thread never opens procfs.
+  const bool adaptive_workers = [] {
+    const char* enabled = std::getenv("AYAZ_ADAPTIVE_TEXTURE_WORKERS");
+    return enabled && std::strcmp(enabled, "1") == 0 &&
+           ParseTextureWorkers(std::getenv("AYAZ_TEXTURE_WORKERS")) == 0;
+  }();
+  TexturePressureBudget pressure_budget;
+  std::atomic<unsigned> pressure_worker_limit{0};
+  std::uint64_t last_pressure_ns = 0;
+
+  unsigned DecodeWorkerCount() const {
+    if (!adaptive_workers) return ConfiguredDecodeWorkerCount();
+    const unsigned limit = pressure_worker_limit.load(std::memory_order_relaxed);
+    return limit != 0 ? limit : ConfiguredDecodeWorkerCount();
+  }
+
+  void RefreshWorkerPressure() {
+    if (!adaptive_workers) return;
+    const auto now = TraceClockNanos();
+    if (last_pressure_ns != 0 && now - last_pressure_ns < 1000000000ULL) return;
+    last_pressure_ns = now;
+    int pressure = -1;
+#if defined(__linux__)
+    if (FILE* file = std::fopen("/proc/pressure/cpu", "r")) {
+      char line[256];
+      if (std::fgets(line, sizeof(line), file)) pressure = CpuPressurePercent(line);
+      std::fclose(file);
+    }
+#endif
+    const unsigned limit =
+        pressure_budget.Update(ConfiguredDecodeWorkerCount(), pressure);
+    pressure_worker_limit.store(limit, std::memory_order_relaxed);
+  }
 
   // Recycles a batch's buffers; they only grow, as the scratch buffers do.
   std::unique_ptr<DecodeBatch> AcquireBatch() {
@@ -3478,6 +3685,7 @@ struct VulkanEtc2Emulation::State {
     }
     std::unique_ptr<DecodeBatch> batch = std::move(spare_batches.back());
     spare_batches.pop_back();
+    spare_batch_bytes -= batch->RetainedBytes();
     batch->uploads.clear();
     return batch;
   }
@@ -3521,11 +3729,15 @@ struct VulkanEtc2Emulation::State {
         batch = std::move(queue.front());
         queue.pop_front();
       }
+      RefreshWorkerPressure();
       RunBatch(*batch);
       {
         std::lock_guard<std::mutex> lock(queue_mutex);
         completed_ticket.store(batch->ticket, std::memory_order_release);
-        if (spare_batches.size() < kMaxSpareBatches) {
+        const auto bytes = batch->RetainedBytes();
+        if (spare_batches.size() < kMaxSpareBatches &&
+            bytes <= kMaxSpareBatchBytes - spare_batch_bytes) {
+          spare_batch_bytes += bytes;
           spare_batches.push_back(std::move(batch));
         }
         queue_done.notify_all();
@@ -3592,6 +3804,18 @@ struct VulkanEtc2Emulation::State {
                      const std::uint8_t* source_base, std::uint8_t* decoded_base,
                      const std::vector<BlockCopy>& block_copies) {
     profile::Scope texture(profile::Area::Texture);
+    auto* counters = telemetry::AdapterCounters();
+    telemetry::Timer<telemetry::Metric::Decode, 1> telemetry_decode(counters);
+    if (counters && counters->active.load(std::memory_order_relaxed)) {
+      std::uint64_t compressed = 0, decoded = 0;
+      for (const auto& upload : uploads) {
+        compressed += upload.compressed;
+        decoded += upload.decoded;
+      }
+      counters->texture_uploads.fetch_add(uploads.size(), std::memory_order_relaxed);
+      counters->compressed_bytes.fetch_add(compressed, std::memory_order_relaxed);
+      counters->decoded_bytes.fetch_add(decoded, std::memory_order_relaxed);
+    }
     std::vector<EtcDecodeJob> jobs;
     jobs.reserve(uploads.size());
     std::vector<EmitJob> emit_jobs;
@@ -4011,7 +4235,7 @@ void VulkanEtc2Emulation::RegisterDevice(
     VkDevice device, VkPhysicalDevice physical_device, bool emulated,
     const VkPhysicalDeviceMemoryProperties& memory,
     PFN_vkGetDeviceProcAddr get_device_proc_addr, bool timeline_semaphore,
-    bool bc_textures, bool bc_fallback) {
+    bool bc_textures, bool bc_fallback, bool decode_wave32) {
   static_cast<void>(physical_device);
   if (device == VK_NULL_HANDLE || get_device_proc_addr == nullptr) {
     return;
@@ -4020,6 +4244,7 @@ void VulkanEtc2Emulation::RegisterDevice(
   const auto get = get_device_proc_addr;
   dev->device = device;
   dev->emulated = emulated;
+  dev->decode_wave32 = emulated && decode_wave32;
   dev->bc_textures = emulated && bc_textures;
   dev->bc_fallback = emulated && !bc_textures && bc_fallback;
   dev->memory = memory;
@@ -4368,6 +4593,7 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
     state_->parked_gpu.gpu = std::move(building->gpu);
     state_->parked_gpu.speed = building->speed;
     state_->parked_gpu.decode_family = building->decode_family;
+    state_->parked_gpu.decode_wave32 = building->decode_wave32;
   }
   state_->devices.erase(
       std::remove_if(state_->devices.begin(), state_->devices.end(),
@@ -4924,10 +5150,10 @@ void VulkanEtc2Emulation::UpdateDescriptorSetWithTemplate(
   if (dev == nullptr || dev->update_with_template == nullptr) {
     return;
   }
-  std::vector<std::uint8_t> scratch;
+  State::TemplateScratch scratch;
   dev->update_with_template(
       device, set, update_template,
-      state_->ShiftTemplateSamplers(update_template, data, &scratch));
+      state_->ShiftTemplateSamplers(update_template, data, scratch));
 }
 
 void VulkanEtc2Emulation::CmdPushDescriptorSetWithTemplate(
@@ -4938,10 +5164,10 @@ void VulkanEtc2Emulation::CmdPushDescriptorSetWithTemplate(
   if (dev == nullptr || dev->push_with_template == nullptr) {
     return;
   }
-  std::vector<std::uint8_t> scratch;
+  State::TemplateScratch scratch;
   dev->push_with_template(
       command_buffer, update_template, layout, set,
-      state_->ShiftTemplateSamplers(update_template, data, &scratch));
+      state_->ShiftTemplateSamplers(update_template, data, scratch));
 }
 
 std::uint64_t Etc2FailureCount(const char* message) {
@@ -6180,7 +6406,8 @@ bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
   {
     std::lock_guard<std::mutex> lock(state_->devices_mutex);
     if (state_->parked_gpu.device == device &&
-        state_->parked_gpu.decode_family == queue_family) {
+        state_->parked_gpu.decode_family == queue_family &&
+        state_->parked_gpu.decode_wave32 == dev->decode_wave32) {
       dev->gpu = std::move(state_->parked_gpu.gpu);
       dev->speed = state_->parked_gpu.speed;
       dev->decode_family = queue_family;
@@ -6190,30 +6417,49 @@ bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
   if (dev->gpu != nullptr) {
     std::fprintf(stderr,
                  "  [vulkan] ETC2 GPU decode enabled; reusing the decoder%s of "
-                 "the kept device\n",
-                 dev->gpu->TranscodeBuilt() ? " and BC encoder" : "");
+                 "the kept device (%s)\n",
+                 dev->gpu->TranscodeBuilt() ? " and BC encoder" : "",
+                 dev->gpu->DecodeWave32() ? "Wave32" : "driver default");
     return enabled();
   }
   const bool any_bc = dev->bc_textures || dev->bc_fallback;
   const bool background = any_bc && state_->encoder_build_wait.has_value();
   std::string error;
-  std::unique_ptr<Etc2GpuDecoder> decoder = Etc2GpuDecoder::Create(
-      device, dev->get_device_proc_addr, &error, any_bc && !background);
+  auto make_decoder = [&](bool wave32) {
+    auto candidate = Etc2GpuDecoder::Create(
+        device, dev->get_device_proc_addr, &error, any_bc && !background,
+        wave32);
+    if (candidate != nullptr && !any_bc) candidate->DisableTranscode();
+    return candidate;
+  };
+  std::unique_ptr<Etc2GpuDecoder> decoder = make_decoder(dev->decode_wave32);
+  if (decoder && !decoder->SelfTest(queue, queue_family, dev->memory, &error)) {
+    // A valid optional pipeline that fails the existing correctness check
+    // must not be used. Try the normal GPU path before CPU fallback.
+    const bool retry = decoder->DecodeWave32();
+    decoder.reset();
+    if (retry) {
+      std::fprintf(stderr, "  [vulkan] ETC2 Wave32 self-test failed; "
+                           "retrying driver default\n");
+      error.clear();
+      decoder = make_decoder(false);
+      if (decoder && !decoder->SelfTest(queue, queue_family, dev->memory, &error))
+        decoder.reset();
+    }
+  }
   if (decoder != nullptr && !any_bc) {
-    // Create leaves an unbuilt encoder awaited; nothing will build it.
-    decoder->DisableTranscode();
     std::fprintf(stderr, "  [vulkan] BC7 encoder not built; no texture is "
                          "kept as BC on this device\n");
   }
-  if (decoder == nullptr ||
-      !decoder->SelfTest(queue, queue_family, dev->memory, &error)) {
+  if (decoder == nullptr) {
     std::fprintf(stderr,
                  "  [vulkan] ETC2 GPU decode unavailable (%s); decoding on "
                  "the CPU\n",
                  error.c_str());
     return false;
   }
-  std::fprintf(stderr, "  [vulkan] ETC2 GPU decode enabled\n");
+  std::fprintf(stderr, "  [vulkan] ETC2 GPU decode enabled (%s)\n",
+               decoder->DecodeWave32() ? "Wave32" : "driver default");
   dev->decode_family = queue_family;
   dev->gpu = std::move(decoder);
   Etc2GpuDecoder* const building = dev->gpu.get();

@@ -16,6 +16,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <sched.h>
@@ -88,221 +89,38 @@ struct ColumnShuffleTable {
 inline constexpr ColumnShuffleTable kColShuffleTable{};
 #endif
 
-// Decodes one ETC2 RGB block into 16 column-major RGBA texels (x * 4 + y).
-#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
-__attribute__((target("ssse3")))
+// Compile the same decoder twice to keep SSSE3 out of the baseline path.
+// This avoids both a per-block feature check and illegal instructions on
+// old x86-64 CPUs. The scalar palette path still uses baseline SSE2 where
+// available for packing and planar interpolation.
+#define AYAZ_RGB_TARGET
+#define AYAZ_RGB_DECODE DecodeRgbBlockBaseline
+#define AYAZ_RGB_SHUFFLE 0
+#include "etc2-rgb-block.inc"
+#undef AYAZ_RGB_TARGET
+#undef AYAZ_RGB_DECODE
+#undef AYAZ_RGB_SHUFFLE
+
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+#define AYAZ_RGB_TARGET __attribute__((target("ssse3")))
+#define AYAZ_RGB_DECODE DecodeRgbBlockSsse3
+#define AYAZ_RGB_SHUFFLE 1
+#include "etc2-rgb-block.inc"
+#undef AYAZ_RGB_TARGET
+#undef AYAZ_RGB_DECODE
+#undef AYAZ_RGB_SHUFFLE
 #endif
-void DecodeRgbBlock(const std::uint8_t* b, bool punchthrough,
-                    std::uint32_t* out32) {
-  static constexpr int kDelta[8] = {0, 1, 2, 3, -4, -3, -2, -1};
-  const bool diff_or_opaque = (b[3] & 2) != 0;
-  const bool opaque = !punchthrough || diff_or_opaque;
-  const int msb = (b[4] << 8) | b[5];
-  const int lsb = (b[6] << 8) | b[7];
-  auto index_of = [msb, lsb](int texel) {
-    return (((msb >> texel) & 1) << 1) | ((lsb >> texel) & 1);
-  };
 
-  const int r_sum = (b[0] >> 3) + kDelta[b[0] & 7];
-  const int g_sum = (b[1] >> 3) + kDelta[b[1] & 7];
-  const int b_sum = (b[2] >> 3) + kDelta[b[2] & 7];
-  const bool individual = !punchthrough && !diff_or_opaque;
-
-  if (!individual && (r_sum < 0 || r_sum > 31 || g_sum < 0 || g_sum > 31)) {
-    std::array<std::array<int, 3>, 4> paint{};
-    if (r_sum < 0 || r_sum > 31) {
-      const std::array<int, 3> c1 = {
-          Expand4((((b[0] >> 3) & 3) << 2) | (b[0] & 3)),
-          Expand4(b[1] >> 4), Expand4(b[1] & 15)};
-      const std::array<int, 3> c2 = {Expand4(b[2] >> 4), Expand4(b[2] & 15),
-                                     Expand4(b[3] >> 4)};
-      const int d = kDistance[(((b[3] >> 2) & 3) << 1) | (b[3] & 1)];
-      for (int c = 0; c < 3; ++c) {
-        paint[0][c] = c1[c];
-        paint[1][c] = c2[c] + d;
-        paint[2][c] = c2[c];
-        paint[3][c] = c2[c] - d;
-      }
-    } else {
-      const std::array<int, 3> c1 = {
-          Expand4((b[0] >> 3) & 15),
-          Expand4(((b[0] & 7) << 1) | ((b[1] >> 4) & 1)),
-          Expand4((b[1] & 8) | ((b[1] & 3) << 1) | (b[2] >> 7))};
-      const std::array<int, 3> c2 = {
-          Expand4((b[2] >> 3) & 15), Expand4(((b[2] & 7) << 1) | (b[3] >> 7)),
-          Expand4((b[3] >> 3) & 15)};
-      const int v1 = (c1[0] << 16) | (c1[1] << 8) | c1[2];
-      const int v2 = (c2[0] << 16) | (c2[1] << 8) | c2[2];
-      const int d =
-          kDistance[(b[3] & 4) | ((b[3] & 1) << 1) | (v1 >= v2 ? 1 : 0)];
-      for (int c = 0; c < 3; ++c) {
-        paint[0][c] = c1[c] + d;
-        paint[1][c] = c1[c] - d;
-        paint[2][c] = c2[c] + d;
-        paint[3][c] = c2[c] - d;
-      }
-    }
-    std::uint32_t paint32[4];
-    for (int i = 0; i < 4; ++i) {
-      paint32[i] = MakeRgba32(paint[i][0], paint[i][1], paint[i][2], 255);
-    }
-    if (!opaque) paint32[2] = 0;
-#if defined(__SSSE3__) || defined(__x86_64__) || defined(_M_X64)
-    const __m128i colors =
-        _mm_loadu_si128(reinterpret_cast<const __m128i*>(paint32));
-    for (int x = 0; x < 4; ++x) {
-      const int combo = (((msb >> (x * 4)) & 15) << 4) |
-                        ((lsb >> (x * 4)) & 15);
-      const __m128i mask = _mm_load_si128(
-          reinterpret_cast<const __m128i*>(kColShuffleTable.masks[combo]));
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(out32 + x * 4),
-                       _mm_shuffle_epi8(colors, mask));
-    }
-#else
-    for (int texel = 0; texel < 16; ++texel) {
-      out32[texel] = paint32[index_of(texel)];
-    }
+using RgbDecoder = void (*)(const std::uint8_t*, bool, std::uint32_t*);
+RgbDecoder SelectRgbDecoder() {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+  const char* baseline = std::getenv("AYAZ_ETC2_BASELINE_RGB");
+  if ((!baseline || std::strcmp(baseline, "1") != 0) &&
+      __builtin_cpu_supports("ssse3")) {
+    return DecodeRgbBlockSsse3;
+  }
 #endif
-    return;
-  }
-
-  if (!individual && (b_sum < 0 || b_sum > 31)) {
-    const int ro = Expand6((b[0] >> 1) & 63);
-    const int go = Expand7(((b[0] & 1) << 6) | ((b[1] >> 1) & 63));
-    const int bo = Expand6(((b[1] & 1) << 5) | (b[2] & 0x18) |
-                           ((b[2] & 3) << 1) | (b[3] >> 7));
-    const int rh = Expand6(((b[3] & 0x7c) >> 1) | (b[3] & 1));
-    const int gh = Expand7(b[4] >> 1);
-    const int bh = Expand6(((b[4] & 1) << 5) | (b[5] >> 3));
-    const int rv = Expand6(((b[5] & 7) << 3) | (b[6] >> 5));
-    const int gv = Expand7(((b[6] & 31) << 2) | (b[7] >> 6));
-    const int bv = Expand6(b[7] & 63);
-#if defined(__SSE2__)
-    // The signed channel numerators fit in int16_t. Calculate two adjacent
-    // texels per vector, then saturate four packed RGBA pixels in one pass.
-    const auto dr = rv - ro, dg = gv - go, db = bv - bo;
-    const __m128i step_x = _mm_setr_epi16(
-        rh - ro, gh - go, bh - bo, 0, rh - ro, gh - go, bh - bo, 0);
-    const __m128i step_y2 = _mm_setr_epi16(
-        2 * dr, 2 * dg, 2 * db, 0, 2 * dr, 2 * dg, 2 * db, 0);
-    __m128i base = _mm_setr_epi16(
-        4 * ro + 2, 4 * go + 2, 4 * bo + 2, 1020,
-        4 * ro + 2 + dr, 4 * go + 2 + dg, 4 * bo + 2 + db, 1020);
-    for (int x = 0; x < 4; ++x) {
-      const __m128i lo = _mm_srai_epi16(base, 2);
-      const __m128i hi = _mm_srai_epi16(_mm_add_epi16(base, step_y2), 2);
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(out32 + x * 4),
-                       _mm_packus_epi16(lo, hi));
-      base = _mm_add_epi16(base, step_x);
-    }
-#else
-    for (int x = 0; x < 4; ++x) {
-      for (int y = 0; y < 4; ++y) {
-        out32[x * 4 + y] = MakeRgba32(
-            (x * (rh - ro) + y * (rv - ro) + 4 * ro + 2) >> 2,
-            (x * (gh - go) + y * (gv - go) + 4 * go + 2) >> 2,
-            (x * (bh - bo) + y * (bv - bo) + 4 * bo + 2) >> 2, 255);
-      }
-    }
-#endif
-    return;
-  }
-
-  std::array<std::array<int, 3>, 2> base{};
-  for (int c = 0; c < 3; ++c) {
-    if (individual) {
-      base[0][c] = Expand4(b[c] >> 4);
-      base[1][c] = Expand4(b[c] & 15);
-    } else {
-      base[0][c] = Expand5(b[c] >> 3);
-      base[1][c] = Expand5((b[c] >> 3) + kDelta[b[c] & 7]);
-    }
-  }
-  const int tables[2] = {b[3] >> 5, (b[3] >> 2) & 7};
-  const bool flipped = (b[3] & 1) != 0;
-
-  // Basis Universal palette precalculation: 8 colors per block instead of 48 additions/clamps.
-  std::uint32_t palette[2][4];
-  for (int sub = 0; sub < 2; ++sub) {
-    for (int idx = 0; idx < 4; ++idx) {
-      const int modifier =
-          (!opaque && idx == 0) ? 0 : kEtc1Modifiers[tables[sub]][idx];
-      palette[sub][idx] = MakeRgba32(base[sub][0] + modifier,
-                                     base[sub][1] + modifier,
-                                     base[sub][2] + modifier, 255);
-    }
-  }
-
-  if (opaque) {
-#if defined(__SSSE3__) || defined(__x86_64__) || defined(_M_X64)
-    const __m128i pal0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(palette[0]));
-    const __m128i pal1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(palette[1]));
-    if (!flipped) {
-      for (int x = 0; x < 2; ++x) {
-        const int combo = (((msb >> (x * 4)) & 15) << 4) | ((lsb >> (x * 4)) & 15);
-        const __m128i mask = _mm_load_si128(
-            reinterpret_cast<const __m128i*>(kColShuffleTable.masks[combo]));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(out32 + x * 4),
-                         _mm_shuffle_epi8(pal0, mask));
-      }
-      for (int x = 2; x < 4; ++x) {
-        const int combo = (((msb >> (x * 4)) & 15) << 4) | ((lsb >> (x * 4)) & 15);
-        const __m128i mask = _mm_load_si128(
-            reinterpret_cast<const __m128i*>(kColShuffleTable.masks[combo]));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(out32 + x * 4),
-                         _mm_shuffle_epi8(pal1, mask));
-      }
-    } else {
-      for (int x = 0; x < 4; ++x) {
-        const int combo = (((msb >> (x * 4)) & 15) << 4) | ((lsb >> (x * 4)) & 15);
-        const __m128i mask = _mm_load_si128(
-            reinterpret_cast<const __m128i*>(kColShuffleTable.masks[combo]));
-        const __m128i col0 = _mm_shuffle_epi8(pal0, mask);
-        const __m128i col1 = _mm_shuffle_epi8(pal1, mask);
-        const __m128i blended =
-            _mm_unpacklo_epi64(col0, _mm_srli_si128(col1, 8));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(out32 + x * 4), blended);
-      }
-    }
-#else
-    if (!flipped) {
-      for (int x = 0; x < 2; ++x) {
-        const std::uint32_t* pal = palette[0];
-        out32[x * 4 + 0] = pal[index_of(x * 4 + 0)];
-        out32[x * 4 + 1] = pal[index_of(x * 4 + 1)];
-        out32[x * 4 + 2] = pal[index_of(x * 4 + 2)];
-        out32[x * 4 + 3] = pal[index_of(x * 4 + 3)];
-      }
-      for (int x = 2; x < 4; ++x) {
-        const std::uint32_t* pal = palette[1];
-        out32[x * 4 + 0] = pal[index_of(x * 4 + 0)];
-        out32[x * 4 + 1] = pal[index_of(x * 4 + 1)];
-        out32[x * 4 + 2] = pal[index_of(x * 4 + 2)];
-        out32[x * 4 + 3] = pal[index_of(x * 4 + 3)];
-      }
-    } else {
-      for (int x = 0; x < 4; ++x) {
-        out32[x * 4 + 0] = palette[0][index_of(x * 4 + 0)];
-        out32[x * 4 + 1] = palette[0][index_of(x * 4 + 1)];
-        out32[x * 4 + 2] = palette[1][index_of(x * 4 + 2)];
-        out32[x * 4 + 3] = palette[1][index_of(x * 4 + 3)];
-      }
-    }
-#endif
-  } else {
-    for (int x = 0; x < 4; ++x) {
-      for (int y = 0; y < 4; ++y) {
-        const int texel = x * 4 + y;
-        const int index = index_of(texel);
-        if (index == 2) {
-          out32[texel] = 0;
-        } else {
-          const int sub = flipped ? (y >= 2 ? 1 : 0) : (x >= 2 ? 1 : 0);
-          out32[texel] = palette[sub][index];
-        }
-      }
-    }
-  }
+  return DecodeRgbBlockBaseline;
 }
 
 // EAC 3-bit index for column-major texel (x * 4 + y).
@@ -394,6 +212,51 @@ inline std::uint16_t DecodeR11Modifier(const std::uint8_t* b, int multiplier,
   const int expanded = (magnitude << 5) | (magnitude >> 5);
   return static_cast<std::uint16_t>(
       static_cast<std::int16_t>(value < 0 ? -expanded : expanded));
+}
+
+// EAC selectors are column-major. Full interior blocks can use constant
+// shifts and fixed-width row writes instead of per-texel bounds checks and
+// a runtime channel loop. The odd edge path below remains byte-oriented.
+template <int Y, int X>
+inline std::uint32_t EacRowTexel(const std::uint64_t* bits,
+                                const std::uint16_t (*palette)[8],
+                                bool rg) {
+  constexpr int shift = 45 - (X * 4 + Y) * 3;
+  const auto r = palette[0][(bits[0] >> shift) & 7];
+  if (!rg) return r;
+  return static_cast<std::uint32_t>(r) |
+         (static_cast<std::uint32_t>(palette[1][(bits[1] >> shift) & 7]) << 16);
+}
+
+template <int Y, bool Rg>
+inline void StoreEacRow(std::uint8_t* row, const std::uint64_t* bits,
+                        const std::uint16_t (*palette)[8]) {
+  using Pixel = std::conditional_t<Rg, std::uint32_t, std::uint16_t>;
+  const Pixel pixels[4] = {
+      static_cast<Pixel>(EacRowTexel<Y, 0>(bits, palette, Rg)),
+      static_cast<Pixel>(EacRowTexel<Y, 1>(bits, palette, Rg)),
+      static_cast<Pixel>(EacRowTexel<Y, 2>(bits, palette, Rg)),
+      static_cast<Pixel>(EacRowTexel<Y, 3>(bits, palette, Rg))};
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  std::memcpy(row, pixels, sizeof(pixels));
+#else
+  for (unsigned x = 0; x < 4; ++x) {
+    for (unsigned byte = 0; byte < sizeof(Pixel); ++byte) {
+      row[x * sizeof(Pixel) + byte] =
+          static_cast<std::uint8_t>(pixels[x] >> (byte * 8));
+    }
+  }
+#endif
+}
+
+template <bool Rg>
+inline void StoreEacBlock(std::uint8_t* dst, std::size_t stride,
+                          const std::uint64_t* bits,
+                          const std::uint16_t (*palette)[8]) {
+  StoreEacRow<0, Rg>(dst, bits, palette);
+  StoreEacRow<1, Rg>(dst + stride, bits, palette);
+  StoreEacRow<2, Rg>(dst + stride * 2, bits, palette);
+  StoreEacRow<3, Rg>(dst + stride * 3, bits, palette);
 }
 
 }  // namespace
@@ -734,6 +597,7 @@ bool DecodeEtcImageBlockRows(EtcFormat format, const std::uint8_t* source,
                                format == EtcFormat::kEtc2Rgba8);
 
   static const EacAlphaDecoder apply_alpha = SelectEacAlphaDecoder();
+  static const RgbDecoder decode_rgb = SelectRgbDecoder();
 
   for (std::uint64_t by = first_block_row; by < end_block_row; ++by) {
     for (std::uint64_t bx = 0; bx < blocks_wide; ++bx) {
@@ -743,9 +607,9 @@ bool DecodeEtcImageBlockRows(EtcFormat format, const std::uint8_t* source,
 
       if (is_rgba_family) {
         if (format == EtcFormat::kEtc2Rgb8 || format == EtcFormat::kEtc2Rgb8A1) {
-          DecodeRgbBlock(block, format == EtcFormat::kEtc2Rgb8A1, cols);
+          decode_rgb(block, format == EtcFormat::kEtc2Rgb8A1, cols);
         } else {
-          DecodeRgbBlock(block + 8, false, cols);
+          decode_rgb(block + 8, false, cols);
           apply_alpha(block, cols);
         }
 
@@ -799,6 +663,16 @@ bool DecodeEtcImageBlockRows(EtcFormat format, const std::uint8_t* source,
             channel_palette[c][i] =
                 DecodeR11Modifier(cb, mult, table, i, is_signed);
           }
+        }
+        if (interior) {
+          auto* dst = destination + (by * 4 * width + bx * 4) * texel_bytes;
+          const auto stride = std::size_t{width} * texel_bytes;
+          if (channels == 1) {
+            StoreEacBlock<false>(dst, stride, channel_bits, channel_palette);
+          } else {
+            StoreEacBlock<true>(dst, stride, channel_bits, channel_palette);
+          }
+          continue;
         }
         for (std::uint32_t y = 0; y < 4 && by * 4 + y < height; ++y) {
           for (std::uint32_t x = 0; x < 4 && bx * 4 + x < width; ++x) {
