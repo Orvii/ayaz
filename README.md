@@ -20,7 +20,6 @@ istemcisi pakete dahil değildir.
   yalnızca kare sürelerini yazan hafif kayıt modu, ETC2 dokularının çekirdeklere
   daha iyi bölünmesi, fare ve metin girişinde daha az iş.
 - **Host-core performansı:** [SIMD, JNI, Vulkan ve A/B ölçümleri](docs/ayaz-core-next.md).
-- **ETC2 Wave32:** [Seçilebilir GPU doku çözme optimizasyonu](docs/ayaz-wave32.md).
 - **Ayaz başlatıcısı** ([nightcap-perf/](nightcap-perf/README.md)): FPS
   profilleri, kare süresi raporları, Discord paylaşımı ölçümü, ölçüm geçmişi,
   FastFlag seçenekleri, profil dışa/içe aktarma ve Flatpak kurulumu.
@@ -42,6 +41,7 @@ hariç).
 
 ## Derleme ve geliştirme
 
+- **ETC2 Wave32:** [Seçilebilir GPU doku çözme optimizasyonu](docs/ayaz-wave32.md).
 - C++ istemcisi: aşağıdaki upstream belgeleri geçerlidir. Flatpak manifesti
   `packaging/flatpak/io.github.Orvii.Ayaz.json`.
 - Başlatıcı: `cd nightcap-perf && cargo build --release`.

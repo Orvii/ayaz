@@ -193,8 +193,6 @@ TEST(Etc2GpuDecoderTest, DecodesTinyImagesAndMipTails) {
   ExpectMatchesCpu(EtcFormat::kEacR11, 5, 3, 1, 10);
 }
 
-#include "etc2_wave32_benchmark.inc"
-
 // PSNR of a tight single-layer BC7 transcode against the CPU decode of its
 // source blocks, or -1 when a block fails to decode.
 double TranscodePsnr(const Etc2GpuJob& job, const std::uint8_t* source,
@@ -359,6 +357,7 @@ TEST(Etc2GpuDecoderTest, CreateFailsWithoutComputeEntryPoints) {
             nullptr);
   EXPECT_FALSE(error.empty());
 }
+#include "etc2_wave32_benchmark.inc"
 
 }
 }
