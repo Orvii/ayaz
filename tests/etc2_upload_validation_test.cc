@@ -286,5 +286,42 @@ TEST(Etc2UploadSubresourceTest, ClipsBlockRoundedMipForAllLayers) {
   emulation.DestroyDevice(kDevice);
 }
 
+TEST(Etc2UploadSubresourceTest, AlignsConsecutiveClippedR16Regions) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  Register(emulation);
+  Track(emulation, 128);
+  ASSERT_EQ(emulation.BindBufferMemory(kDevice, kSource, kMemory, 0), VK_SUCCESS);
+  VkImageCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  info.format = VK_FORMAT_EAC_R11_UNORM_BLOCK;
+  info.extent = {4, 4, 1};
+  info.mipLevels = 3;
+  info.arrayLayers = 2;
+  info.imageType = VK_IMAGE_TYPE_2D;
+  VkImage image = VK_NULL_HANDLE;
+  ASSERT_EQ(emulation.CreateImage(kDevice, &info, nullptr, &image), VK_SUCCESS);
+  VkBufferImageCopy regions[2]{};
+  regions[0].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 2, 0, 1};
+  regions[0].imageExtent = {4, 4, 1};
+  regions[1] = regions[0];
+  regions[1].imageSubresource.baseArrayLayer = 1;
+  regions[1].bufferOffset = 8;
+  staging.fill(0xaa);
+  source_bytes.fill(0);
+  recorded_copies.clear();
+  emulation.CmdCopyBufferToImage(kDevice, kCommand, kSource, image,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, regions);
+  ASSERT_EQ(recorded_copies.size(), 2u);
+  const auto first = recorded_copies[0].bufferOffset;
+  const auto second = recorded_copies[1].bufferOffset;
+  EXPECT_EQ(first % 4, 0u);
+  EXPECT_EQ(second, first + 4);
+  ASSERT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_SUCCESS);
+  EXPECT_NE(staging[first], 0xaa);
+  EXPECT_EQ(staging[first + 2], 0xaa);
+  EXPECT_NE(staging[second], 0xaa);
+  emulation.DestroyDevice(kDevice);
+}
+
 }  // namespace
 }  // namespace mocktail::graphics

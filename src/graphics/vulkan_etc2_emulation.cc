@@ -3289,6 +3289,14 @@ struct VulkanEtc2Emulation::State {
                         &rewritten);
     total = 0;
     for (std::size_t index = 0; index < uploads.size(); ++index) {
+      // Transfer-only queues require 4-byte buffer offsets, including R16
+      // regions whose clipped decoded size is not a multiple of four.
+      const VkDeviceSize padding = (4 - total % 4) % 4;
+      if (!detail::AddSize(total, padding, &total)) {
+        LogFailure("CPU staging offset overflows");
+        RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
+        return;
+      }
       uploads[index].target_offset = total;
       rewritten[index].bufferOffset = total;
       if (!detail::AddSize(total, uploads[index].target_bytes, &total)) {
