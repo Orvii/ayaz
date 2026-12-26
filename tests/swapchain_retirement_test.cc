@@ -256,6 +256,29 @@ TEST(SwapchainReuseTest, AChangedRebuildIsNotReused) {
   EXPECT_FALSE(retirement.DropReference(kFirst));
 }
 
+TEST(SwapchainReuseTest, DeviceLossBlocksLiveAndHeldSwapchainsOnlyForThatDevice) {
+  SwapchainRetirement retirement;
+  retirement.Created(kFirst, kSurface, VK_NULL_HANDLE, kDevice, Shape());
+  retirement.Created(kSecond, kOtherSurface, VK_NULL_HANDLE, kOtherDevice,
+                     Shape());
+  retirement.MarkDeviceLost(kDevice);
+  EXPECT_EQ(retirement.Reuse(kDevice, kFirst, Shape()), VK_NULL_HANDLE);
+  EXPECT_EQ(retirement.Reuse(kOtherDevice, kSecond, Shape()), kSecond);
+  EXPECT_EQ(retirement.Destroyed(kDevice, kFirst, nullptr).swapchain, kFirst);
+  EXPECT_FALSE(retirement.ReleaseIfDevice(kDevice));
+  retirement.ForgetDevice(kDevice);
+
+  retirement.Created(kFirst, kSurface, VK_NULL_HANDLE, kDevice, Shape());
+  EXPECT_FALSE(retirement.Destroyed(kDevice, kFirst, nullptr));
+  EXPECT_EQ(retirement.Reuse(kDevice, VK_NULL_HANDLE, Shape()), kFirst);
+  EXPECT_FALSE(retirement.Destroyed(kDevice, kFirst, nullptr));
+  retirement.MarkDeviceLost(kDevice);
+  EXPECT_EQ(retirement.Reuse(kDevice, VK_NULL_HANDLE, Shape()), VK_NULL_HANDLE);
+  VkSwapchainKHR old = VK_NULL_HANDLE;
+  EXPECT_EQ(retirement.TakeForCreate(kDevice, &old).swapchain, kFirst);
+  EXPECT_EQ(old, VK_NULL_HANDLE);
+}
+
 TEST(SwapchainReuseTest, ASwapchainWithoutAShapeIsNotReused) {
   SwapchainRetirement retirement;
   retirement.Created(kFirst, kSurface, VK_NULL_HANDLE, kDevice);
