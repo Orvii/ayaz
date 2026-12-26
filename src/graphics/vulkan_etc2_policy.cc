@@ -9,6 +9,26 @@
 #include <iterator>
 
 namespace mocktail::graphics {
+namespace {
+
+constexpr std::uint32_t kIntelVendorId = 0x8086;
+// Haswell graphics PCI IDs from the existing Mesa-derived BC encoder guard.
+constexpr std::uint32_t kHaswellIntelIds[] = {
+    0x0402, 0x0412, 0x0422, 0x0406, 0x0416, 0x0426, 0x040a, 0x041a, 0x042a,
+    0x040b, 0x041b, 0x042b, 0x040e, 0x041e, 0x042e, 0x0c02, 0x0c12, 0x0c22,
+    0x0c06, 0x0c16, 0x0c26, 0x0c0a, 0x0c1a, 0x0c2a, 0x0c0b, 0x0c1b, 0x0c2b,
+    0x0c0e, 0x0c1e, 0x0c2e, 0x0a02, 0x0a12, 0x0a22, 0x0a06, 0x0a16, 0x0a26,
+    0x0a0a, 0x0a1a, 0x0a2a, 0x0a0b, 0x0a1b, 0x0a2b, 0x0a0e, 0x0a1e, 0x0a2e,
+    0x0d02, 0x0d12, 0x0d22, 0x0d06, 0x0d16, 0x0d26, 0x0d0a, 0x0d1a, 0x0d2a,
+    0x0d0b, 0x0d1b, 0x0d2b, 0x0d0e, 0x0d1e, 0x0d2e};
+
+bool IsHaswellIntelGpu(const VkPhysicalDeviceProperties& properties) {
+  return properties.vendorID == kIntelVendorId &&
+         std::find(std::begin(kHaswellIntelIds), std::end(kHaswellIntelIds),
+                   properties.deviceID) != std::end(kHaswellIntelIds);
+}
+
+}  // namespace
 
 bool LookupEmulatedEtc2Format(VkFormat format, Etc2EmulatedFormat* out) {
   Etc2EmulatedFormat mapped;
@@ -127,26 +147,32 @@ bool Etc2SupportAdvertised(const char* value) { return OnUnlessZero(value); }
 bool Etc2BcTranscodeEnabled(const char* value) { return OnUnlessZero(value); }
 
 bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties) {
-  constexpr std::uint32_t kIntelVendorId = 0x8086;
-  // Ivy Bridge, Haswell and Bay Trail (Mesa's crocus_pci_ids.h), then Cherry
-  // View. Matched by ID: hasvk_report_vk_1_3_version=true makes them report
-  // Vulkan 1.3, and Mesa before 22.0 reports 1.2 on newer Intel GPUs too.
-  constexpr std::uint32_t kHangingIntelIds[] = {
-      0x0152, 0x0162, 0x0156, 0x0166, 0x015a, 0x016a, 0x0402, 0x0412, 0x0422,
-      0x0406, 0x0416, 0x0426, 0x040a, 0x041a, 0x042a, 0x040b, 0x041b, 0x042b,
-      0x040e, 0x041e, 0x042e, 0x0c02, 0x0c12, 0x0c22, 0x0c06, 0x0c16, 0x0c26,
-      0x0c0a, 0x0c1a, 0x0c2a, 0x0c0b, 0x0c1b, 0x0c2b, 0x0c0e, 0x0c1e, 0x0c2e,
-      0x0a02, 0x0a12, 0x0a22, 0x0a06, 0x0a16, 0x0a26, 0x0a0a, 0x0a1a, 0x0a2a,
-      0x0a0b, 0x0a1b, 0x0a2b, 0x0a0e, 0x0a1e, 0x0a2e, 0x0d02, 0x0d12, 0x0d22,
-      0x0d06, 0x0d16, 0x0d26, 0x0d0a, 0x0d1a, 0x0d2a, 0x0d0b, 0x0d1b, 0x0d2b,
-      0x0d0e, 0x0d1e, 0x0d2e, 0x0f31, 0x0f32, 0x0f33, 0x0157, 0x0155, 0x22b0,
-      0x22b1, 0x22b2, 0x22b3};
-  if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+  // Ivy Bridge, Haswell, Bay Trail and Cherry View use the same Mesa driver.
+  // Match PCI IDs rather than the advertised Vulkan version.
+  constexpr std::uint32_t kOtherHangingIntelIds[] = {
+      0x0152, 0x0162, 0x0156, 0x0166, 0x015a, 0x016a, 0x0f31, 0x0f32, 0x0f33,
+      0x0157, 0x0155, 0x22b0, 0x22b1, 0x22b2, 0x22b3};
+  if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ||
+      IsHaswellIntelGpu(properties)) {
     return false;
   }
   return properties.vendorID != kIntelVendorId ||
-         std::find(std::begin(kHangingIntelIds), std::end(kHangingIntelIds),
-                   properties.deviceID) == std::end(kHangingIntelIds);
+         std::find(std::begin(kOtherHangingIntelIds),
+                   std::end(kOtherHangingIntelIds), properties.deviceID) ==
+             std::end(kOtherHangingIntelIds);
+}
+
+Etc2GpuDecodePolicy SelectEtc2GpuDecodePolicy(
+    const VkPhysicalDeviceProperties& properties, const char* value) {
+  if (!OnUnlessZero(value)) return Etc2GpuDecodePolicy::kDisabledByEnvironment;
+  // #28: GPU decode off avoided the reported Haswell device loss. This is
+  // a conservative compatibility fallback, not a proven driver fix.
+  // Exact "1" retains an explicit diagnostic opt-in; other GPUs are unchanged.
+  if (IsHaswellIntelGpu(properties) &&
+      (value == nullptr || std::strcmp(value, "1") != 0)) {
+    return Etc2GpuDecodePolicy::kHaswellCpuFallback;
+  }
+  return Etc2GpuDecodePolicy::kEnabled;
 }
 
 bool Etc2SupportAdvertised() {
