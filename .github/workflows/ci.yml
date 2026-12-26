@@ -52,7 +52,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  contracts-image:
+    if: github.repository == 'Orvii/ayaz'
+    uses: ./.github/workflows/ci-image.yml
+    with:
+      target: contracts
+      arch: x86_64
+      runner: ubuntu-24.04
+
+  native-image-x64:
+    uses: ./.github/workflows/ci-image.yml
+    with:
+      target: native
+      arch: x86_64
+      runner: ubuntu-26.04
+
+  native-image-arm64:
+    uses: ./.github/workflows/ci-image.yml
+    with:
+      target: native
+      arch: aarch64
+      runner: ubuntu-26.04-arm
+
   contracts:
+    needs: contracts-image
     name: Repository contracts
     if: github.repository == 'Orvii/ayaz'
     runs-on: ubuntu-24.04
@@ -65,26 +88,26 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Set dependency refresh epoch
-        id: package-epoch
-        shell: bash
-        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
-
-      - name: Build or restore contracts image
-        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
+      - name: Restore prepared contracts image
+        id: image-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          context: .
-          file: Dockerfile.ci
-          target: contracts
-          tags: ayaz-ci:contracts
-          load: true
-          pull: true
-          build-args: AYAZ_CI_PACKAGE_EPOCH=${{ steps.package-epoch.outputs.week }}
-          cache-from: type=gha,scope=ayaz-ci-contracts
-          cache-to: type=gha,scope=ayaz-ci-contracts,mode=min,ignore-error=true
+          path: .ci-build/docker-image.tar.zst
+          key: ${{ needs.contracts-image.outputs.key }}
+
+      - name: Load contracts image
+        shell: bash
+        env:
+          EPOCH: ${{ needs.contracts-image.outputs.epoch }}
+          CACHE_HIT: ${{ steps.image-cache.outputs.cache-hit }}
+        run: |
+          if [[ $CACHE_HIT == true && -f .ci-build/docker-image.tar.zst ]]; then
+            docker image load --input .ci-build/docker-image.tar.zst
+            rm .ci-build/docker-image.tar.zst
+          else
+            echo "::warning::Prepared image unavailable; building the exact dependency definition"
+            docker build --pull --target contracts --build-arg "AYAZ_CI_PACKAGE_EPOCH=$EPOCH" -t ayaz-ci:contracts -f Dockerfile.ci .
+          fi
 
       - name: Run repository contracts in the shared container
         shell: bash
@@ -105,6 +128,7 @@ jobs:
             .ci-build/**/contracts.log
 
   native-build:
+    needs: [native-image-x64, native-image-arm64]
     name: Native build (${{ matrix.arch }}, VR ${{ matrix.vr }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -139,27 +163,27 @@ jobs:
             ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-clang-thinlto-${{ hashFiles('Dockerfile.ci') }}-
             ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-clang-thinlto-
 
-      - name: Set dependency refresh epoch
-        id: package-epoch
-        shell: bash
-        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
-
-      - name: Build or restore native image
-        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
+      - name: Restore prepared native image
+        id: image-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          context: .
-          file: Dockerfile.ci
-          target: native
-          tags: ayaz-ci:native
-          load: true
-          pull: true
-          build-args: AYAZ_CI_PACKAGE_EPOCH=${{ steps.package-epoch.outputs.week }}
-          cache-from: type=gha,scope=ayaz-ci-native-${{ matrix.arch }}
-          # One writer per architecture; both VR configurations share the image.
-          cache-to: ${{ (matrix.arch == 'aarch64' || matrix.vr == 'OFF') && format('type=gha,scope=ayaz-ci-native-{0},mode=min,ignore-error=true', matrix.arch) || '' }}
+          path: .ci-build/docker-image.tar.zst
+          key: ${{ matrix.arch == 'x86_64' && needs.native-image-x64.outputs.key || needs.native-image-arm64.outputs.key }}
+
+      - name: Load native image
+        shell: bash
+        env:
+          EPOCH: ${{ matrix.arch == 'x86_64' && needs.native-image-x64.outputs.epoch || needs.native-image-arm64.outputs.epoch }}
+          CACHE_HIT: ${{ steps.image-cache.outputs.cache-hit }}
+        run: |
+          if [[ $CACHE_HIT == true && -f .ci-build/docker-image.tar.zst ]]; then
+            docker image load --input .ci-build/docker-image.tar.zst
+            rm .ci-build/docker-image.tar.zst
+          else
+            echo "::warning::Prepared image unavailable; building the exact dependency definition"
+            docker build --pull --target native --build-arg "AYAZ_CI_PACKAGE_EPOCH=$EPOCH" -t ayaz-ci:native -f Dockerfile.ci .
+          fi
+          test "$(docker image inspect --format '{{.Architecture}}' ayaz-ci:native)" = "$(case "$(uname -m)" in x86_64) echo amd64 ;; aarch64) echo arm64 ;; *) exit 1 ;; esac)"
 
       - name: Build and run the complete native suite in the shared container
         shell: bash

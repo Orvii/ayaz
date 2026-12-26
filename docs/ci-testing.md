@@ -81,13 +81,26 @@ CI uses stable build paths on fresh hosted runners and records the actual
 image ID and effective ThinLTO state. Below four available CPUs the suite
 runs the O3 fallback and reports it as such, not as ThinLTO coverage.
 
-Docker BuildKit layer caches are scoped by target and architecture, using
-[the GitHub Actions cache backend](https://docs.docker.com/build/cache/backends/gha/).
-One native job per architecture exports the common dependency image cache.
-The UTC week build argument refreshes apt dependencies weekly; a changed
-base image also invalidates layers. Cache eviction, cold starts and transfer
-costs still apply. The CI workflow passes available logical CPU count to
-build and test parallelism, while the local low-resource defaults remain.
+A separate reusable CI workflow prepares the complete dependency image
+once per target and architecture. It checks an exact archive cache key
+(Dockerfile, Docker ignore file, architecture, target and UTC week) without
+downloading the image. On a hit it does not invoke Docker build or Buildx.
+On a miss it builds and exports the image with
+[Docker layer caching](https://docs.docker.com/build/cache/backends/gha/)
+and saves a compressed archive before dependent test jobs start.
+The native x86_64 VR ON/OFF jobs use the same prepared archive. Test jobs
+load the image with `docker image load` and use the existing `--image`
+interface; they only build locally if the exact archive is unavailable
+(for example, cache eviction or a read-only cache token). The image key
+changes weekly to refresh packages, or when the image definition changes.
+Base-image updates are picked up at the next rebuild, not checked on
+every cache hit. Only dependency images, not project source or credentials,
+are cached. See [cache lookup semantics](https://github.com/actions/cache)
+and [Docker image load](https://docs.docker.com/reference/cli/docker/image/load/).
+Image archive transfer, storage, cache eviction and preparation-job
+scheduling costs still apply; measure these against the old path. The CI
+workflow passes available logical CPU count to build and test parallelism,
+while the local low-resource defaults remain.
 [ccache](https://ccache.dev/manual/latest.html) per-run statistics are
 published even on failed builds; its cache remains limited to 1 GiB.
 ThinLTO's linker cache is local to the build directory, not uploaded to
