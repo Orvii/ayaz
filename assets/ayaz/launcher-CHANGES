@@ -1,16 +1,25 @@
-Ayaz, Nightcap 0.6.1 için bağımsız bir Linux başlatıcısıdır.
-Kaynak proje https://github.com/CoderDayton/nightcap
+Ayaz was a standalone Linux launcher for Nightcap 0.6.1.
+Upstream project: https://github.com/CoderDayton/nightcap
 Copyright 2026 komaruworld
 Copyright 2026 CoderDayton and Nightcap contributors
 Apache License 2.0
 
-Yerel değişiklikler arasında Rust başlatıcısı, Türkçe Qt arayüzü, kare süresi
-raporları, FPS profilleri ve isteğe bağlı grafik FastFlag seçenekleri bulunur.
-Özel perf dalı Nightcap'in grafik, giriş ve pencere kodlarında değişiklikler içerir.
-Nightcap sekmesiyle Flatpak kurulumu, kararlı sürüm güncellemesi ve Nightcap giriş penceresine erişim eklendi.
-Ayaz sürümünde yerel uygulama simgesi, ayarlar ve bildirim metinleri değiştirildi. Asıl proje https://github.com/CoderDayton/nightcap
-Oyuncu ayarlarında yeni gezinme menüsü, Türkçe grafik seçenekleri ve Ayaz teması eklendi.
-Arama, Ctrl+K, altı hızlı erişim kısayolu, değiştirilen ayarları filtreleme ve Türkçe performans seçenekleri eklendi.
-Ayaz kendi Flatpak kimliğini (io.github.Orvii.Ayaz) kullanır; upstream Nightcap ile yan yana kurulabilir. Nightcap verilerini (oturum hariç) aktarma eklendi.
-Başlatıcı GNOME'da Zenity, araç yoksa terminal kullanır. Ölçüm geçmişi, iki kaydı karşılaştırma, profil dışa/içe aktarma ve upstream sürüm bildirimi eklendi.
-Yerel paket SHA256SUMS dosyasıyla doğrulanır. Sürümler GitHub Actions ile derlenir ve isteğe bağlı olarak GPG ile imzalanır.
+The changes included a Rust launcher, a Turkish Qt interface, frame-time
+reports, FPS profiles, and optional graphics FastFlags. The dedicated
+performance branch modified Nightcap's graphics, input, and windowing code.
+
+- The Nightcap tab added Flatpak installation, updates to the stable release,
+  and access to Nightcap's sign-in window.
+- Ayaz updated the app icon, settings, and notification text.
+- Player settings gained a new navigation menu, Turkish graphics options,
+  and an Ayaz theme.
+- Settings gained search (Ctrl+K), six quick-access shortcuts, a filter for
+  changed settings, and performance options in Turkish.
+- Ayaz used its own Flatpak ID (`io.github.Orvii.Ayaz`), so it could be
+  installed alongside upstream Nightcap. It could also import Nightcap data
+  without transferring the sign-in session.
+- The launcher used Zenity on GNOME and fell back to the terminal if Zenity
+  was unavailable. It added measurement history, comparison between two runs,
+  profile import and export, and upstream release notifications.
+- The local package was verified against `SHA256SUMS`. Releases were built by
+  GitHub Actions and could optionally be signed with GPG.
