@@ -2607,11 +2607,23 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     }
   }
 
+  VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+  bool vr_handled = false;
+  const auto vr_create_device =
+      State().vr_create_device.load(std::memory_order_acquire);
+  if (vr_create_device != nullptr) {
+    // The XR backend creates the device through xrCreateVulkanDeviceKHR and
+    // binds the OpenXR session to it; falling back afterwards would create a
+    // second, XR-incompatible device, so the hook result is final.
+    vr_handled = vr_create_device(physical_device, &host_info, allocator,
+                                  device, &result);
+  }
+
   const VkDeviceCreateInfo without_wave32 = host_info;
   mocktail::graphics::TextureWave32Request wave32_request;
   const char* gpu_decode = std::getenv("MOCKTAIL_ETC2_GPU_DECODE");
   const bool wave32_requested = etc2_emulated &&
-      State().vr_create_device.load(std::memory_order_acquire) == nullptr &&
+      !vr_handled &&
       mocktail::graphics::TextureWave32Requested(
           std::getenv("AYAZ_ETC2_WAVE_SIZE")) &&
       !(gpu_decode && std::strcmp(gpu_decode, "0") == 0);
@@ -2631,17 +2643,6 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     return key;
   };
 
-  VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-  bool vr_handled = false;
-  const auto vr_create_device =
-      State().vr_create_device.load(std::memory_order_acquire);
-  if (vr_create_device != nullptr) {
-    // The XR backend creates the device through xrCreateVulkanDeviceKHR and
-    // binds the OpenXR session to it; falling back afterwards would create a
-    // second, XR-incompatible device, so the hook result is final.
-    vr_handled = vr_create_device(physical_device, &host_info, allocator,
-                                  device, &result);
-  }
   std::string device_key;
   VkDevice kept = VK_NULL_HANDLE;
   VkInstance kept_parent = VK_NULL_HANDLE;
