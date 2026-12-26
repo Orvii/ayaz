@@ -642,7 +642,7 @@ const std::vector<SettingsPage>& SettingsPages() {
            {"Rendering",
             {
                 {"graphics.backend",
-                 "Grafik API’si",
+                 "Graphics backend",
                  "Choose OpenGL if Vulkan does not work.",
                  SettingKind::kChoice,
                  {
@@ -663,7 +663,7 @@ const std::vector<SettingsPage>& SettingsPages() {
                  SettingKind::kFrameRate,
                  {
                      {"", "Roblox"},
-                     {"display", "Ekrana uydur"},
+                     {"display", "Match display"},
                      {"unlimited", "Unlimited"},
                      {"custom", "Custom"},
                  },
@@ -1125,11 +1125,12 @@ const std::vector<SettingsPage>& SettingsPages() {
                  "auto", {}},
                 {"performance.engine_pump_rest",
                  "CPU waiting method",
-                 "Automatic follows CPU and governor policy. Active spinning may use more power. Requires a restart.",
+                 "Profile default sleeps in the streaming and maximum FPS profiles and is automatic otherwise. Automatic follows CPU and governor policy. Active spinning may use more power. Requires a restart.",
                  SettingKind::kChoice,
-                 {{"auto", "Automatic"}, {"sleep", "Sleep"}, {"tpause", "TPAUSE"},
+                 {{"", "Profile default"}, {"auto", "Automatic"},
+                  {"sleep", "Sleep"}, {"tpause", "TPAUSE"},
                   {"mwaitx", "MWAITX"}, {"spin", "Active spinning"}},
-                 "auto", {}},
+                 "", {}},
             }},
            {"CPU",
             {

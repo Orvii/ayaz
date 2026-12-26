@@ -13,7 +13,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr char kNightcap[] = "io.github.CoderDayton.nightcap.desktop";
+constexpr char kNightcap[] = "io.github.Orvii.Ayaz.desktop";
 constexpr char kOther[] = "other-launcher.desktop";
 constexpr const char* kTypes[] = {"x-scheme-handler/roblox",
                                   "x-scheme-handler/roblox-player"};
@@ -127,7 +127,7 @@ TEST_F(LinkHandlerTest, DoesNotAskWhenThereIsNothingToChange) {
   const fs::path marker =
       nightcap::ui::LinksAskedMarker(g_root / "nothing-to-change");
   EXPECT_FALSE(nightcap::ui::ShouldAskAboutLinks(marker, "missing.desktop"));
-  setenv("FLATPAK_ID", "io.github.CoderDayton.nightcap", 1);
+  setenv("FLATPAK_ID", "io.github.Orvii.Ayaz", 1);
   EXPECT_FALSE(nightcap::ui::ShouldAskAboutLinks(marker));
   unsetenv("FLATPAK_ID");
   ASSERT_TRUE(nightcap::ui::SetOpensRobloxLinks(true).ok());
@@ -139,7 +139,7 @@ TEST(LinkHandlerFlatpakTest, OnlyOutsideTheFlatpak) {
   if (fs::exists("/.flatpak-info")) GTEST_SKIP() << "running in a Flatpak";
   unsetenv("FLATPAK_ID");
   EXPECT_TRUE(nightcap::ui::CanChangeLinkHandler());
-  setenv("FLATPAK_ID", "io.github.CoderDayton.nightcap", 1);
+  setenv("FLATPAK_ID", "io.github.Orvii.Ayaz", 1);
   EXPECT_FALSE(nightcap::ui::CanChangeLinkHandler());
   unsetenv("FLATPAK_ID");
 }

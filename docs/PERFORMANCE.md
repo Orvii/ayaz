@@ -190,7 +190,7 @@ still encodes in the frames that load them, only cheaper. Those textures
 keep the fast encode for their life. The budget goes into debt for the fast
 cost, at most four bursts deep, so it refills within 0.64 s of a burst.
 `MOCKTAIL_ETC2_ENCODE_BUDGET=0`, or `graphics.smooth_texture_loading: false`
-(Smooth Texture Loading in Settings), turns the budget off and skips the
+(Smooth texture loading in Settings), turns the budget off and skips the
 startup measurement; the log then says `[vulkan] BC encode budget off`.
 
 The session log shows the measured speed once:
