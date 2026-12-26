@@ -240,7 +240,7 @@ not previews of the current UI.
 
 ## Building
 
-CI uses Ninja with VR disabled (`-DMOCKTAIL_ENABLE_VR=OFF`) and builds
+CI uses Ninja with both VR-enabled and VR-disabled configurations and builds
 `mocktail_settings` with the player. Rust, Cargo and PySide6 are not build
 requirements. Full C++ and integration test results come from CI.
 
