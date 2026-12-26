@@ -103,7 +103,7 @@ struct QuickSettingCandidate {
   // alone does not say it is the overlay's.
   std::string_view context;
   // Stable group identity, independent of translated display labels.
-  const SettingsGroup* group = nullptr;
+  const mocktail::ui::SettingsGroup* group = nullptr;
 };
 
 std::vector<QuickSettingCandidate> QuickSettingCandidates();
