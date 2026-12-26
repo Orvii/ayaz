@@ -1,5 +1,7 @@
 # Ayaz per-frame host fast paths
 
+> Historical benchmark numbers below refer to the original PR before native upstream integration. They are not measurements of the combined branch. See [integration notes](native-perf-integration.md).
+
 Base: 89567bf (PR #17 merged). Independent of graphics PR #19.
 No guest payload, client flags, anti-cheat, authentication, integrity,
 rendering rules or synchronization guarantees are changed.

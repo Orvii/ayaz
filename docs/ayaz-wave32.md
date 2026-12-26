@@ -1,19 +1,13 @@
 # Optional ETC2/EAC Wave32 decoding
 
-In the Ayaz launcher, open **Grafik ve CPU / Graphics and CPU** and enable
-**ETC2 GPU Wave32 (deneysel) / ETC2 GPU Wave32 (experimental)**.
-The default is off. The selection is saved in local launcher settings and
-exported in profiles as a boolean `texture_wave32`; old profiles default
-to off. The compatibility/upstream Nightcap profile ignores this option.
+> Historical benchmark numbers below refer to the original PR before native upstream integration. They are not measurements of the combined branch. See [integration notes](native-perf-integration.md).
 
-CLI (dry run does not launch the game):
-
-    nightcap-perf wave32-max --dry-run
-    nightcap-perf wave32-perf
-    nightcap-perf 'wave32-max-record@auto:native'
-
-For native developers, set `AYAZ_ETC2_WAVE_SIZE=32`; unset or `auto` uses
-the driver default. Applies to the next Player launch.
+In native **Performance** settings, select **ETC2 decode subgroup >
+Wave32**. The driver default is the default setting. The local preference
+is `performance.etc2_wave_size: 32`; native developers can override it with
+`AYAZ_ETC2_WAVE_SIZE=32` or `auto`. It takes effect on next launch.
+This integration conservatively excludes XR-managed devices and nested
+Vulkan callers from the optional request.
 
 ## Scope and hardware support
 

@@ -1,18 +1,13 @@
 # Local developer telemetry (V1)
 
-Enable **Geliştirici günlüğü (yerel) / Developer telemetry (local)** in the
-Ayaz panel, or prefix a normal local launcher mode with `dev-`:
+> Historical benchmark numbers below refer to the original PR before native upstream integration. They are not measurements of the combined branch. See [integration notes](native-perf-integration.md).
 
-    nightcap-perf dev-max
-    nightcap-perf 'dev-perf@auto:native'
-    nightcap-perf 'dev-cap-120' --dry-run
-
-The prefix can coexist with normal frame recording, Gamescope and login
-controls. It does not change graphics quality, frame cap, scheduling,
-game flags, synchronization or the Roblox payload. The compatibility
-(upstream Nightcap) profile cannot enable this feature. The UI checkbox
-starts unchecked; importing/exporting a profile cannot enable it silently.
-Native developers can set `AYAZ_DEVELOPER_TELEMETRY=1`.
+In the native settings window, choose **Performance > Local developer
+telemetry**. It is off by default. Explicitly enabling it saves a local
+preference for subsequent game launches; disable it to stop future captures.
+For a single native launch, set `AYAZ_DEVELOPER_TELEMETRY=1` (or `0` to override
+a saved opt-in). No game settings, guest payload or synchronization behavior
+is changed. Isolated update canaries do not start captures.
 
 ## Storage and privacy
 
@@ -25,7 +20,7 @@ The default Ayaz Flatpak location on the host is:
 
     ~/.var/app/io.github.Orvii.Ayaz/.local/state/mocktail/logs/telemetry/
 
-Use the panel's **Developer logs** button to open the folder. Each capture
+Open the directory with your file manager. Each capture
 is capped at 16 MiB, with a size-limit footer when space permits. Old files
 are not overwritten or automatically deleted; clean up old captures when
 appropriate. A capture contains one complete JSON object per line, flushed

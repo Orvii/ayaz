@@ -133,6 +133,11 @@ assets:
   # hand_pitch_offset: -20
 
 performance:
+  # Optional native performance controls; unset settings retain defaults.
+  # texture_quality: auto  # auto, quality, memory
+  # adaptive_texture_workers: false
+  # etc2_wave_size: auto    # auto or 32
+  # developer_telemetry: false  # explicit local capture on each launch
   # Boolean (default: false): size Roblox scheduler/render queues from every
   # physical CPU core. A place's Lua/main thread can still remain serial.
   multithreaded_rendering: false

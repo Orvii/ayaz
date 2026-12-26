@@ -1,5 +1,7 @@
 # Ayaz host memory and texture improvements
 
+> Historical benchmark numbers below refer to the original PR before native upstream integration. They are not measurements of the combined branch. See [integration notes](native-perf-integration.md).
+
 Base: `89567bf` (main after PR #17). Changes are confined to host
 Vulkan/CPU texture processing, diagnostics, and tests. No Roblox payload,
 authentication, integrity/anti-cheat code, game rules, or graphics quality
