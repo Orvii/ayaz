@@ -227,7 +227,6 @@ class RuntimeConfig {
   bool adaptive_texture_workers() const { return adaptive_texture_workers_; }
   bool developer_telemetry() const { return developer_telemetry_; }
   const std::string& etc2_wave_size() const { return etc2_wave_size_; }
-  const std::string& small_texture_upscale() const { return small_texture_upscale_; }
   const std::string& host_fps() const { return host_fps_; }
   const std::string& engine_pump_rest() const { return engine_pump_rest_; }
   const std::string& small_texture_upscale() const { return small_texture_upscale_; }
@@ -301,7 +300,6 @@ class RuntimeConfig {
   bool adaptive_texture_workers_ = false;
   bool developer_telemetry_ = false;
   std::string etc2_wave_size_ = "auto";
-  std::string small_texture_upscale_;
   std::string host_fps_ = "0";
   std::string engine_pump_rest_;
   std::string small_texture_upscale_;

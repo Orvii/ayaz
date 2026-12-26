@@ -33,16 +33,16 @@ staging, JNI, dispatch, telemetry and Wave32); 14 manual workloads were
 disabled. The real Vulkan Wave32-vs-CPU format test passed.
 Three offline telemetry summary tests passed. The generated shader check
 passed. These results do not establish game FPS or full CI success.
-The base #23 CI still has failures; do not merge this draft until the
-base blockers, complete CI, integrated validation and required independent
-reviewers are resolved.
+These initial checks were made before the later #23 fixes. Do not merge
+this draft until the current base, complete CI, integrated validation and
+required independent reviews are resolved.
 
 ### Integrated configuration checks
 
-All 80 runtime config tests now pass, including the retired texture-upscale
+On the initial integration snapshot, all 80 runtime config tests passed, including the retired texture-upscale
 compatibility case and the bootstrap/example consistency case. The native
-settings suite passes 77/79 tests, including the new Ayaz control mapping
-test; the two failures also occur in #23's current CI
+settings suite passed 77/79 tests, including the new Ayaz control mapping
+test; the two failures also occurred in the earlier #23 CI
 (`TheCustomizeSectionHoldsAppearanceAndFiles` and
 `TheLastPageIsAboutWithNightcapsOwnUpdates`). No existing test was disabled
 or weakened to make the stack pass.
@@ -75,3 +75,25 @@ and RGBA8 have small measured slowdowns; do not characterize every format
 as faster. No significance estimate is claimed. All seven decoded format
 outputs, including RGB8A1, matched the baseline and scalar fallback
 byte-for-byte (SHA-256 `41b24bfdb80ced0a814bf7836be4cf50a83ec7b5879f427b01c64e3fa2f89c23`).
+
+
+### Synchronization with #23 after the shared CI merge
+
+On 2026-12-26 the stack was synchronized to #23 commit
+`62f23165a9854a345c4ffcc0de7a505bb55306c0`, including #27's shared
+Docker CI environment. The previously rebased stack `ab37f1b` failed
+all three native build jobs because both branches defined the same
+`small_texture_upscale` accessor/member and environment mapping/export.
+The duplicate integration definitions were removed; the upstream
+single implementation retains unset defaults, profile budgets, and
+environment override precedence. The native opt-in controls remain.
+
+On the same Linux x86_64 host with GCC 16.2.1, Release, VR OFF,
+the runtime configuration suite passed **82/82** and the settings
+model suite passed **79/79**, including both upstream effective-profile
+regressions and the integration opt-in checks. Four shared CI launcher
+Python tests also passed. No existing test assertion was modified in
+this synchronization. The graphics and JNI source trees match the
+previously benchmarked integration snapshot. Those historical measurements
+were not rerun for this config-only fix. Full shared-container CI, real
+gameplay and platform/VR validation remain separate gates.

@@ -1512,10 +1512,6 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
       SetEnvironmentValue("AYAZ_DEVELOPER_TELEMETRY",
                           config.developer_telemetry() ? "1" : "0", error) &&
       SetEnvironmentValue("AYAZ_ETC2_WAVE_SIZE", config.etc2_wave_size(), error) &&
-      (config.small_texture_upscale().empty()
-           ? UnsetEnvironmentValue("MOCKTAIL_SMALL_TEXTURE_UPSCALE", error)
-           : SetEnvironmentValue("MOCKTAIL_SMALL_TEXTURE_UPSCALE",
-                                 config.small_texture_upscale(), error)) &&
       SetEnvironmentValue("NIGHTCAP_HOST_FPS", config.host_fps(), error) &&
       (config.engine_pump_rest().empty()
            ? UnsetEnvironmentValue("MOCKTAIL_ENGINE_PUMP_REST", error)

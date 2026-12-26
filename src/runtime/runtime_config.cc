@@ -461,8 +461,6 @@ RuntimeConfig RuntimeConfig::FromEnvironment(const Environment& environment) {
       environment.GetOr("AYAZ_DEVELOPER_TELEMETRY", "0") == "1";
   config.etc2_wave_size_ =
       environment.GetOr("AYAZ_ETC2_WAVE_SIZE", "auto") == "32" ? "32" : "auto";
-  config.small_texture_upscale_ =
-      environment.GetOr("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "");
   config.host_fps_ = environment.GetOr("NIGHTCAP_HOST_FPS", "0");
   config.engine_pump_rest_ = environment.GetOr("MOCKTAIL_ENGINE_PUMP_REST", "");
   config.small_texture_upscale_ = environment.GetOr("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "");
