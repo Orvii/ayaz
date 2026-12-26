@@ -1468,6 +1468,7 @@ mocktail_apply_compile_options(window_text_input_owner_test)
 
 add_executable(window_pointer_capture_owner_test
   window_pointer_capture_owner_test.cc
+  window_pointer_capture_deferred_test.cc
 )
 target_link_libraries(window_pointer_capture_owner_test PRIVATE
   mocktail_window

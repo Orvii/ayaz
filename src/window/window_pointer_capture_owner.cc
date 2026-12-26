@@ -424,7 +424,13 @@ bool WindowPointerCaptureOwner::Apply(bool capture, CursorShape cursor,
     }
     return true;
   }
-  backend_->Apply(false, CursorShape::kArrow, nullptr, false, restore_pointer);
+  // A pending surface commit is not a backend failure. Keep the last
+  // applied state so the next Pump retries the desired capture transition.
+  if (backend_->ApplyDeferred()) return true;
+  if (!backend_->Apply(false, CursorShape::kArrow, nullptr, false,
+                       restore_pointer) && backend_->ApplyDeferred()) {
+    return false;
+  }
   if (captured_) {
     capture_release_motion_pending_ = true;
     capture_release_ms_ = applied_ms;
@@ -495,6 +501,8 @@ bool SdlPointerCaptureBackend::Apply(bool relative_mode, CursorShape cursor,
                                      const CursorImagePtr& image,
                                      bool center_pointer,
                                      bool restore_pointer) {
+  const bool retry = apply_deferred_;
+  apply_deferred_ = false;
   auto* window = static_cast<SDL_Window*>(window_);
   if (window == nullptr) {
     return false;
@@ -510,8 +518,18 @@ bool SdlPointerCaptureBackend::Apply(bool relative_mode, CursorShape cursor,
   // window surface on Wayland compositors without wp_pointer_warp_v1.
   HostSurfaceCommitGate::MainThreadScope commit_scope(
       ProcessHostSurfaceCommitGate(),
-      wait_to_center ? kCenterWarpWait
-                     : HostSurfaceCommitGate::kMainThreadWait);
+      retry ? std::chrono::milliseconds(0)
+            : wait_to_center ? kCenterWarpWait
+                             : HostSurfaceCommitGate::kMainThreadWait);
+  if (!commit_scope.owns_lock() && ShowsCursorWhileCaptured()) {
+    // SDL's relative-mode transition can commit the same wl_surface as
+    // Vulkan. Do not interleave a pointer warp with an outstanding present.
+    // A compositor may withhold frames while unfocused; never wait again
+    // on every pump, and let the owner retry without resetting its state.
+    apply_deferred_ = true;
+    if (wait_to_center) center_wait_spent_ = true;
+    return false;
+  }
   // Read whenever relative mode or the cursor changes, so it is set first.
   SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_CURSOR_VISIBLE,
               relative_mode && cursor != CursorShape::kHidden ? "1" : "0");
@@ -522,8 +540,6 @@ bool SdlPointerCaptureBackend::Apply(bool relative_mode, CursorShape cursor,
       NightcapWaitForSurfaceCommits(
           window, std::chrono::duration_cast<std::chrono::milliseconds>(
                       wait_deadline - std::chrono::steady_clock::now()));
-    } else {
-      std::fprintf(stderr, "[cursor] centering without waiting: present stuck\n");
     }
   }
   if (relative_mode && !relative_mode_) {
