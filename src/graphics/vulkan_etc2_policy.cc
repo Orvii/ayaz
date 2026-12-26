@@ -162,6 +162,10 @@ bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties) {
              std::end(kOtherHangingIntelIds);
 }
 
+bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties) {
+  return !IsHaswellIntelGpu(properties);
+}
+
 Etc2GpuDecodePolicy SelectEtc2GpuDecodePolicy(
     const VkPhysicalDeviceProperties& properties, const char* value) {
   if (!OnUnlessZero(value)) return Etc2GpuDecodePolicy::kDisabledByEnvironment;

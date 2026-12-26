@@ -64,6 +64,10 @@ bool Etc2BcTranscodeEnabled(const char* value);
 // driver, are skipped with it, matched by PCI ID.
 bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties);
 
+// Haswell needs fresh host devices and swapchains across guest recreation.
+// Independent of the GPU decoder override.
+bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties);
+
 // Independent of the BC encoder policy: only Haswell defaults to CPU ETC2
 // decode (#28). "0" disables GPU decode everywhere; exact "1" explicitly
 // opts into the existing GPU decoder on Haswell for diagnostic use.

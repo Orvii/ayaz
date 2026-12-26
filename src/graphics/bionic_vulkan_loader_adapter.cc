@@ -311,6 +311,7 @@ struct AdapterState {
     VkDevice device = VK_NULL_HANDLE;
     std::string key;
     bool lost = false;
+    bool reuse_allowed = true;
     VkInstance instance = VK_NULL_HANDLE;
     bool has_allocator = false;
     VkAllocationCallbacks allocator{};
@@ -1871,13 +1872,13 @@ AdapterState::DeviceRecord TakeDeviceRecord(VkDevice device) {
 // Check before parking ETC2 resources. Unwrapped calls can also lose a
 // device, so an idle probe must succeed even if no wrapper observed the loss.
 bool CanKeepHostDevice(VkDevice device, AdapterState::DeviceRecord& record) {
-  if (record.lost || record.key.empty()) {
+  if (record.lost || (record.reuse_allowed && record.key.empty())) {
     return false;
   }
   {
     AdapterState& state = State();
     std::lock_guard<std::mutex> lock(state.mutex);
-    if (state.kept_device.Held() != VK_NULL_HANDLE) {
+    if (record.reuse_allowed && state.kept_device.Held() != VK_NULL_HANDLE) {
       return false;
     }
   }
@@ -1889,7 +1890,7 @@ bool CanKeepHostDevice(VkDevice device, AdapterState::DeviceRecord& record) {
     record.lost = true;
     Retirement().MarkDeviceLost(device);
   }
-  return idle == VK_SUCCESS;
+  return record.reuse_allowed && idle == VK_SUCCESS;
 }
 
 bool KeepHostDevice(VkDevice device, AdapterState::DeviceRecord record,
@@ -2678,7 +2679,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
           HostInstanceProc(instance, "vkEnumerateDeviceExtensionProperties")));
   // Also key the decoder policy when the guest already enabled the feature.
   // A parked decoder must never leak its policy into a different request.
+  const bool reuse_allowed =
+      mocktail::graphics::VulkanHostObjectReuseSupported(properties);
   auto make_device_key = [&] {
+    if (!reuse_allowed) return std::string{};
     auto key = mocktail::graphics::VulkanDeviceKey(physical_device, host_info);
     key.push_back(decode_wave32 ? '\1' : '\0');
     // Do not reuse a parked GPU decoder after switching to CPU decode.
@@ -2701,7 +2705,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     {
       AdapterState& state = State();
       std::lock_guard<std::mutex> lock(state.mutex);
-      kept = state.kept_device.Take(device_key);
+      if (reuse_allowed) kept = state.kept_device.Take(device_key);
       kept_parent = state.kept_device_instance;
       if (kept == VK_NULL_HANDLE) {
         stale = state.kept_device.Keep(VK_NULL_HANDLE, {});
@@ -2752,6 +2756,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     AdapterState::DeviceRecord record;
     record.device = *device;
     record.key = std::move(device_key);
+    record.reuse_allowed = reuse_allowed;
     if (kept != VK_NULL_HANDLE) {
       record.instance = kept_parent;
       record.has_allocator = reused_has_allocator;
@@ -2764,6 +2769,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
       }
     }
     state.device_records.push_back(std::move(record));
+  }
+  if (!reuse_allowed) {
+    std::fprintf(stderr, "  [vulkan] host VkDevice reuse off on Haswell (#28)\n");
   }
   RegisterHostDeviceDispatch(*device, physical_device,
                              host_get_device_proc_addr);
