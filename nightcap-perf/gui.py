@@ -92,6 +92,7 @@ CSV_FIELDS = [
     "package",
     "fps",
     "low",
+    "low_01",
     "p99",
     "jitter",
     "frames",
@@ -1768,6 +1769,8 @@ class Panel(QWidget):
             parts.append(f"{number(e['fps'])} FPS")
             if e.get("low") is not None:
                 parts.append(f"%1 {number(e['low'])}")
+            if e.get("low_01") is not None:
+                parts.append(f"0.1% low {number(e['low_01'])}")
             parts.append(f"P99 {number(e['p99'], 2)} ms")
         if e.get("ayaz_cpu") is not None:
             parts.append(f"CPU %{number(e['ayaz_cpu'], 0)}")

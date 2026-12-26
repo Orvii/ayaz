@@ -22,6 +22,7 @@ fn interval(s: &str) -> Option<f64> {
 pub struct Stats {
     pub fps: f64,
     pub low: Option<f64>,
+    pub low_01: Option<f64>,
     pub p99: f64,
     pub jitter: f64,
     pub count: usize,
@@ -37,6 +38,7 @@ fn stats(v: &mut [f64]) -> Option<Stats> {
     Some(Stats {
         fps: rate(v),
         low: (n >= 100).then(|| rate(slow)),
+        low_01: (n >= 1000).then(|| rate(&v[n - n.div_ceil(1000)..])),
         p99: v[(99 * n).div_ceil(100) - 1],
         jitter: v[(99 * n).div_ceil(100) - 1] - v[(n - 1) / 2],
         count: n,
@@ -116,7 +118,10 @@ fn read_stats(input: impl Read, live: bool) -> io::Result<(String, Stats)> {
         format!(
             "{} aralık • {:.1} FPS • En yavaş %1 {} • P99 {:.2} ms • P99−medyan {:.2} ms",
             s.count, s.fps, low, s.p99, s.jitter
-        ) + &analysis.report(),
+        ) + &s
+            .low_01
+            .map_or_else(String::new, |x| format!(" • 0.1% low {x:.1} FPS"))
+            + &analysis.report(),
         s,
     ))
 }
@@ -173,6 +178,14 @@ mod tests {
         assert!((s.fps - 200000. / 1040.).abs() < 1e-6);
         assert!(stats(&mut []).is_none());
         assert_eq!(stats(&mut [10.]).unwrap().low, None);
+    }
+    #[test]
+    fn extreme_tail_requires_enough_frames() {
+        assert_eq!(stats(&mut vec![10.; 999]).unwrap().low_01, None);
+        let mut frames = vec![10.; 2000];
+        frames[0] = 30.;
+        frames[1] = 50.;
+        assert_eq!(stats(&mut frames).unwrap().low_01, Some(25.));
     }
     #[test]
     fn native() {

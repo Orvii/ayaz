@@ -53,7 +53,7 @@ pub(super) fn record_json(m: &Measurement) -> String {
         concat!(
             r#"{{"ayaz_cpu":{},"discord_cpu":{},"openh264_cpu":{},"#,
             r#""top_thread":{},"busy_threads":{},"gpu_avg":{},"gpu_peak":{},"#,
-            r#""top_wait":{},"vram_pct":{},"fps":{},"low":{},"p99":{},"jitter":{},"frames":{}}}"#
+            r#""top_wait":{},"vram_pct":{},"fps":{},"low":{},"p99":{},"low_01":{},"jitter":{},"frames":{}}}"#
         ),
         num(m.scores[0]),
         num(m.scores[1]),
@@ -68,6 +68,7 @@ pub(super) fn record_json(m: &Measurement) -> String {
         num(f.map(|s| s.fps)),
         num(f.and_then(|s| s.low)),
         num(f.map(|s| s.p99)),
+        num(f.and_then(|s| s.low_01)),
         num(f.map(|s| s.jitter)),
         f.map_or_else(|| "null".into(), |s| s.count.to_string()),
     )
