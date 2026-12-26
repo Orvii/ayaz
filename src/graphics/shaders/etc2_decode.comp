@@ -51,14 +51,16 @@ void main() {
   }
 
   bool is_signed = job.format == kR11Signed || job.format == kRg11Signed;
+  EacBlock r_block = LoadEacBlock(word);
   if (rg) {
+    EacBlock g_block = LoadEacBlock(word + 2u);
     uint row_words = job.blocks_wide * 4u;
     for (uint y = 0u; y < 4u; ++y) {
       uint row = out_layer + (by * 4u + y) * row_words + bx * 4u;
       for (uint x = 0u; x < 4u; ++x) {
         int t = int(x * 4u + y);
-        uint r = EacValue(word, EacIndex(word, t), is_signed);
-        uint g = EacValue(word + 2u, EacIndex(word + 2u, t), is_signed);
+        uint r = EacValue(r_block, EacIndex(r_block, t), is_signed);
+        uint g = EacValue(g_block, EacIndex(g_block, t), is_signed);
         dst[row + x] = r | (g << 16u);
       }
     }
@@ -68,8 +70,8 @@ void main() {
   for (uint y = 0u; y < 4u; ++y) {
     uint row = out_layer + (by * 4u + y) * row_words + bx * 2u;
     for (uint x = 0u; x < 4u; x += 2u) {
-      uint a = EacValue(word, EacIndex(word, int(x * 4u + y)), is_signed);
-      uint b = EacValue(word, EacIndex(word, int((x + 1u) * 4u + y)), is_signed);
+      uint a = EacValue(r_block, EacIndex(r_block, int(x * 4u + y)), is_signed);
+      uint b = EacValue(r_block, EacIndex(r_block, int((x + 1u) * 4u + y)), is_signed);
       dst[row + x / 2u] = a | (b << 16u);
     }
   }

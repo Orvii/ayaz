@@ -969,11 +969,11 @@ void main() {
   bool is_signed = job.format == kR11Signed || job.format == kRg11Signed;
   uint channels = rg ? 2u : 1u;
   for (uint ch = 0u; ch < channels; ++ch) {
-    uint channel_word = word + ch * 2u;
+    EacBlock channel_block = LoadEacBlock(word + ch * 2u);
     int values[16];
     for (uint x = 0u; x < 4u; ++x) {
       for (uint y = 0u; y < 4u; ++y) {
-        uint v = EacValue(channel_word, EacIndex(channel_word, int(x * 4u + y)), is_signed);
+        uint v = EacValue(channel_block, EacIndex(channel_block, int(x * 4u + y)), is_signed);
         values[y * 4u + x] = is_signed && v >= 32768u ? int(v) - 65536 : int(v);
       }
     }

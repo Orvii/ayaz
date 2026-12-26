@@ -10,7 +10,7 @@ git -C "$repo" cat-file -e "$base^{commit}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 git -C "$repo" archive "$base" src/jnivm include third_party/jni \
-  src/graphics/etc2_decoder.cc src/graphics/texture-workers.h | tar -x -C "$work"
+  src/graphics | tar -x -C "$work"
 cxx=${CXX:-g++}
 common=(-std=c++17 -O3 -DNDEBUG -pthread)
 for name in before after; do
@@ -22,6 +22,9 @@ for name in before after; do
   "$cxx" "${common[@]}" -I"$tree/include" \
     "$tree/src/graphics/etc2_decoder.cc" \
     "$repo/tests/perf/etc2_differential.cc" -o "$out/diff-$name"
+  "$cxx" "${common[@]}" -I"$tree/include" \
+    "$tree/src/graphics/etc2_decoder.cc" \
+    "$repo/tests/perf/etc2_format_benchmark.cc" -o "$out/format-$name"
   "$cxx" "${common[@]}" -fno-exceptions -I"$tree/include" \
     -I"$tree/third_party/jni/include" \
     "$tree/src/jnivm/jnivm.cc" "$tree/src/jnivm/jni_references.cc" \
@@ -31,7 +34,7 @@ for name in before after; do
 done
 "$out/diff-before" | sha256sum > "$out/hash-before"
 "$out/diff-after" | sha256sum > "$out/hash-after"
-AYAZ_ETC2_SCALAR_ALPHA=1 "$out/diff-after" | sha256sum > "$out/hash-fallback"
+AYAZ_ETC2_BASELINE_RGB=1 AYAZ_ETC2_SCALAR_ALPHA=1 "$out/diff-after" | sha256sum > "$out/hash-fallback"
 cmp "$out/hash-before" "$out/hash-after"
 cmp "$out/hash-before" "$out/hash-fallback"
 for i in 0 1 2 3 4; do
@@ -39,6 +42,7 @@ for i in 0 1 2 3 4; do
   if ((i % 2)); then order=(after before); fi
   for name in "${order[@]}"; do
     "$out/decoder-$name" > "$out/decoder-$name-$i.csv"
+    "$out/format-$name" > "$out/format-$name-$i.csv"
     if ((i < 3)); then
       "$out/jni-$name" --profile ingame --frames 20000 --repeat 5 \
         --json "$out/jni-$name-$i.json" > "$out/jni-$name-$i.txt"
