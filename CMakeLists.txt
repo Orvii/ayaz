@@ -311,6 +311,7 @@ add_library(mocktail_runtime STATIC
   src/runtime/linuxulator_alsa.cc
   src/runtime/linuxulator_home.cc
   src/runtime/device_profile.cc
+  src/runtime/developer_telemetry.cc
   src/runtime/engine_pump_rest.cc
   src/runtime/environment.cc
   src/runtime/external_launch_broker.cc
@@ -388,7 +389,7 @@ target_compile_definitions(mocktail_runtime PRIVATE
   "MOCKTAIL_DISCORD_APPLICATION_ID=\"${MOCKTAIL_DISCORD_APPLICATION_ID}\""
   "MOCKTAIL_INSTALL_LIBDIR=\"${CMAKE_INSTALL_LIBDIR}\""
 )
-set_property(SOURCE src/runtime/session_log.cc APPEND PROPERTY
+set_property(SOURCE src/runtime/session_log.cc src/runtime/developer_telemetry.cc APPEND PROPERTY
   COMPILE_DEFINITIONS
   "MOCKTAIL_PROJECT_VERSION=\"${PROJECT_VERSION}\""
   "MOCKTAIL_BUILD_GIT_COMMIT=\"${MOCKTAIL_BUILD_GIT_COMMIT}\""

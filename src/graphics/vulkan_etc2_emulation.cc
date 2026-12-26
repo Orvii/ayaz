@@ -1,4 +1,5 @@
 #include "mocktail/graphics/vulkan_etc2_emulation.h"
+#include "developer-telemetry.h"
 
 #include "vulkan_etc2_policy.h"
 #include "mocktail/graphics/bc_decoder.h"
@@ -202,6 +203,19 @@ std::string TakeEncodeLog(EncodeStats* stats, std::uint64_t now) {
   std::snprintf(part, sizeof(part), " est %.1f ms GPU (upscale %.1f ms)\n",
                 stats->estimated_ns / 1e6, stats->upscale_ns / 1e6);
   line += part;
+  if (auto* counters = telemetry::AdapterCounters();
+      counters && counters->active.load(std::memory_order_relaxed)) {
+    for (std::uint32_t kind = 0; kind < 2; ++kind) {
+      std::uint64_t total = 0;
+      for (auto count : stats->by_size[kind]) total += count;
+      (kind == 0 ? counters->bc_transcodes : counters->bc_upscales)
+          .fetch_add(total, std::memory_order_relaxed);
+    }
+    counters->bc_fast.fetch_add(stats->fast, std::memory_order_relaxed);
+    counters->bc_estimated_ns.fetch_add(
+        static_cast<std::uint64_t>(std::max(0.0, stats->estimated_ns)),
+        std::memory_order_relaxed);
+  }
   *stats = {};
   stats->since_ns = now;
   return line;
@@ -1449,11 +1463,14 @@ struct VulkanEtc2Emulation::State {
                                                 std::memory_order_relaxed)) {
       return;
     }
+    const auto remaps = remapped_barriers.exchange(0, std::memory_order_relaxed);
+    if (auto* counters = telemetry::AdapterCounters();
+        counters && counters->active.load(std::memory_order_relaxed))
+      counters->barrier_remaps.fetch_add(remaps, std::memory_order_relaxed);
     std::fprintf(stderr,
                  "  [vulkan] %llu barriers on upscaled images remapped over "
                  "%.1f s\n",
-                 static_cast<unsigned long long>(remapped_barriers.exchange(
-                     0, std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(remaps),
                  static_cast<double>(now - since) / 1e9);
   }
 
@@ -1870,6 +1887,17 @@ struct VulkanEtc2Emulation::State {
       if (record.asked_scale > 1) {
         ++at_scale[std::min<std::uint32_t>(3, TopLevelCount(record.scale))];
       }
+    }
+    if (auto* counters = telemetry::AdapterCounters();
+        counters && counters->active.load(std::memory_order_relaxed)) {
+      counters->texture_gpu_bytes.store(texture_bytes.decoded, std::memory_order_relaxed);
+      counters->texture_upscaled_bytes.store(upscaled_bytes, std::memory_order_relaxed);
+      counters->texture_cpu_bytes.store(kept, std::memory_order_relaxed);
+      counters->texture_budget_bytes.store(upscale_budget, std::memory_order_relaxed);
+      counters->texture_free_bytes.store(video_free, std::memory_order_relaxed);
+      counters->texture_free_known.store(video_free_known, std::memory_order_relaxed);
+      counters->texture_stats_at_ns.store(now, std::memory_order_relaxed);
+      counters->texture_memory_known.store(true, std::memory_order_release);
     }
     std::string budget;
     if (upscale_budget != 0) {
@@ -3430,6 +3458,8 @@ struct VulkanEtc2Emulation::State {
     std::int64_t compressed_bytes = 0;
     std::int64_t decoded_bytes = 0;
     std::int64_t recorded_buffers = 0;
+    auto* counters = telemetry::AdapterCounters();
+    const bool dev_record = counters && counters->active.load(std::memory_order_relaxed);
     const auto queue_record = queue_families.find(queue);
     const auto add = [&](CommandRecord& record) {
       cpu_work |= !record.uploads.empty() || !record.block_copies.empty();
@@ -3438,7 +3468,7 @@ struct VulkanEtc2Emulation::State {
         LogFailure("GPU-decoded upload submitted to an unknown queue");
         return;
       }
-      if (trace != nullptr) {
+      if (trace != nullptr || dev_record) {
         for (const GpuUpload& upload : record.gpu_uploads) {
           ++uploads;
           compressed_bytes += static_cast<std::int64_t>(upload.source_span);
@@ -3474,6 +3504,12 @@ struct VulkanEtc2Emulation::State {
         const auto child = commands.find(secondary);
         if (child != commands.end()) add(child->second);
       }
+    }
+    if (dev_record && uploads > 0) {
+      counters->gpu_upload_attempts.fetch_add(uploads, std::memory_order_relaxed);
+      counters->gpu_source_span_bytes.fetch_add(compressed_bytes, std::memory_order_relaxed);
+      counters->gpu_output_bytes.fetch_add(decoded_bytes, std::memory_order_relaxed);
+      counters->gpu_command_record_attempts.fetch_add(recorded_buffers, std::memory_order_relaxed);
     }
     if (trace != nullptr && uploads > 0) {
       trace->Slice("etc2 gpu decode", "texture", start_ns, TraceClockNanos(),
@@ -3766,6 +3802,18 @@ struct VulkanEtc2Emulation::State {
                      const std::uint8_t* source_base, std::uint8_t* decoded_base,
                      const std::vector<BlockCopy>& block_copies) {
     profile::Scope texture(profile::Area::Texture);
+    auto* counters = telemetry::AdapterCounters();
+    telemetry::Timer<telemetry::Metric::Decode, 1> telemetry_decode(counters);
+    if (counters && counters->active.load(std::memory_order_relaxed)) {
+      std::uint64_t compressed = 0, decoded = 0;
+      for (const auto& upload : uploads) {
+        compressed += upload.compressed;
+        decoded += upload.decoded;
+      }
+      counters->texture_uploads.fetch_add(uploads.size(), std::memory_order_relaxed);
+      counters->compressed_bytes.fetch_add(compressed, std::memory_order_relaxed);
+      counters->decoded_bytes.fetch_add(decoded, std::memory_order_relaxed);
+    }
     std::vector<EtcDecodeJob> jobs;
     jobs.reserve(uploads.size());
     std::vector<EmitJob> emit_jobs;
