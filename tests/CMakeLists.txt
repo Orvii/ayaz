@@ -2182,7 +2182,17 @@ add_test(
 )
 
 # Ayaz ships only its Flatpak and launcher archive, so the upstream
-# AppImage/deb/rpm/AUR contract (native_packaging_test.sh) is not run.
+# Until Ayaz publishes releases, no updater command may reach upstream's.
+add_test(NAME OwnReleaseUpdatesOff.StatusOffersNothing
+  COMMAND mocktail_updater nightcap status --force)
+set_tests_properties(OwnReleaseUpdatesOff.StatusOffersNothing PROPERTIES
+  PASS_REGULAR_EXPRESSION "\"latest\":null.*\"newer\":false.*no published releases")
+add_test(NAME OwnReleaseUpdatesOff.InstallRefuses
+  COMMAND mocktail_updater nightcap install)
+set_tests_properties(OwnReleaseUpdatesOff.InstallRefuses PROPERTIES
+  PASS_REGULAR_EXPRESSION "Ayaz has no published releases yet")
+
+# The deb/Arch package contract (native_packaging_test.sh) is not run.
 
 if(MOCKTAIL_BUILD_FREEBSD_SOCKET_HELPER)
 add_test(

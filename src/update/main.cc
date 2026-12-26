@@ -163,7 +163,14 @@ void Usage(std::ostream& output) {
             "  nightcap auto\n";
 }
 
-// Nightcap's own updates; the Roblox commands above never touch it.
+// Ayaz has published no release yet, and the release URLs and signing key below
+// still belong to upstream Nightcap, whose AppImage would replace Ayaz. Turn
+// this on together with Ayaz's own release URLs and key.
+constexpr bool kOwnReleasesPublished = false;
+constexpr char kNoOwnReleases[] =
+    "Ayaz has no published releases yet, so it does not check for updates.";
+
+// The app's own updates; the Roblox commands above never touch it.
 int NightcapCommand(const mocktail::update::UpdatePaths& paths, int argc,
                     char** argv) {
   if (argc < 3) {
@@ -171,6 +178,20 @@ int NightcapCommand(const mocktail::update::UpdatePaths& paths, int argc,
     return 2;
   }
   const std::string_view action = argv[2];
+  if (!kOwnReleasesPublished) {
+    if (action == "status") {
+      mocktail::update::NightcapStatus status;
+      status.installed = MOCKTAIL_PROJECT_VERSION;
+      status.note = kNoOwnReleases;
+      std::cout << status.ToJson() << '\n';
+      return 0;
+    }
+    if (action == "auto") return 0;
+    if (action == "install") {
+      std::cerr << "[native-updater] " << kNoOwnReleases << '\n';
+      return 1;
+    }
+  }
   const auto environment = mocktail::update::SystemNightcapUpdaterEnvironment(
       paths.data_root, paths.cache_root, MOCKTAIL_PROJECT_VERSION,
       kNightcapReleasePublicKey);

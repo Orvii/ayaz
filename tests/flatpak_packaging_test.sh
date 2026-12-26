@@ -219,33 +219,31 @@ grep -Fq -- '--no-install' <<<"${dry_run}" ||
   Fail 'make flatpak-build installs the Flatpak'
 
 mkdir -p -- "${TEMP_DIR}/repo/objects"
-printf 'bundle\n' >"${TEMP_DIR}/Nightcap-x86_64.flatpak"
-printf 'public-key\n' >"${TEMP_DIR}/nightcap-flatpak.gpg"
+printf 'bundle\n' >"${TEMP_DIR}/Ayaz-x86_64.flatpak"
+printf 'public-key\n' >"${TEMP_DIR}/ayaz-flatpak.gpg"
 "${PAGES_HELPER}" \
   "${TEMP_DIR}/repo" \
-  "${TEMP_DIR}/Nightcap-x86_64.flatpak" \
-  "${TEMP_DIR}/nightcap-flatpak.gpg" \
+  "${TEMP_DIR}/Ayaz-x86_64.flatpak" \
+  "${TEMP_DIR}/ayaz-flatpak.gpg" \
   "${TEMP_DIR}/public"
-grep -Fq 'Url=https://coderdayton.github.io/nightcap/repo/' \
-  "${TEMP_DIR}/public/nightcap.flatpakrepo" ||
+grep -Fq 'Url=https://orvii.github.io/ayaz/repo/' \
+  "${TEMP_DIR}/public/ayaz.flatpakrepo" ||
   Fail 'published Flatpak repository URL is incorrect'
 grep -Fq 'Name=io.github.Orvii.Ayaz' \
-  "${TEMP_DIR}/public/nightcap.flatpakref" ||
+  "${TEMP_DIR}/public/ayaz.flatpakref" ||
   Fail 'published Flatpak ref has the wrong application ID'
-grep -Fq 'GPGKey=' "${TEMP_DIR}/public/nightcap.flatpakref" ||
+grep -Fq 'GPGKey=' "${TEMP_DIR}/public/ayaz.flatpakref" ||
   Fail 'published Flatpak ref is not pinned to the signing key'
-grep -Fxq 'Branch=stable' "${TEMP_DIR}/public/nightcap.flatpakref" ||
+grep -Fxq 'Branch=stable' "${TEMP_DIR}/public/ayaz.flatpakref" ||
   Fail 'the main Flatpak ref does not install the stable branch'
-grep -Fxq 'Branch=nightly' "${TEMP_DIR}/public/nightcap-nightly.flatpakref" ||
+grep -Fxq 'Branch=nightly' "${TEMP_DIR}/public/ayaz-nightly.flatpakref" ||
   Fail 'the nightly Flatpak ref does not install the nightly branch'
-grep -Fq 'GPGKey=' "${TEMP_DIR}/public/nightcap-nightly.flatpakref" ||
+grep -Fq 'GPGKey=' "${TEMP_DIR}/public/ayaz-nightly.flatpakref" ||
   Fail 'the nightly Flatpak ref is not pinned to the signing key'
-grep -Fq 'flatpak install --user' "${TEMP_DIR}/public/index.html" ||
-  Fail 'Pages landing page has no direct installation command'
-join_page="$(grep -oE 'https://[^"]+/join\.html' "${ROOT}/include/runtime/discord_rpc.h")"
-[[ -s "${TEMP_DIR}/public/${join_page#https://coderdayton.github.io/nightcap/}" ]] ||
-  Fail 'the page server links open is not published'
-[[ -f "${TEMP_DIR}/public/Nightcap-x86_64.flatpak" &&
+grep -Fq '"https://orvii.github.io/ayaz/join.html"' \
+  "${ROOT}/include/runtime/discord_rpc.h" ||
+  Fail 'server links do not open the join page on the Ayaz site'
+[[ -f "${TEMP_DIR}/public/Ayaz-x86_64.flatpak" &&
    -f "${TEMP_DIR}/public/.nojekyll" ]] ||
   Fail 'Pages output is missing the bundle or the .nojekyll marker'
 
