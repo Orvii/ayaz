@@ -457,6 +457,27 @@ TEST_F(SettingsModelTest, AyazPerformanceValuesReachThePlayer) {
   EXPECT_EQ(loaded.config.engine_pump_rest(), "sleep");
 }
 
+// Unset follows the profile, so Automatic must be a saved choice of its own.
+TEST_F(SettingsModelTest, AutomaticCpuWaitingOverridesTheProfile) {
+  SettingsDocument document(file_);
+  std::string error;
+  ASSERT_TRUE(document.Load(&error)) << error;
+  ASSERT_TRUE(document.Set("performance.profile", "max", &error)) << error;
+  const Setting& rest = Find("performance.engine_pump_rest");
+  EXPECT_EQ(rest.choices[ChoiceIndex(rest, document.Value(rest.key))].label,
+            "Profile default");
+  auto loaded = LoadFile();
+  ASSERT_TRUE(loaded) << loaded.error;
+  EXPECT_EQ(loaded.config.engine_pump_rest(), "sleep");
+
+  ASSERT_TRUE(document.Set(rest.key, "auto", &error)) << error;
+  EXPECT_EQ(rest.choices[ChoiceIndex(rest, document.Value(rest.key))].label,
+            "Automatic");
+  loaded = LoadFile();
+  ASSERT_TRUE(loaded) << loaded.error;
+  EXPECT_EQ(loaded.config.engine_pump_rest(), "");
+}
+
 TEST_F(SettingsModelTest, SavedValuesReachTheLoadedConfig) {
   SettingsDocument document(file_);
   std::string error;
