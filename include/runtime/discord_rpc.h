@@ -25,9 +25,9 @@ struct DiscordRpcActivity {
   std::string button_url;
 };
 
-// site/join.html: opens the place and server after its '#' as a roblox:// link.
+// join.html on the gh-pages branch: opens the place and server after its '#' as a roblox:// link.
 inline constexpr char kDiscordJoinPage[] =
-    "https://coderdayton.github.io/nightcap/join.html";
+    "https://orvii.github.io/ayaz/join.html";
 
 bool IsPublicDiscordJoin(const RobloxExperienceLaunchRequest& request);
 std::string BuildDiscordJoinUrl(const RobloxExperienceLaunchRequest& request);

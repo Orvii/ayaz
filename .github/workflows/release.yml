@@ -30,6 +30,14 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
+      - name: Check the published join page
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # Server links in the app open this page; it is deployed from gh-pages.
+          page="$(curl -fsSL --retry 3 --max-time 30 https://orvii.github.io/ayaz/join.html)"
+          grep -Fq 'roblox://experiences/start?placeId=' <<<"$page"
+
       - name: Install Flatpak builder
         shell: bash
         run: |

@@ -1553,8 +1553,7 @@ const std::vector<SettingsPage>& SettingsPages() {
                  {}},
                 {"updates.nightcap",
                  "Install updates",
-                 "Automatic updates an AppImage by itself. Off never checks "
-                 "GitHub.",
+                 "Has no effect: Ayaz does not update itself yet.",
                  SettingKind::kChoice,
                  {
                      {"auto", "Automatic"},

@@ -185,7 +185,7 @@ TEST(ServerListTest, RejoinLinksRepeatWhatTheJoinUsed) {
 
 TEST(ServerListTest, InviteLinksNeverCarryAnAccessCode) {
   EXPECT_EQ(InviteLink(Server(42, kJob)),
-            std::string("https://coderdayton.github.io/nightcap/join.html"
+            std::string("https://orvii.github.io/ayaz/join.html"
                         "#placeId=42&gameInstanceId=") +
                 kJob);
   EXPECT_EQ(InviteLink(Server(42, "")), "");
