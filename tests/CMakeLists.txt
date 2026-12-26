@@ -1325,15 +1325,10 @@ add_executable(vulkan_etc2_emulation_test
   etc2_submit_failure_test.cc
   etc2_gpu_decode_session_test.cc
   etc2_gpu_decode_loss_test.cc
-  vulkan_haswell_reuse_policy_test.cc
-  etc2_async_decode_policy_test.cc
-  vulkan_text_overlay_policy_test.cc
+  vulkan_haswell_policy_test.cc
   etc2_device_recreation_test.cc
-  etc2_cpu_upload_failure_test.cc
-  etc2_upload_bounds_test.cc
-  etc2_buffer_bounds_test.cc
+  etc2_upload_validation_test.cc
   etc2_checked_sizes_test.cc
-  etc2_upload_subresource_test.cc
   etc2_barrier_bounds_test.cc
   vulkan_etc2_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc

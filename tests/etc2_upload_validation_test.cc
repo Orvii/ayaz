@@ -19,6 +19,7 @@ const auto kStagingMemory = Handle<VkDeviceMemory>(0x104);
 const auto kCommand = Handle<VkCommandBuffer>(0x105);
 std::array<unsigned char, 4096> source_bytes{}, staging{};
 unsigned source_maps = 0;
+VkResult source_map_result = VK_SUCCESS;
 std::vector<VkBufferImageCopy> recorded_copies;
 
 VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice, const VkImageCreateInfo*,
@@ -26,9 +27,9 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice, const VkImageCreateInfo*,
   *out = Handle<VkImage>(0x107);
   return VK_SUCCESS;
 }
-VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice, const VkBufferCreateInfo*,
+VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice, const VkBufferCreateInfo* info,
     const VkAllocationCallbacks*, VkBuffer* out) {
-  *out = Handle<VkBuffer>(0x108);
+  *out = info->size == 4096 ? Handle<VkBuffer>(0x108) : kSource;
   return VK_SUCCESS;
 }
 VKAPI_ATTR void VKAPI_CALL Requirements(VkDevice, VkBuffer,
@@ -46,6 +47,7 @@ VKAPI_ATTR VkResult VKAPI_CALL Map(VkDevice, VkDeviceMemory mem,
     VkDeviceSize offset, VkDeviceSize, VkMemoryMapFlags, void** out) {
   if (mem == kMemory) {
     ++source_maps;
+    if (source_map_result != VK_SUCCESS) return source_map_result;
     *out = source_bytes.data() + offset;
   } else {
     *out = staging.data() + offset;
@@ -77,19 +79,23 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL Get(VkDevice, const char* name) {
   return nullptr;
 }
 void Register(VulkanEtc2Emulation& emulation) {
+  source_map_result = VK_SUCCESS;
+  source_maps = 0;
+  recorded_copies.clear();
   VkPhysicalDeviceMemoryProperties memory{};
   memory.memoryTypeCount = 1;
   memory.memoryTypes[0].propertyFlags =
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   emulation.RegisterDevice(kDevice, kPhysical, true, memory, Get);
 }
-void Record(VulkanEtc2Emulation& emulation, VkBufferImageCopy region) {
+void Record(VulkanEtc2Emulation& emulation, VkBufferImageCopy region,
+            uint32_t mips = 3, uint32_t layers = 2) {
   VkImageCreateInfo info{};
   info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   info.format = VK_FORMAT_EAC_R11_UNORM_BLOCK;
   info.extent = {4, 4, 1};
-  info.mipLevels = 3;
-  info.arrayLayers = 2;
+  info.mipLevels = mips;
+  info.arrayLayers = layers;
   info.imageType = VK_IMAGE_TYPE_2D;
   VkImage image = VK_NULL_HANDLE;
   ASSERT_EQ(emulation.CreateImage(kDevice, &info, nullptr, &image), VK_SUCCESS);
@@ -104,6 +110,134 @@ void Track(VulkanEtc2Emulation& emulation, VkDeviceSize size) {
   info.allocationSize = size;
   info.memoryTypeIndex = 0;
   emulation.TrackAllocation(kDevice, &info, kMemory);
+}
+
+void Record(VulkanEtc2Emulation& emulation, VkDeviceSize offset = 0) {
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageExtent = {4, 4, 1};
+  region.bufferOffset = offset;
+  Record(emulation, region, 1, 1);
+}
+
+void MakeBuffer(VulkanEtc2Emulation& emulation, VkDeviceSize size) {
+  VkBufferCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  info.size = size;
+  info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  VkBuffer buffer = VK_NULL_HANDLE;
+  ASSERT_EQ(emulation.CreateBuffer(kDevice, &info, nullptr, &buffer), VK_SUCCESS);
+  ASSERT_EQ(buffer, kSource);
+  ASSERT_EQ(emulation.BindBufferMemory(kDevice, buffer, kMemory, 0), VK_SUCCESS);
+}
+TEST(Etc2CpuUploadFailureTest, MissingBindingRejectsPreparation) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  Register(emulation);
+  Record(emulation);
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_ERROR_UNKNOWN);
+  emulation.DestroyDevice(kDevice);
+}
+
+TEST(Etc2CpuUploadFailureTest, OutsideMappingRejectsPreparation) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  Register(emulation);
+  source_map_result = VK_SUCCESS;
+  ASSERT_EQ(emulation.BindBufferMemory(kDevice, kSource, kMemory, 16), VK_SUCCESS);
+  void* mapped = nullptr;
+  ASSERT_EQ(emulation.MapMemory(kDevice, kMemory, 0, 8, 0, &mapped), VK_SUCCESS);
+  Record(emulation);
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_ERROR_UNKNOWN);
+  emulation.DestroyDevice(kDevice);
+}
+
+TEST(Etc2CpuUploadFailureTest, MappingFailureReturnsSubmitErrorAndAllowsRetry) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  Register(emulation);
+  ASSERT_EQ(emulation.BindBufferMemory(kDevice, kSource, kMemory, 0), VK_SUCCESS);
+  Record(emulation);
+  source_map_result = VK_ERROR_MEMORY_MAP_FAILED;
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status,
+            VK_ERROR_UNKNOWN);
+  source_map_result = VK_ERROR_OUT_OF_HOST_MEMORY;
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status,
+            VK_ERROR_OUT_OF_HOST_MEMORY);
+  source_map_result = VK_ERROR_DEVICE_LOST;
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status,
+            VK_ERROR_DEVICE_LOST);
+  source_map_result = VK_SUCCESS;
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_SUCCESS);
+  emulation.DestroyDevice(kDevice);
+}
+
+TEST(Etc2UploadBoundsTest, WholeSizeMapRespectsAllocationEnd) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  Register(emulation);
+  Track(emulation, 24);
+  ASSERT_EQ(emulation.BindBufferMemory(kDevice, kSource, kMemory, 16), VK_SUCCESS);
+  void* mapped = nullptr;
+  ASSERT_EQ(emulation.MapMemory(kDevice, kMemory, 0, VK_WHOLE_SIZE, 0, &mapped),
+            VK_SUCCESS);
+  Record(emulation);
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_SUCCESS);
+  emulation.ReleaseCommandBuffer(kCommand);
+  Record(emulation, 8);
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_ERROR_UNKNOWN);
+  emulation.DestroyDevice(kDevice);
+}
+
+TEST(Etc2UploadBoundsTest, OutOfAllocationNeverTemporarilyMaps) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  Register(emulation);
+  Track(emulation, 23);
+  ASSERT_EQ(emulation.BindBufferMemory(kDevice, kSource, kMemory, 16), VK_SUCCESS);
+  Record(emulation);
+  source_maps = 0;
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_ERROR_UNKNOWN);
+  EXPECT_EQ(source_maps, 0u);
+  emulation.DestroyDevice(kDevice);
+}
+
+TEST(Etc2UploadBoundsTest, RejectsOffsetAndSpanOverflowWithoutMapping) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  Register(emulation);
+  const auto max = std::numeric_limits<VkDeviceSize>::max();
+  ASSERT_EQ(emulation.BindBufferMemory(kDevice, kSource, kMemory, max - 3),
+            VK_SUCCESS);
+  for (auto offset : {VkDeviceSize{0}, VkDeviceSize{8}}) {
+    Record(emulation, offset);
+    source_maps = 0;
+    EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status,
+              VK_ERROR_UNKNOWN);
+    EXPECT_EQ(source_maps, 0u);
+    emulation.ReleaseCommandBuffer(kCommand);
+  }
+  emulation.DestroyDevice(kDevice);
+}
+
+TEST(Etc2BufferBoundsTest, RejectsReadPastBufferInsideAllocation) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  Register(emulation);
+  Track(emulation, 128);
+  MakeBuffer(emulation, 16);
+  Record(emulation, 8);
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_SUCCESS);
+  emulation.ReleaseCommandBuffer(kCommand);
+  Record(emulation, 16);
+  source_maps = 0;
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_ERROR_UNKNOWN);
+  EXPECT_EQ(source_maps, 0u);
+  emulation.DestroyDevice(kDevice);
+}
+TEST(Etc2BufferBoundsTest, RecreatedBufferUsesNewSize) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  Register(emulation);
+  Track(emulation, 128);
+  MakeBuffer(emulation, 8);
+  emulation.DestroyBuffer(kDevice, kSource, nullptr);
+  MakeBuffer(emulation, 16);
+  Record(emulation, 8);
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_SUCCESS);
+  emulation.DestroyDevice(kDevice);
 }
 
 TEST(Etc2UploadSubresourceTest, RejectsInvalidMipLayerAndOffsetBeforeCopy) {
@@ -151,5 +285,6 @@ TEST(Etc2UploadSubresourceTest, ClipsBlockRoundedMipForAllLayers) {
   EXPECT_EQ(staging[offset + 4], 0xaa);
   emulation.DestroyDevice(kDevice);
 }
+
 }  // namespace
 }  // namespace mocktail::graphics
