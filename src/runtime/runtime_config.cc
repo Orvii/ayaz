@@ -455,6 +455,14 @@ RuntimeConfig RuntimeConfig::FromEnvironment(const Environment& environment) {
   config.smooth_texture_loading_ =
       environment.GetOr("MOCKTAIL_ETC2_ENCODE_BUDGET", "1") != "0";
   config.texture_workers_ = environment.GetOr("AYAZ_TEXTURE_WORKERS", "auto");
+  config.adaptive_texture_workers_ =
+      environment.GetOr("AYAZ_ADAPTIVE_TEXTURE_WORKERS", "0") == "1";
+  config.developer_telemetry_ =
+      environment.GetOr("AYAZ_DEVELOPER_TELEMETRY", "0") == "1";
+  config.etc2_wave_size_ =
+      environment.GetOr("AYAZ_ETC2_WAVE_SIZE", "auto") == "32" ? "32" : "auto";
+  config.small_texture_upscale_ =
+      environment.GetOr("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "4");
   config.host_fps_ = environment.GetOr("NIGHTCAP_HOST_FPS", "0");
   config.engine_pump_rest_ = environment.GetOr("MOCKTAIL_ENGINE_PUMP_REST", "");
   config.small_texture_upscale_ = environment.GetOr("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "");

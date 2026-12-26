@@ -446,7 +446,11 @@ TEST_F(SettingsModelTest, AyazPerformanceValuesReachThePlayer) {
        {std::pair{"performance.profile", "share"},
         std::pair{"performance.host_fps", "144"},
         std::pair{"performance.texture_workers", "4"},
-        std::pair{"performance.engine_pump_rest", "sleep"}}) {
+        std::pair{"performance.engine_pump_rest", "sleep"},
+        std::pair{"performance.etc2_wave_size", "32"},
+        std::pair{"performance.texture_quality", "memory"},
+        std::pair{"performance.developer_telemetry", "true"},
+        std::pair{"performance.adaptive_texture_workers", "true"}}) {
     ASSERT_TRUE(document.Set(key, value, &error)) << error;
     EXPECT_EQ(document.Value(key), value);
   }
@@ -455,6 +459,10 @@ TEST_F(SettingsModelTest, AyazPerformanceValuesReachThePlayer) {
   EXPECT_EQ(loaded.config.host_fps(), "144");
   EXPECT_EQ(loaded.config.texture_workers(), "4");
   EXPECT_EQ(loaded.config.engine_pump_rest(), "sleep");
+  EXPECT_EQ(loaded.config.etc2_wave_size(), "32");
+  EXPECT_TRUE(loaded.config.developer_telemetry());
+  EXPECT_TRUE(loaded.config.adaptive_texture_workers());
+  EXPECT_EQ(loaded.config.small_texture_upscale(), "1");
 }
 
 TEST_F(SettingsModelTest, SavedValuesReachTheLoadedConfig) {

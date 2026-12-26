@@ -224,6 +224,10 @@ class RuntimeConfig {
   // Budget BC encodes, switching to the fast encoder when it runs dry.
   bool smooth_texture_loading() const { return smooth_texture_loading_; }
   const std::string& texture_workers() const { return texture_workers_; }
+  bool adaptive_texture_workers() const { return adaptive_texture_workers_; }
+  bool developer_telemetry() const { return developer_telemetry_; }
+  const std::string& etc2_wave_size() const { return etc2_wave_size_; }
+  const std::string& small_texture_upscale() const { return small_texture_upscale_; }
   const std::string& host_fps() const { return host_fps_; }
   const std::string& engine_pump_rest() const { return engine_pump_rest_; }
   const std::string& small_texture_upscale() const { return small_texture_upscale_; }
@@ -294,6 +298,10 @@ class RuntimeConfig {
   bool texture_compression_ = true;
   bool smooth_texture_loading_ = true;
   std::string texture_workers_ = "auto";
+  bool adaptive_texture_workers_ = false;
+  bool developer_telemetry_ = false;
+  std::string etc2_wave_size_ = "auto";
+  std::string small_texture_upscale_ = "4";
   std::string host_fps_ = "0";
   std::string engine_pump_rest_;
   std::string small_texture_upscale_;

@@ -1940,9 +1940,46 @@ TEST(RuntimeConfigFileTest, LoadsAyazPerformanceControlsAndExportsThem) {
   unsetenv("MOCKTAIL_ENGINE_PUMP_REST");
 }
 
+TEST(RuntimeConfigFileTest, LoadsNativePerformanceOptIns) {
+  const auto defaults = LoadRuntimeConfigText(MapEnvironment(), "version: 1\n");
+  ASSERT_TRUE(defaults) << defaults.error;
+  EXPECT_FALSE(defaults.config.adaptive_texture_workers());
+  EXPECT_FALSE(defaults.config.developer_telemetry());
+  EXPECT_EQ(defaults.config.etc2_wave_size(), "auto");
+  const auto configured = LoadRuntimeConfigText(MapEnvironment(),
+      "version: 1\nperformance:\n  texture_quality: quality\n"
+      "  adaptive_texture_workers: true\n  developer_telemetry: true\n"
+      "  etc2_wave_size: 32\n");
+  ASSERT_TRUE(Clean(configured)) << configured.error;
+  EXPECT_TRUE(configured.config.adaptive_texture_workers());
+  EXPECT_TRUE(configured.config.developer_telemetry());
+  EXPECT_EQ(configured.config.etc2_wave_size(), "32");
+  EXPECT_FALSE(configured.config.texture_compression());
+  EXPECT_FALSE(configured.config.smooth_texture_loading());
+  EXPECT_EQ(configured.config.small_texture_upscale(), "1");
+  std::string error;
+  ASSERT_TRUE(ExportRuntimeConfigEnvironment(configured.config, &error)) << error;
+  EXPECT_STREQ(getenv("AYAZ_ADAPTIVE_TEXTURE_WORKERS"), "1");
+  EXPECT_STREQ(getenv("AYAZ_DEVELOPER_TELEMETRY"), "1");
+  EXPECT_STREQ(getenv("AYAZ_ETC2_WAVE_SIZE"), "32");
+  EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "1");
+  for (const char* name : {"AYAZ_ADAPTIVE_TEXTURE_WORKERS", "AYAZ_DEVELOPER_TELEMETRY",
+                           "AYAZ_ETC2_WAVE_SIZE", "MOCKTAIL_SMALL_TEXTURE_UPSCALE"})
+    unsetenv(name);
+  const auto explicit_values = LoadRuntimeConfigText(
+      MapEnvironment({{"AYAZ_DEVELOPER_TELEMETRY", "0"}}),
+      "version: 1\nperformance:\n  texture_quality: quality\n"
+      "  developer_telemetry: true\ngraphics:\n  texture_compression: true\n");
+  ASSERT_TRUE(Clean(explicit_values)) << explicit_values.error;
+  EXPECT_FALSE(explicit_values.config.developer_telemetry());
+  EXPECT_TRUE(explicit_values.config.texture_compression());
+}
+
 TEST(RuntimeConfigFileTest, RejectsInvalidAyazPerformanceControls) {
   for (const auto* entry : {"texture_workers: 9", "host_fps: -1",
-                            "engine_pump_rest: invalid", "profile: invalid"}) {
+                            "engine_pump_rest: invalid", "profile: invalid",
+                            "etc2_wave_size: 64", "texture_quality: invalid",
+                            "developer_telemetry: invalid", "adaptive_texture_workers: invalid"}) {
     SCOPED_TRACE(entry);
     TemporaryDirectory temporary;
     const auto file = temporary.Write(std::string("version: 1\nperformance:\n  ") +
