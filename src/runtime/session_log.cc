@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "runtime/write_all.h"
+#include "session_disk_writer.h"
 
 #ifndef MOCKTAIL_PROJECT_VERSION
 #define MOCKTAIL_PROJECT_VERSION "unknown"
@@ -177,7 +178,7 @@ bool UpdateLatestLink(const std::filesystem::path& logs_root,
 // reading (paused, or a pipe nobody drains) must not stop the tee from reading
 // the game's pipes, or the game blocks in write() while holding the stdio lock
 // and every thread that logs stalls behind it. Past the cap, output is dropped
-// from the terminal only; the session log still gets all of it.
+// from the terminal independently of the session log's own limit.
 class TerminalWriter final {
  public:
   static constexpr std::size_t kMaxQueuedBytes = 1 << 20;
@@ -220,7 +221,7 @@ class TerminalWriter final {
       if (dropped_bytes_ != 0) {
         notice = "[nightcap] terminal fell behind; " +
                  std::to_string(dropped_bytes_) +
-                 " bytes were left out here but are in the session log\n";
+                 " bytes were left out here\n";
         dropped_bytes_ = 0;
       }
       writing_ = true;
@@ -268,7 +269,8 @@ void RunTeeProcess(int stdout_reader, int stderr_reader, int log_descriptor,
   // Intentionally leaked: the thread may be blocked on a terminal that never
   // reads, and _exit ends it with the process.
   auto* terminal = new TerminalWriter();
-  bool log_active = true;
+  auto* disk = new SessionDiskWriter();
+  std::thread([disk, log_descriptor] { disk->Run(log_descriptor); }).detach();
   std::array<char, 32768> buffer{};
   while (sources[0].active || sources[1].active) {
     std::array<pollfd, 2> descriptors = {
@@ -289,9 +291,7 @@ void RunTeeProcess(int stdout_reader, int stderr_reader, int log_descriptor,
       const ssize_t bytes = read(source.reader, buffer.data(), buffer.size());
       if (bytes > 0) {
         const std::size_t size = static_cast<std::size_t>(bytes);
-        if (log_active && !WriteAll(log_descriptor, {buffer.data(), size})) {
-          log_active = false;
-        }
+        disk->Enqueue({buffer.data(), size}, index == 1);
         terminal->Write(source.output, buffer.data(), size);
       } else if (bytes == 0 || errno != EINTR) {
         close(source.reader);
@@ -300,9 +300,17 @@ void RunTeeProcess(int stdout_reader, int stderr_reader, int log_descriptor,
       }
     }
   }
-  if (log_active) (void)fsync(log_descriptor);
-  close(log_descriptor);
-  terminal->Drain(std::chrono::seconds(1));
+  // Both workers drain concurrently, within the parent's two-second budget.
+  const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1750);
+  const auto result = disk->Finish(end - std::chrono::milliseconds(150));
+  if (!result.complete || result.failed || result.dropped) {
+    const std::string warning = "[nightcap] session log incomplete; overflow bytes=" +
+        std::to_string(result.dropped) + (!result.complete ? "; timeout" : "") +
+        (result.failed ? "; disk error" : "") + "\n";
+    terminal->Write(original_stderr, warning.data(), warning.size());
+  }
+  terminal->Drain(std::chrono::duration_cast<std::chrono::milliseconds>(
+      end - std::chrono::steady_clock::now()));
 }
 
 std::filesystem::path ExecutablePath() {
@@ -680,7 +688,7 @@ SessionLog SessionLog::Start(const Environment& environment,
     (void)unlink(result.path_.c_str());
     return result;
   }
-  // 64 KiB pipes block every logging thread while the writer waits on disk.
+  // Absorb short bursts even if the tee itself is briefly descheduled.
   // Best effort: the kernel may refuse past the user's pipe quota.
   constexpr int kNightcapLogPipeBytes = 1 << 20;
   (void)fcntl(stdout_pipe[1], F_SETPIPE_SZ, kNightcapLogPipeBytes);
@@ -809,8 +817,17 @@ void ReapLogger(pid_t child) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   (void)kill(child, SIGKILL);
-  while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
+  // SIGKILL cannot interrupt every kernel disk wait. A late reap can wait
+  // on a dedicated thread without retaining any SessionLog state.
+  const auto grace = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  while (std::chrono::steady_clock::now() < grace) {
+    const pid_t reaped = waitpid(child, nullptr, WNOHANG);
+    if (reaped == child || (reaped < 0 && errno != EINTR)) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
+  std::thread([child] {
+    while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
+  }).detach();
 }
 
 }  // namespace
