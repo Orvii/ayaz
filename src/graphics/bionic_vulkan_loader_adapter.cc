@@ -2787,9 +2787,17 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   const bool bc_preferred =
       bc_textures && mocktail::graphics::Etc2BcTranscodeEnabled(
                          std::getenv("MOCKTAIL_ETC2_BC_TRANSCODE"));
+  const bool async_etc2 = mocktail::graphics::Etc2AsyncDecodeSupported(
+      properties, std::getenv("MOCKTAIL_ETC2_ASYNC_DECODE"));
+  if (etc2_emulated && !async_etc2) {
+    std::fprintf(stderr,
+                 "  [vulkan] synchronous ETC2 CPU upload preparation\n");
+  }
+  // This only suppresses the emulation-owned decode timeline, not the
+  // timelineSemaphore feature enabled for the guest or libplacebo.
   State().etc2.RegisterDevice(*device, physical_device, etc2_emulated,
                               memory_properties, host_get_device_proc_addr,
-                              enabled.vulkan12.timelineSemaphore == VK_TRUE,
+                              async_etc2 && enabled.vulkan12.timelineSemaphore == VK_TRUE,
                               bc_preferred, bc_textures && !bc_preferred,
                               decode_wave32);
   if (wave32_requested && !decode_wave32)

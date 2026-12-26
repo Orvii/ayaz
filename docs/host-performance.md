@@ -26,6 +26,12 @@ previous decode policy. Haswell also creates fresh host VkDevice and
 swapchain objects on guest recreation, rather than retaining the old
 objects. This removes reuse as a variable in the investigation of #28;
 it may increase recreation latency and is not a proven hang fix.
+CPU ETC2 upload preparation on Haswell also defaults to synchronous decode,
+without the emulation-owned host-signalled timeline semaphore. This leaves
+the guest timeline feature, GPU decode policy and texture quality unchanged.
+`MOCKTAIL_ETC2_ASYNC_DECODE=1` restores the asynchronous upload path for
+diagnosis; `0` forces synchronous preparation on every GPU. This may
+increase CPU submit latency.
 `MOCKTAIL_ETC2_GPU_DECODE=0` still forces CPU decode;
 exact `1` opts into GPU decoding on Haswell for diagnosis only and may cause
 device loss. The mitigation still needs validation on affected hardware; it

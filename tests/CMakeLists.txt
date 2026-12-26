@@ -1322,6 +1322,7 @@ add_executable(vulkan_etc2_emulation_test
   etc2_gpu_decode_session_test.cc
   etc2_gpu_decode_loss_test.cc
   vulkan_haswell_reuse_policy_test.cc
+  etc2_async_decode_policy_test.cc
   etc2_device_recreation_test.cc
   etc2_cpu_upload_failure_test.cc
   vulkan_etc2_emulation_test.cc

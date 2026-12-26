@@ -166,6 +166,13 @@ bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties
   return !IsHaswellIntelGpu(properties);
 }
 
+bool Etc2AsyncDecodeSupported(const VkPhysicalDeviceProperties& properties,
+                              const char* value) {
+  if (!OnUnlessZero(value)) return false;
+  return !IsHaswellIntelGpu(properties) ||
+         (value != nullptr && std::strcmp(value, "1") == 0);
+}
+
 Etc2GpuDecodePolicy SelectEtc2GpuDecodePolicy(
     const VkPhysicalDeviceProperties& properties, const char* value) {
   if (!OnUnlessZero(value)) return Etc2GpuDecodePolicy::kDisabledByEnvironment;
