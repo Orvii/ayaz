@@ -1929,6 +1929,9 @@ gtest_discover_tests(host_surface_commit_gate_test)
 gtest_discover_tests(vulkan_present_progress_gate_test)
 gtest_discover_tests(vulkan_text_overlay_compositor_test)
 gtest_discover_tests(etc2_decoder_test)
+add_test(NAME Etc2DecoderBaselineFallback
+  COMMAND ${CMAKE_COMMAND} -E env AYAZ_ETC2_BASELINE_RGB=1
+    AYAZ_ETC2_SCALAR_ALPHA=1 $<TARGET_FILE:etc2_decoder_test>)
 gtest_discover_tests(etc2_gpu_decoder_test)
 gtest_discover_tests(etc2_gpu_transcode_test)
 gtest_discover_tests(texture_override_test)
@@ -1946,6 +1949,9 @@ endif()
 gtest_discover_tests(texture_resample_test)
 gtest_discover_tests(chrome_trace_writer_test)
 gtest_discover_tests(vulkan_etc2_emulation_test)
+add_test(NAME VulkanEtc2BaselineCopy
+  COMMAND ${CMAKE_COMMAND} -E env AYAZ_ETC2_BASELINE_COPY=1
+    $<TARGET_FILE:vulkan_etc2_emulation_test>)
 gtest_discover_tests(vulkan_etc2_gpu_emulation_test)
 gtest_discover_tests(deferred_teardown_test)
 gtest_discover_tests(swapchain_retirement_test)
