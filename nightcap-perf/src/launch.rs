@@ -133,7 +133,9 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
     };
     let (mode, host) = Host::parse(mode)?;
     let login = mode.starts_with("login-");
-    let (mode, flags) = visual::split(mode.strip_prefix("login-").unwrap_or(mode))?;
+    let mode = mode.strip_prefix("login-").unwrap_or(mode);
+    let wave32 = mode.starts_with("wave32-");
+    let (mode, flags) = visual::split(mode.strip_prefix("wave32-").unwrap_or(mode))?;
     let (mode, target) = paced_mode(mode)?;
     let analysis = mode == "max-analysis";
     let record = analysis || mode == "record" || mode.ends_with("-record");
@@ -145,7 +147,9 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
         "base-record" => "base",
         other => other,
     };
-    if (mode == "fallback" && host != Host::default()) || (mode == "max" && flags.is_some()) {
+    if (mode == "fallback" && (host != Host::default() || wave32))
+        || (mode == "max" && flags.is_some())
+    {
         return Err(io::Error::other(
             "Seçilen ayarlar bu profille kullanılamaz.",
         ));
@@ -183,6 +187,11 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
     }
     if local {
         cmd.arg(format!("--env=AYAZ_TEXTURE_WORKERS={}", host.workers));
+        cmd.arg(if wave32 {
+            "--env=AYAZ_ETC2_WAVE_SIZE=32"
+        } else {
+            "--env=AYAZ_ETC2_WAVE_SIZE=auto"
+        });
     }
     if let Some((width, height, _)) = host.scale {
         cmd.arg(format!("--env=MOCKTAIL_WIN_WIDTH={width}"))

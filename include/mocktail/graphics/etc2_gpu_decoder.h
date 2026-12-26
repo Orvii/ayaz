@@ -70,7 +70,8 @@ class Etc2GpuDecoder final {
  public:
   static std::unique_ptr<Etc2GpuDecoder> Create(
       VkDevice device, PFN_vkGetDeviceProcAddr get_device_proc_addr,
-      std::string* error, bool build_transcode = true);
+      std::string* error, bool build_transcode = true,
+      bool decode_wave32 = false);
   ~Etc2GpuDecoder();
   Etc2GpuDecoder(const Etc2GpuDecoder&) = delete;
   Etc2GpuDecoder& operator=(const Etc2GpuDecoder&) = delete;
@@ -113,6 +114,7 @@ class Etc2GpuDecoder final {
   bool CanTranscode() const {
     return transcode_live_.load(std::memory_order_acquire);
   }
+  bool DecodeWave32() const { return decode_wave32_; }
   bool CanScale() const { return scale_pipeline_ != VK_NULL_HANDLE; }
 
   bool BuildTranscode();
@@ -145,6 +147,7 @@ class Etc2GpuDecoder final {
   VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
   VkPipeline pipeline_ = VK_NULL_HANDLE;
+  bool decode_wave32_ = false;
   VkShaderModule transcode_shader_ = VK_NULL_HANDLE;
   std::atomic<VkPipeline> transcode_pipeline_{VK_NULL_HANDLE};
   std::atomic<bool> transcode_live_{false};

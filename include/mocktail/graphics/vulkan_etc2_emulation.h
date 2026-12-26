@@ -155,7 +155,8 @@ class VulkanEtc2Emulation final {
                       const VkPhysicalDeviceMemoryProperties& memory,
                       PFN_vkGetDeviceProcAddr get_device_proc_addr,
                       bool timeline_semaphore = false,
-                      bool bc_textures = false, bool bc_fallback = false);
+                      bool bc_textures = false, bool bc_fallback = false,
+                      bool decode_wave32 = false);
   // False when VK_EXT_memory_budget is unavailable. With it, small texture
   // upscaling also leaves a tenth of video memory, and at least 96 MiB, free
   // by the driver's count.

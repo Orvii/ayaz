@@ -226,3 +226,43 @@ fn analysis_only_changes_instrumentation() {
             .any(|a| a == "--env=MOCKTAIL_FRAMES_ONLY=1")
     );
 }
+
+#[test]
+fn texture_wave32_is_opt_in_and_preserves_other_options() {
+    for mode in [
+        "perf",
+        "max",
+        "max-record",
+        "cap-120",
+        "perf+2:still@4:720-fsr",
+    ] {
+        let default = launch_with(mode, AYAZ).unwrap();
+        let enabled = launch_with(&format!("wave32-{mode}"), AYAZ).unwrap();
+        let args = |cmd: &Command| {
+            cmd.get_args()
+                .map(|x| x.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let a = args(&default);
+        let b = args(&enabled);
+        assert!(a.iter().any(|v| v == "--env=AYAZ_ETC2_WAVE_SIZE=auto"));
+        assert!(b.iter().any(|v| v == "--env=AYAZ_ETC2_WAVE_SIZE=32"));
+        assert_eq!(
+            a.iter()
+                .filter(|v| !v.contains("AYAZ_ETC2_WAVE_SIZE"))
+                .collect::<Vec<_>>(),
+            b.iter()
+                .filter(|v| !v.contains("AYAZ_ETC2_WAVE_SIZE"))
+                .collect::<Vec<_>>()
+        );
+    }
+    let cmd = launch_with("login-wave32-perf", AYAZ).unwrap();
+    assert!(cmd.get_args().any(|x| x == "--env=AYAZ_ETC2_WAVE_SIZE=32"));
+    assert!(launch_with("wave32-fallback", AYAZ).is_err());
+    assert!(
+        !launch_with("fallback", AYAZ)
+            .unwrap()
+            .get_args()
+            .any(|x| x.to_string_lossy().contains("AYAZ_ETC2_WAVE_SIZE"))
+    );
+}

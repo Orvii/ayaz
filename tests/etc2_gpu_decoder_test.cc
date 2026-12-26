@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <string>
@@ -48,8 +49,8 @@ bool RunOnGpu(const VulkanTestDevice& vk, Etc2GpuDecoder& decoder,
 
 void ExpectMatchesCpu(EtcFormat format, std::uint32_t width,
                       std::uint32_t height, std::uint32_t layers,
-                      std::uint64_t seed) {
-  std::vector<VulkanTestDevice> devices = OpenTestDevices();
+                      std::uint64_t seed, bool wave32 = false) {
+  std::vector<VulkanTestDevice> devices = OpenTestDevices(wave32);
   if (devices.empty()) {
     GTEST_SKIP() << "no Vulkan device with a compute queue";
   }
@@ -76,12 +77,16 @@ void ExpectMatchesCpu(EtcFormat format, std::uint32_t width,
     byte = static_cast<std::uint8_t>(random());
   }
 
+  unsigned tested = 0;
   for (VulkanTestDevice& vk : devices) {
+    if (wave32 && !vk.decode_wave32) continue;
     SCOPED_TRACE(vk.name);
     std::string error;
-    std::unique_ptr<Etc2GpuDecoder> decoder =
-        Etc2GpuDecoder::Create(vk.device, vk.get_device_proc_addr, &error);
+    std::unique_ptr<Etc2GpuDecoder> decoder = Etc2GpuDecoder::Create(
+        vk.device, vk.get_device_proc_addr, &error, true, vk.decode_wave32);
     ASSERT_NE(decoder, nullptr) << error;
+    EXPECT_EQ(decoder->DecodeWave32(), vk.decode_wave32);
+    ++tested;
     const VkDeviceSize destination_bytes =
         job.destination_offset + Etc2GpuOutputBytes(job);
     HostBuffer src = CreateHostBuffer(vk, source_bytes,
@@ -127,6 +132,18 @@ void ExpectMatchesCpu(EtcFormat format, std::uint32_t width,
     DestroyHostBuffer(vk, dst);
   }
   CloseTestDevices(&devices);
+  if (tested == 0) GTEST_SKIP() << "no Wave32-capable compute device";
+}
+
+TEST(Etc2GpuDecoderTest, Wave32MatchesCpuAcrossFormats) {
+  unsigned seed = 100;
+  for (auto format : {EtcFormat::kEtc2Rgb8, EtcFormat::kEtc2Rgb8A1,
+                      EtcFormat::kEtc2Rgba8, EtcFormat::kEacR11,
+                      EtcFormat::kEacR11Signed, EtcFormat::kEacRg11,
+                      EtcFormat::kEacRg11Signed}) {
+    // Multiple layers, non-block-aligned edges, odd strides, and varied data.
+    ExpectMatchesCpu(format, 1023, 1022, 2, seed++, true);
+  }
 }
 
 TEST(Etc2GpuDecoderTest, PadsRowsAndLayersToWholeBlocks) {
@@ -175,6 +192,8 @@ TEST(Etc2GpuDecoderTest, DecodesTinyImagesAndMipTails) {
   ExpectMatchesCpu(EtcFormat::kEtc2Rgba8, 2, 2, 3, 9);
   ExpectMatchesCpu(EtcFormat::kEacR11, 5, 3, 1, 10);
 }
+
+#include "etc2_wave32_benchmark.inc"
 
 // PSNR of a tight single-layer BC7 transcode against the CPU decode of its
 // source blocks, or -1 when a block fails to decode.

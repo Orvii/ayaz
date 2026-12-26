@@ -113,7 +113,7 @@ fn run() -> io::Result<()> {
     }
     if args.len() > 1 {
         return Err(io::Error::other(
-            "Kullanım: nightcap-perf [perf|perf-record|max|max-record|base|share|play|auto|record] [--dry-run] veya nightcap-perf measure|compare veya frames DOSYA",
+            "Kullanım: nightcap-perf [perf|perf-record|max|max-record|wave32-max|base|share|play|auto|record] [--dry-run] veya nightcap-perf measure|compare veya frames DOSYA",
         ));
     }
     let gui = arg.is_none();

@@ -9,6 +9,17 @@ def check_host(g, p, en, shot):
     p.workers.setCurrentIndex(0)
     p.scale.setCurrentIndex(0)
     assert p.mode() == "perf"
+    assert not p.wave32.isChecked()
+    p.wave32.setChecked(True)
+    assert p.mode() == "wave32-perf"
+    assert p.launch_info()["texture_wave32"]
+    exported_wave32 = p.profile_data()
+    assert exported_wave32["texture_wave32"]
+    p.flag_reset.click()
+    assert not p.wave32.isChecked()
+    p.apply_profile(exported_wave32)
+    assert p.mode() == "wave32-perf"
+    p.wave32.setChecked(False)
     assert p.workers.itemText(0) == ("Automatic" if en else "Otomatik")
     assert [p.workers.itemText(i) for i in range(1, 9)] == [str(i) for i in range(1, 9)]
     assert [p.scale.itemText(i) for i in range(4)] == [
@@ -52,6 +63,7 @@ def check_host(g, p, en, shot):
         {"workers": 4},
         {"scale": "720"},
         {"scale": "native!"},
+        {"texture_wave32": "false"},
     ):
         try:
             p.apply_profile({**exported, **bad})
@@ -86,6 +98,7 @@ def check_host(g, p, en, shot):
     }
     p.apply_profile(fallback)
     assert not p.workers.isEnabled() and not p.scale.isEnabled()
+    assert not p.wave32.isEnabled() and not p.launch_info()["texture_wave32"]
     assert not p.record.isEnabled() and not p.record.isChecked()
     assert p.mode() == "fallback"
     assert p.launch_info()["workers"] == "auto"

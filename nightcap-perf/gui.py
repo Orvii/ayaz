@@ -106,6 +106,7 @@ CSV_FIELDS = [
     "vram_pct",
     "workers",
     "scale",
+    "texture_wave32",
 ]
 
 
@@ -136,6 +137,7 @@ def csv_row(entry):
                 "grass",
                 "workers",
                 "scale",
+                "texture_wave32",
                 "package",
             )
         },
@@ -335,6 +337,8 @@ EN = {
     "Çimleri gizle": "Hide grass",
     "Yalnızca arazi çimlerini etkiler. Haritadaki diğer bitkiler aynı kalabilir.": "Affects terrain grass only. Other plants on the map may stay the same.",
     "Doku iş parçacıkları": "Texture workers",
+    "ETC2 GPU Wave32 (deneysel)": "ETC2 GPU Wave32 (experimental)",
+    "Yalnızca Ayaz'ın ETC2/EAC GPU çözücüsü. Destek yoksa sürücü varsayılanı kullanılır. Görüntü kalitesi değişmez.": "Ayaz ETC2/EAC GPU decoder only. Falls back to driver defaults if unsupported. No visual quality change.",
     "CPU ile çözülen ETC2 dokuları için üst sınır. 1, tek iş parçacığı kullanır. Güncel Ayaz Player gerekir.": "Total worker threads including the caller. CPU ETC2 only; requires the new Ayaz build.",
     "Gamescope ön ayarı": "Gamescope preset",
     "Yerel (kapalı)": "Native (off)",
@@ -793,6 +797,7 @@ class Panel(QWidget):
         host = key != "fallback"
         self.workers.setEnabled(host)
         self.scale.setEnabled(host)
+        self.wave32.setEnabled(host)
         flags = key != "max"
         self.aa.setEnabled(flags)
         self.grass.setEnabled(flags)
@@ -830,6 +835,7 @@ class Panel(QWidget):
         self.cfg.setValue("fps", self.fps.currentText())
         self.cfg.setValue("workers", self.workers_value())
         self.cfg.setValue("scale", self.scale_value())
+        self.cfg.setValue("texture_wave32", self.wave32.isChecked())
 
     def workers_value(self):
         return WORKERS[self.workers.currentIndex()]
@@ -851,8 +857,12 @@ class Panel(QWidget):
             and self.scale_value() != "native"
         )
 
+    def wave32_enabled(self):
+        return self.wave32.isEnabled() and self.wave32.isChecked()
+
     def mode(self):
-        return self.base_mode() + self.flag_suffix() + self.host_suffix()
+        prefix = "wave32-" if self.wave32_enabled() else ""
+        return prefix + self.base_mode() + self.flag_suffix() + self.host_suffix()
 
     def base_mode(self):
         key = profiles[self.profile.currentIndex()][1]
@@ -1369,7 +1379,9 @@ class Panel(QWidget):
         else:
             state = t("Ek ayar yok")
         self.flag_state.setText(state)
-        self.flag_reset.setEnabled(active or bool(self.host_suffix()))
+        self.flag_reset.setEnabled(
+            active or bool(self.host_suffix()) or self.wave32_enabled()
+        )
 
     def flag_changed(self):
         self.refresh()
@@ -1381,6 +1393,7 @@ class Panel(QWidget):
         if self.workers.isEnabled():
             self.workers.setCurrentIndex(0)
             self.scale.setCurrentIndex(0)
+            self.wave32.setChecked(False)
 
     def flag_page(self):
         page = QWidget()
@@ -1477,6 +1490,22 @@ class Panel(QWidget):
             hint.setWordWrap(True)
             c.addWidget(hint)
             widget.currentIndexChanged.connect(self.refresh)
+        wavebox = card()
+        root.addWidget(wavebox)
+        wavecol = layout(wavebox, space=6, margin=16)
+        self.wave32 = QCheckBox(t("ETC2 GPU Wave32 (deneysel)"))
+        self.wave32.setChecked(self.cfg.value("texture_wave32", False, type=bool))
+        wavecol.addWidget(self.wave32)
+        wavehint = label(
+            t(
+                "Yalnızca Ayaz'ın ETC2/EAC GPU çözücüsü. Destek yoksa sürücü varsayılanı kullanılır. Görüntü kalitesi değişmez."
+            ),
+            13,
+            muted,
+        )
+        wavehint.setWordWrap(True)
+        wavecol.addWidget(wavehint)
+        self.wave32.toggled.connect(self.refresh)
         actions = layout(h=True)
         root.addLayout(actions)
         self.flag_reset = button(t("Varsayılana dön"), self.reset_flags)
@@ -1517,6 +1546,7 @@ class Panel(QWidget):
             else ["auto", "still", "off"][self.grass.currentIndex()],
             "workers": "auto" if host_off else self.workers_value(),
             "scale": "native" if host_off else self.scale_value(),
+            "texture_wave32": self.wave32_enabled(),
             "package": "stable"
             if key == "fallback"
             else ("legacy" if LEGACY else "ayaz"),
@@ -1559,6 +1589,7 @@ class Panel(QWidget):
             "grass": ["auto", "still", "off"][self.grass.currentIndex()],
             "workers": self.workers_value(),
             "scale": self.scale_value(),
+            "texture_wave32": self.wave32.isChecked(),
         }
 
     def apply_profile(self, data):
@@ -1571,12 +1602,17 @@ class Panel(QWidget):
         grass = ["auto", "still", "off"]
         workers = data.get("workers", data.get("texture_workers", "auto"))
         scale = data.get("scale", data.get("gamescope", "native"))
+        wave32 = data.get("texture_wave32", False)
         if (
             data.get("antialiasing", "auto") not in aa
             or data.get("grass", "auto") not in grass
         ):
             raise ValueError(t("FastFlag değeri tanınmıyor."))
-        if workers not in WORKERS or scale not in SCALES:
+        if (
+            workers not in WORKERS
+            or scale not in SCALES
+            or not isinstance(wave32, bool)
+        ):
             raise ValueError(t("Ana makine ayarı tanınmıyor."))
         self.analysis.setChecked(False)
         self.profile.setCurrentIndex(keys.index(data["profile"]))
@@ -1585,6 +1621,7 @@ class Panel(QWidget):
         self.grass.setCurrentIndex(grass.index(data.get("grass", "auto")))
         self.workers.setCurrentIndex(WORKERS.index(workers))
         self.scale.setCurrentIndex(SCALES.index(scale))
+        self.wave32.setChecked(wave32)
         self.record.setChecked(bool(data.get("record")) and self.record.isEnabled())
         if (
             data["profile"] == "max"
