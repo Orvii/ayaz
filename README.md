@@ -59,22 +59,6 @@ More: [custom textures](textures/README.md) ·
 [performance](docs/PERFORMANCE.md) · [FFlags](docs/FFLAGS.md) · [plugins](docs/plugins/README.md) ·
 [FAQ](FAQ.md) · [changelog](CHANGELOG.md)
 
-## Install with AppImage
-
-Grab the AppImage from the
-[latest release](https://github.com/Orvii/ayaz/releases/latest),
-make it executable, and run it:
-
-```bash
-chmod +x Ayaz-x86_64.AppImage
-./Ayaz-x86_64.AppImage
-```
-
-On first run it offers to add Ayaz to your app menu. If you move the
-AppImage, run it once from its new place and the entry follows it.
-
-Install one or the other; they replace each other.
-
 ## Install with Flatpak
 
 Download `Ayaz-<version>-x86_64.flatpak` and `SHA256SUMS` from the
@@ -93,26 +77,10 @@ command to update. Ayaz is not on Flathub.
 
 ## Distribution packages
 
-The package-build workflow can produce DEB, RPM and pacman artifacts. Use only
-artifacts actually attached to the release or workflow run; the tag-release
-workflow publishes the Flatpak bundle and its checksums. A checksum signature
-is included only when release signing is configured.
-
-For a matching package you have downloaded:
-
-```bash
-sudo apt install ./ayaz_<version>_amd64.deb
-sudo dnf install ./ayaz-<version>-1.fc45.x86_64.rpm
-sudo pacman -U ayaz-<version>-1-x86_64.pkg.tar.zst
-```
-
-They install `/usr/bin/mocktail`, so they conflict with upstream's `mocktail`
-package.
-
-Ayaz is in no other distribution repository.
-
-Or build and install from source using the steps under
-[Building](#building).
+Ayaz publishes only the Flatpak bundle and its checksums. A checksum signature
+is included only when release signing is configured. There are no AppImage, DEB,
+RPM or pacman releases, and Ayaz is in no distribution repository. To install
+without Flatpak, build from source using the steps under [Building](#building).
 
 ## How it works
 
