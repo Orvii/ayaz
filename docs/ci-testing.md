@@ -51,6 +51,89 @@ on its existing x86_64/ARM64 and VR ON/OFF matrix. A host-only run is possible
 with `--backend host` if all dependencies are installed, but is explicitly
 not container parity.
 
+## Ninja Release with ThinLTO
+
+The default native build remains GCC Release (already optimized with O3 on
+the CI compiler). The optional Linux Clang/LLD profile uses O3 and
+[ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) at compile and link time.
+It uses one Ninja link job and two ThinLTO backend threads, with a
+1 GiB linker-cache size limit. Debug, ordinary GCC and packaging defaults
+are unchanged. Use a separate build directory when changing toolchains.
+
+```sh
+./scripts/test-ci.sh --suite native --thin-lto --vr OFF
+cmake -S . -B .ci-build/local-thinlto -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DMOCKTAIL_ENABLE_VR=OFF -DMOCKTAIL_NINJA_THINLTO=ON
+cmake --build .ci-build/local-thinlto --parallel 2
+```
+
+The additional x86_64, VR OFF native CI job runs the complete existing test
+suite with this profile. Existing GCC matrix entries remain. The compiler
+cache is separated by architecture, VR configuration, compiler profile and
+Dockerfile hash in GitHub Actions. The new cache keys start cold once.
+[ccache](https://ccache.dev/manual/latest.html) per-run statistics are
+published even on failed builds; its cache remains limited to 1 GiB.
+ThinLTO's linker cache is local to the build directory, not uploaded to
+GitHub's compiler cache. An extra CI matrix job consumes runner time;
+no overall CI speedup is claimed before measuring real runs.
+
+### Initial matched probe (27 December 2026)
+
+Pentium G3260, Arch Linux, Clang/LLD 23.1.7, ccache 4.14.1,
+Ninja 1.13.2, CMake 4.5.2, Release, VR OFF, two build jobs.
+Both profiles built the same `jnivm_session_benchmark` target from the
+same source (base `f1bd4f08` plus this build configuration), using Clang
+and LLD. The baseline already uses O3. Build timings exclude configuration.
+
+| Metric | O3 | O3 + ThinLTO |
+| --- | ---: | ---: |
+| Cold target build (s) | 12.744 | 13.033 |
+| Cached target rebuild (s) | 0.207 | 0.192 |
+| No-op target build (s) | 0.033 | 0.029 |
+| Median frame CPU time (ns) | 5418 | 5212 |
+| Median session wall time (us) | 87510 | 92760 |
+| Binary bytes (including debug info) | 5071904 | 4775208 |
+
+Both cold builds recorded six misses; both cached builds recorded six direct
+hits. The fastest observed ThinLTO no-op build was 0.029 s; the fastest
+cached clean target rebuild was 0.192 s. Ninja graph checking and process
+startup remain on the no-op path; archive and link work plus cache reads
+remain on a cached rebuild. These are observed floors, not proven hardware
+limits. The lowest sampled ThinLTO frame CPU median was 5207 ns; no decoder,
+scheduler or JNI code was changed to establish a lower bound.
+
+To reproduce the small probe, use fresh build directories and distinct
+empty ccache directories. Run the following for `mode=OFF` and `mode=ON`.
+Keep the compiler, machine, Release settings and job count fixed.
+
+```sh
+mode=OFF
+b="$PWD/.ci-build/probe-$mode"
+export CCACHE_DIR="$PWD/.ci-build/probe-ccache-$mode"
+export CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=1G
+cmake -S . -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=OFF -DMOCKTAIL_ENABLE_VR=OFF \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
+  -DMOCKTAIL_NINJA_THINLTO="$mode"
+time cmake --build "$b" --parallel 2 --target jnivm_session_benchmark
+ninja -C "$b" -t clean jnivm_session_benchmark
+time cmake --build "$b" --parallel 2 --target jnivm_session_benchmark
+time cmake --build "$b" --parallel 2 --target jnivm_session_benchmark
+ccache --show-stats
+"$b/jnivm_session_benchmark" --profile ingame --frames 20000 --repeat 3
+```
+
+The measurements used one cold, cached and no-op build per profile and
+three benchmark invocations each, in alternating OFF/ON, ON/OFF, OFF/ON
+order. Each invocation reports the median of three internal repetitions.
+The CPU metric improved about 3.8%, binary size about 5.9%, but the
+session wall-time median increased about 6.0%. This small simulation
+does not establish a gameplay or complete build performance improvement.
+No GPU was exercised. Keep the profile opt-in until the full CI matrix,
+runtime compatibility and representative measurements are reviewed.
+
 ## Diagnosing differences
 
 Compare the exact Git commit and clean/dirty checkout status, image ID, `packages.tsv`, architecture, VR
