@@ -225,6 +225,23 @@ from a checkout with initialized submodules. GitHub Actions uses the same
 Docker test entry point. See [CI testing](docs/ci-testing.md) for low-resource
 settings, GPU checks, logs, and environment comparison.
 
+## Roblox compatibility watch
+
+A daily GitHub Actions workflow, `Roblox compatibility watch`, compares the
+supported Roblox version in `config/roblox_compatibility.json` with upstream
+Nightcap's catalog and with the version the APK provider publishes. The run
+fails when a newer version exists or a source cannot be read. It has read-only
+access, downloads no APK and changes no code.
+
+To run the provider check yourself (needs Python's `requests`):
+
+```bash
+python3 scripts/check_payload_source_drift.py --check-latest
+```
+
+A new compatibility profile is added only after signature verification, native
+CI and a test in a real game.
+
 ## Building
 
 CI uses Ninja with both VR-enabled and VR-disabled configurations and builds
