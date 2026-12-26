@@ -39,14 +39,14 @@ typename Map::mapped_type FieldValueOr(const Map& fields, const char* name,
 
 jfieldID StoreFieldId(const char* name) {
   if (name == nullptr) return nullptr;
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   return reinterpret_cast<jfieldID>(
       const_cast<char*>(InternFieldName(name).data()));
 }
 
 void SetStaticObjectFieldRaw(const char* name, jobject value) {
   if (name == nullptr) return;
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   RetainJniReference(value);
   auto& field = g_static_object_fields[name];
   const jobject previous = field;
@@ -56,7 +56,7 @@ void SetStaticObjectFieldRaw(const char* name, jobject value) {
 
 jobject StaticObjectFieldValue(const char* name) {
   if (name == nullptr) return nullptr;
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   const auto found = g_static_object_fields.find(name);
   return found == g_static_object_fields.end()
              ? nullptr
@@ -64,7 +64,7 @@ jobject StaticObjectFieldValue(const char* name) {
 }
 
 void SetObjectFieldRaw(jobject obj, const char* field_name, jobject value) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   PseudoJavaObject* pseudo_object = PseudoObjectFromRef(obj);
   if (pseudo_object && field_name) {
     RetainJniReference(value);
@@ -78,7 +78,7 @@ void SetObjectFieldRaw(jobject obj, const char* field_name, jobject value) {
 }
 
 void SetIntFieldRaw(jobject obj, const char* field_name, jint value) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   PseudoJavaObject* pseudo_object = PseudoObjectFromRef(obj);
   if (pseudo_object && field_name) {
     FieldSlot(pseudo_object->int_fields, field_name) = value;
@@ -86,7 +86,7 @@ void SetIntFieldRaw(jobject obj, const char* field_name, jint value) {
 }
 
 void SetLongFieldRaw(jobject obj, const char* field_name, jlong value) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   PseudoJavaObject* pseudo_object = PseudoObjectFromRef(obj);
   if (pseudo_object && field_name) {
     FieldSlot(pseudo_object->long_fields, field_name) = value;
@@ -94,7 +94,7 @@ void SetLongFieldRaw(jobject obj, const char* field_name, jlong value) {
 }
 
 void SetFloatFieldRaw(jobject obj, const char* field_name, jfloat value) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   PseudoJavaObject* pseudo_object = PseudoObjectFromRef(obj);
   if (pseudo_object && field_name) {
     FieldSlot(pseudo_object->float_fields, field_name) = value;
@@ -102,7 +102,7 @@ void SetFloatFieldRaw(jobject obj, const char* field_name, jfloat value) {
 }
 
 void SetBooleanFieldRaw(jobject obj, const char* field_name, jboolean value) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   PseudoJavaObject* pseudo_object = PseudoObjectFromRef(obj);
   if (pseudo_object && field_name) {
     FieldSlot(pseudo_object->boolean_fields, field_name) = value;
@@ -110,7 +110,7 @@ void SetBooleanFieldRaw(jobject obj, const char* field_name, jboolean value) {
 }
 
 jobject ObjectFieldValue(jobject obj, const char* field_name) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto* pseudo_object = PseudoObjectFromRef(obj);
   if (!pseudo_object || !field_name) {
     return nullptr;
@@ -122,7 +122,7 @@ jobject ObjectFieldValue(jobject obj, const char* field_name) {
 }
 
 jint IntFieldValue(jobject obj, const char* field_name) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto* pseudo_object = PseudoObjectFromRef(obj);
   if (!pseudo_object || !field_name) {
     return 0;
@@ -131,7 +131,7 @@ jint IntFieldValue(jobject obj, const char* field_name) {
 }
 
 jboolean BooleanFieldValue(jobject obj, const char* field_name) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto* pseudo_object = PseudoObjectFromRef(obj);
   if (!pseudo_object || !field_name) {
     return JNI_FALSE;
@@ -141,7 +141,7 @@ jboolean BooleanFieldValue(jobject obj, const char* field_name) {
 }
 
 jlong LongFieldValue(jobject obj, const char* field_name) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto* pseudo_object = PseudoObjectFromRef(obj);
   if (!pseudo_object || !field_name) {
     return 0;
@@ -150,7 +150,7 @@ jlong LongFieldValue(jobject obj, const char* field_name) {
 }
 
 jfloat FloatFieldValue(jobject obj, const char* field_name) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto* pseudo_object = PseudoObjectFromRef(obj);
   if (!pseudo_object || !field_name) {
     return 0.0f;

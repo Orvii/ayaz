@@ -1050,6 +1050,7 @@ mocktail_apply_compile_options(texture_resample_test)
 
 add_executable(chrome_trace_writer_test
   chrome_trace_writer_test.cc
+  host-profile-test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_writer.cc
 )
 target_include_directories(chrome_trace_writer_test PRIVATE
@@ -1120,6 +1121,7 @@ add_dependencies(vulkan_driver_pin_test vulkan_driver_pin_fixture)
 mocktail_apply_compile_options(vulkan_driver_pin_test)
 
 add_executable(vulkan_etc2_emulation_test
+  etc2-submit-test.cc
   vulkan_etc2_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_writer.cc

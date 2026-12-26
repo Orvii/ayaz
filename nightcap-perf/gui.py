@@ -2,6 +2,8 @@ import hashlib
 import json
 import math
 import os
+import secrets
+import shutil
 import sys
 import time
 from datetime import datetime
@@ -44,6 +46,7 @@ try:
         QPlainTextEdit,
         QProgressBar,
         QPushButton,
+        QScrollArea,
         QStackedWidget,
         QToolTip,
         QVBoxLayout,
@@ -95,10 +98,14 @@ CSV_FIELDS = [
     "ayaz_cpu",
     "discord_cpu",
     "openh264_cpu",
+    "top_wait",
     "top_thread",
     "busy_threads",
     "gpu_avg",
     "gpu_peak",
+    "vram_pct",
+    "workers",
+    "scale",
 ]
 
 
@@ -122,7 +129,15 @@ def csv_row(entry):
         **entry,
         **{
             k: launch.get(k)
-            for k in ("fps_target", "record", "antialiasing", "grass", "package")
+            for k in (
+                "fps_target",
+                "record",
+                "antialiasing",
+                "grass",
+                "workers",
+                "scale",
+                "package",
+            )
         },
     }
     row["profile"] = launch.get("profile_name") or entry.get("profile", "")
@@ -159,13 +174,36 @@ muted = "#a4acc4"
 profiles = [
     ("Sabit FPS", "cap", "Ayaz", "Kareleri seçtiğin hedefe göre zamanlar."),
     ("Performans", "perf", "Ayaz", "Doku yükleme ve CPU optimizasyonları."),
-    ("Otomatik", "auto", "Ayaz", "İşlemci sayısı ve OpenH264 durumuna göre seçer."),
+    (
+        "Otomatik",
+        "auto",
+        "Ayaz",
+        "İşlemciye, video paylaşımına ve ekran kartı belleğine göre seçer.",
+    ),
     ("Yayın", "share", "Ayaz", "Discord paylaşımı için CPU beklemesini azaltır."),
     ("Rekabetçi", "play", "Ayaz", "VSync kapalı. Görüntüde yırtılma olabilir."),
     ("Standart", "base", "Ayaz", "Mevcut grafik ayarlarını kullanır."),
     ("Uyumluluk", "fallback", "Kararlı", "Orijinal kararlı sürümle açar."),
+    (
+        "Maksimum FPS",
+        "max",
+        "Ayaz",
+        "Direct Vulkan açık. VSync, FPS göstergesi ve panel FastFlag’leri kapalı.",
+    ),
 ]
 targets = [30, 45, 50, 60, 75, 90, 100, 120, 144, 165, 240]
+WORKERS = ["auto", "1", "2", "3", "4", "5", "6", "7", "8"]
+SCALES = ["native", "900-fsr", "720-fsr", "720-nis"]
+WORKER_NAMES = ["Otomatik", *WORKERS[1:]]
+SCALE_NAMES = ["Yerel (kapalı)", "900p FSR", "720p FSR", "720p NIS"]
+RECORD_MODES = {
+    "perf": "perf-record",
+    "share": "record",
+    "play": "play-record",
+    "auto": "auto-record",
+    "base": "base-record",
+    "max": "max-record",
+}
 
 
 def pick_lang():
@@ -188,6 +226,7 @@ EN = {
     "Başlatıcı": "Launcher",
     "Ölçüm merkezi": "Measurements",
     "Hesap ve kurulum": "Account and setup",
+    "Grafik ve CPU": "Graphics and CPU",
     "●   Hazır": "●   Ready",
     "●   Başlatılıyor": "●   Starting",
     "●   Oyun açık": "●   Game running",
@@ -198,7 +237,7 @@ EN = {
     "Performans": "Performance",
     "Doku yükleme ve CPU optimizasyonları.": "Texture loading and CPU optimizations.",
     "Otomatik": "Automatic",
-    "İşlemci sayısı ve OpenH264 durumuna göre seçer.": "Picks based on CPU count and OpenH264 status.",
+    "İşlemciye, video paylaşımına ve ekran kartı belleğine göre seçer.": "Picks based on available CPU, OpenH264 and single-card VRAM ≤4 GiB.",
     "Yayın": "Streaming",
     "Discord paylaşımı için CPU beklemesini azaltır.": "Reduces CPU waits for Discord screen sharing.",
     "Rekabetçi": "Competitive",
@@ -208,6 +247,9 @@ EN = {
     "Uyumluluk": "Compatibility",
     "Orijinal kararlı sürümle açar.": "Opens with the original stable release.",
     "Kararlı": "Stable",
+    "Maksimum FPS": "Maximum FPS",
+    "Maksimum FPS · V3": "Maximum FPS · V3",
+    "Direct Vulkan açık. VSync, FPS göstergesi ve panel FastFlag’leri kapalı.": "Direct Vulkan on. VSync, FPS overlay and panel FastFlags off.",
     # Launcher page
     "▶    Oyunu başlat": "▶    Start game",
     "Oyun açık": "Game running",
@@ -220,9 +262,11 @@ EN = {
     "FPS hedefi": "FPS target",
     "FPS hedefi   ·   Sabit FPS profilinde etkin": "FPS target   ·   Used by the Fixed FPS profile",
     "Kare sürelerini kaydet": "Record frame times",
+    "Sunum iş parçacığını analiz et": "Profile the present thread",
+    "Ölçüm merkezinde 15 saniye ölç. Analiz FPS’i etkileyebilir.": "Measure for 15 seconds in Measurements. Profiling may affect FPS.",
     "Önceki kaydın üzerine yazar.": "Overwrites the previous recording.",
     "Ölçüm için bu seçeneği aç.": "Turn this on to measure.",
-    "Kayıt için Sabit FPS, Performans veya Yayın seç.": "To record, pick Fixed FPS, Performance or Streaming.",
+    "Kayıt için Uyumluluk dışında bir profil seç.": "To record, pick a profile other than Compatibility.",
     "Son kayıt": "Last recording",
     "Ortalama FPS": "Average FPS",
     "En düşük %1": "1% low",
@@ -253,6 +297,9 @@ EN = {
     "Dosya kaydedilemedi.": "Could not save the file.",
     "P99 − medyan (ms)": "P99 − median (ms)",
     "Ekran kartı (%)": "GPU (%)",
+    "VRAM (%)": "VRAM (%)",
+    "En yoğun iş parçacığı (%)": "Busiest thread (%)",
+    "CPU sırası bekleme (%)": "CPU run queue wait (%)",
     "Seçilen iki kaydı karşılaştır": "Compare the two selected",
     "{when}   •   {profile}   •   {fps} FPS   •   %1 {low}   •   P99 {p99} ms": "{when}   •   {profile}   •   {fps} FPS   •   1% low {low}   •   P99 {p99} ms",
     "KAYIT KARŞILAŞTIRMASI": "RECORDING COMPARISON",
@@ -278,7 +325,7 @@ EN = {
     "Grafik seçenekleri": "Graphics options",
     "Ek ayar yok": "No extra settings",
     "Sonraki başlatmada uygulanacak": "Applies on next launch",
-    "Yalnızca bu panelden başlatılan oyunlara uygulanır. Ayaz kapanınca seçimler sıfırlanır. Çalışan oyun etkilenmez.": "Applies only to games started from this panel. Choices reset when Ayaz closes. A running game is not affected.",
+    "Doku ve ölçekleme seçimlerin kaydedilir. FastFlag seçimleri panel kapanınca sıfırlanır. Değişiklikler bir sonraki başlatmada uygulanır.": "Worker and scaling choices are saved. FastFlags reset when the panel closes. Changes apply on the next launch.",
     "Kenar yumuşatma": "Anti-aliasing",
     "Oyun ayarı": "Game setting",
     "Kapalı": "Off",
@@ -287,6 +334,12 @@ EN = {
     "Hareketsiz": "Still",
     "Çimleri gizle": "Hide grass",
     "Yalnızca arazi çimlerini etkiler. Haritadaki diğer bitkiler aynı kalabilir.": "Affects terrain grass only. Other plants on the map may stay the same.",
+    "Doku iş parçacıkları": "Texture workers",
+    "CPU ile çözülen ETC2 dokuları için üst sınır. 1, tek iş parçacığı kullanır. Güncel Ayaz Player gerekir.": "Total worker threads including the caller. CPU ETC2 only; requires the new Ayaz build.",
+    "Gamescope ön ayarı": "Gamescope preset",
+    "Yerel (kapalı)": "Native (off)",
+    "1080p çıkış, arayüz dahil, tam ekran. Gamescope gerekir; deneysel.": "1080p output, includes UI, full screen. Requires gamescope; experimental.",
+    "Maksimum FPS profilinde panel FastFlag’leri uygulanmaz.": "Panel FastFlags are not applied in the Maximum FPS profile.",
     "Varsayılana dön": "Reset to default",
     "Profili dışa aktar": "Export profile",
     "Profili içe aktar": "Import profile",
@@ -300,6 +353,8 @@ EN = {
     "Bu dosya bir Ayaz profili değil.": "This file is not an Ayaz profile.",
     "Profil veya FPS değeri tanınmıyor.": "Unknown profile or FPS value.",
     "FastFlag değeri tanınmıyor.": "Unknown FastFlag value.",
+    "Ana makine ayarı tanınmıyor.": "Unknown host setting.",
+    "Gamescope bulunamadı. Ön ayarı kapatıp tekrar dene.": "Gamescope was not found. Turn off the preset and try again.",
     "Nightcap {base} tabanlı bağımsız Linux başlatıcısı. Nightcap projesi, "
     "CoderDayton veya Roblox ile resmî bağlantısı yoktur ve onlar tarafından onaylanmamıştır."
     "\n\nApache License 2.0\nCopyright 2026 komaruworld\n"
@@ -616,7 +671,7 @@ class Panel(QWidget):
         self.stack = QStackedWidget()
         self.tabs = []
         for i, txt in enumerate(
-            ["Başlatıcı", "Ölçüm merkezi", "FastFlag", "Hesap ve kurulum"]
+            ["Başlatıcı", "Ölçüm merkezi", "Grafik ve CPU", "Hesap ve kurulum"]
         ):
             b = button(t(txt), lambda _, i=i: self.tab(i), "tab")
             b.setCheckable(True)
@@ -638,6 +693,7 @@ class Panel(QWidget):
         self.title = label("", 42, weight=750)
         info.addWidget(self.title)
         self.desc = label("", 14, "#d3d7ef")
+        self.desc.setWordWrap(True)
         info.addWidget(self.desc)
         info.addStretch()
         self.start = button(t("▶    Oyunu başlat"), self.launch, "start")
@@ -667,6 +723,10 @@ class Panel(QWidget):
         self.record = QCheckBox(t("Kare sürelerini kaydet"))
         self.record.setCursor(Qt.CursorShape.PointingHandCursor)
         a.addWidget(self.record)
+        self.analysis = QCheckBox(t("Sunum iş parçacığını analiz et"))
+        self.analysis.setCursor(Qt.CursorShape.PointingHandCursor)
+        a.addWidget(self.analysis)
+        self.analysis.toggled.connect(self.toggle_analysis)
         self.hint = label("", 12, muted)
         self.hint.setWordWrap(True)
         a.addWidget(self.hint)
@@ -711,6 +771,11 @@ class Panel(QWidget):
         for index, b in enumerate(self.tabs):
             b.setChecked(i == index)
 
+    def toggle_analysis(self, checked):
+        if checked:
+            self.record.setChecked(True)
+        self.refresh()
+
     def refresh(self):
         if hasattr(self, "login"):
             self.sync_hub()
@@ -718,10 +783,20 @@ class Panel(QWidget):
         fixed = key == "cap"
         fps = targets[self.fps.currentIndex()]
         self.fps.setEnabled(fixed)
-        can = key in ("cap", "perf", "share")
+        can = key != "fallback"
+        self.analysis.setVisible(key == "max")
+        if key != "max" or not self.record.isChecked():
+            self.analysis.setChecked(False)
         self.record.setEnabled(can)
         if not can:
             self.record.setChecked(False)
+        host = key != "fallback"
+        self.workers.setEnabled(host)
+        self.scale.setEnabled(host)
+        flags = key != "max"
+        self.aa.setEnabled(flags)
+        self.grass.setEnabled(flags)
+        self.sync_flags()
         self.badge.setText(
             f"{upper(t(branch))}  /  {upper(t(name)) if not fixed else t('FPS HEDEFİ')}"
         )
@@ -745,13 +820,39 @@ class Panel(QWidget):
                 else t("Ölçüm için bu seçeneği aç.")
             )
             if can
-            else t("Kayıt için Sabit FPS, Performans veya Yayın seç.")
+            else t("Kayıt için Uyumluluk dışında bir profil seç.")
         )
+        if self.analysis.isChecked():
+            self.hint.setText(
+                t("Ölçüm merkezinde 15 saniye ölç. Analiz FPS’i etkileyebilir.")
+            )
         self.cfg.setValue("profile", key)
         self.cfg.setValue("fps", self.fps.currentText())
+        self.cfg.setValue("workers", self.workers_value())
+        self.cfg.setValue("scale", self.scale_value())
+
+    def workers_value(self):
+        return WORKERS[self.workers.currentIndex()]
+
+    def scale_value(self):
+        return SCALES[self.scale.currentIndex()]
+
+    def host_suffix(self):
+        if profiles[self.profile.currentIndex()][1] == "fallback":
+            return ""
+        workers, scale = self.workers_value(), self.scale_value()
+        if workers == "auto" and scale == "native":
+            return ""
+        return f"@{workers}:{scale}"
+
+    def needs_gamescope(self):
+        return (
+            profiles[self.profile.currentIndex()][1] != "fallback"
+            and self.scale_value() != "native"
+        )
 
     def mode(self):
-        return self.base_mode() + self.flag_suffix()
+        return self.base_mode() + self.flag_suffix() + self.host_suffix()
 
     def base_mode(self):
         key = profiles[self.profile.currentIndex()][1]
@@ -759,8 +860,10 @@ class Panel(QWidget):
             return ("trace-" if self.record.isChecked() else "cap-") + str(
                 targets[self.fps.currentIndex()]
             )
+        if key == "max" and self.analysis.isChecked():
+            return "max-analysis"
         if self.record.isChecked():
-            return {"perf": "perf-record", "share": "record"}[key]
+            return RECORD_MODES.get(key, key)
         return key
 
     def hub_page(self):
@@ -1101,6 +1204,12 @@ class Panel(QWidget):
         if self.active:
             self.tab(1)
             return
+        if self.needs_gamescope() and not shutil.which("gamescope"):
+            return QMessageBox.warning(
+                self,
+                "Ayaz",
+                t("Gamescope bulunamadı. Ön ayarı kapatıp tekrar dene."),
+            )
         if self.record.isChecked() and trace_file().exists():
             if (
                 QMessageBox.question(
@@ -1113,14 +1222,15 @@ class Panel(QWidget):
                 != QMessageBox.StandardButton.Yes
             ):
                 return
-        started = QProcess.startDetached(
-            BIN, [("login-" if login else "") + self.mode()]
-        )
+        info = self.launch_info()
+        mode = ("login-" if login else "") + self.mode()
+        if info["record"]:
+            info["trace_id"] = secrets.token_hex(16)
+            mode += "#" + info["trace_id"]
+        started = QProcess.startDetached(BIN, [mode])
         if not (started[0] if isinstance(started, tuple) else started):
             return QMessageBox.warning(self, "Ayaz", t("Başlatıcı çalıştırılamadı."))
-        self.cfg.setValue(
-            "last_launch", json.dumps(self.launch_info(), ensure_ascii=False)
-        )
+        self.cfg.setValue("last_launch", json.dumps(info, ensure_ascii=False))
         self.pending = True
         self.sync_hub()
         self.state.setText(t("●   Başlatılıyor"))
@@ -1162,11 +1272,16 @@ class Panel(QWidget):
         if self.isMinimized():
             return
         self.run("status", self.status)
+
+    def load_finished_trace(self):
         try:
             stat = trace_file().stat()
         except OSError:
             self.stamp = None
             self.chart("", 1)
+            return
+        # Do not reparse the entire growing trace or log partial sessions while playing.
+        if self.running or self.pending:
             return
         if stat.st_mtime_ns != self.stamp and "dashboard" not in self.jobs:
             self.stamp = stat.st_mtime_ns
@@ -1175,6 +1290,8 @@ class Panel(QWidget):
     def status(self, text, code):
         self.running = text == "true"
         self.checked = not code
+        if self.checked:
+            self.load_finished_trace()
         self.sync_hub()
         self.state.setText(
             t("●   Durum alınamadı")
@@ -1215,11 +1332,13 @@ class Panel(QWidget):
             self.graph.seconds = seconds
             if str(self.stamp) != self.cfg.value("history_stamp", ""):
                 self.cfg.setValue("history_stamp", str(self.stamp))
+                launch = self.recorded_launch(self.stamp)
                 add_history(
                     {
                         "kind": "frames",
                         "time": self.stamp / 1e9,
-                        "profile": profiles[self.profile.currentIndex()][0],
+                        "profile": launch.get("profile_name", ""),
+                        "launch": launch,
                         "fps": fps,
                         "low": low,
                         "p99": p99,
@@ -1229,28 +1348,53 @@ class Panel(QWidget):
                 self.load_history()
         self.graph.update()
 
-    def flag_suffix(self):
+    def raw_flag_suffix(self):
         aa = ["auto", "0", "2", "4"][self.aa.currentIndex()]
         grass = ["auto", "still", "off"][self.grass.currentIndex()]
         return "" if aa == grass == "auto" else f"+{aa}:{grass}"
 
-    def flag_changed(self):
+    def flag_suffix(self):
+        if profiles[self.profile.currentIndex()][1] == "max":
+            return ""
+        return self.raw_flag_suffix()
+
+    def sync_flags(self):
+        key = profiles[self.profile.currentIndex()][1]
         active = bool(self.flag_suffix())
-        self.tabs[2].setText("FastFlag  •" if active else "FastFlag")
-        self.flag_state.setText(
-            t("Sonraki başlatmada uygulanacak") if active else t("Ek ayar yok")
-        )
-        self.flag_reset.setEnabled(active)
+        self.tabs[2].setText(t("Grafik ve CPU") + ("  •" if active else ""))
+        if active:
+            state = t("Sonraki başlatmada uygulanacak")
+        elif key == "max" and self.raw_flag_suffix():
+            state = t("Maksimum FPS profilinde panel FastFlag’leri uygulanmaz.")
+        else:
+            state = t("Ek ayar yok")
+        self.flag_state.setText(state)
+        self.flag_reset.setEnabled(active or bool(self.host_suffix()))
+
+    def flag_changed(self):
         self.refresh()
 
     def reset_flags(self):
-        self.aa.setCurrentIndex(0)
-        self.grass.setCurrentIndex(0)
+        if self.aa.isEnabled():
+            self.aa.setCurrentIndex(0)
+            self.grass.setCurrentIndex(0)
+        if self.workers.isEnabled():
+            self.workers.setCurrentIndex(0)
+            self.scale.setCurrentIndex(0)
 
     def flag_page(self):
         page = QWidget()
         self.stack.addWidget(page)
-        root = layout(page, space=16)
+        shell = layout(page)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget()
+        scroll.setWidget(content)
+        shell.addWidget(scroll)
+        root = layout(content, space=10)
+        root.setContentsMargins(0, 0, 10, 0)
         head = Landscape()
         head.setObjectName("section")
         root.addWidget(head)
@@ -1263,7 +1407,7 @@ class Panel(QWidget):
         title.addWidget(self.flag_state)
         explanation = label(
             t(
-                "Yalnızca bu panelden başlatılan oyunlara uygulanır. Ayaz kapanınca seçimler sıfırlanır. Çalışan oyun etkilenmez."
+                "Doku ve ölçekleme seçimlerin kaydedilir. FastFlag seçimleri panel kapanınca sıfırlanır. Değişiklikler bir sonraki başlatmada uygulanır."
             ),
             14,
             "#e1e8fc",
@@ -1290,7 +1434,7 @@ class Panel(QWidget):
         ]:
             box = card()
             row.addWidget(box, 1)
-            c = layout(box, space=14, margin=22)
+            c = layout(box, space=10, margin=16)
             c.addWidget(label(t(title), 17, weight=650))
             widget.addItems([t(item) for item in items])
             c.addWidget(widget)
@@ -1298,6 +1442,41 @@ class Panel(QWidget):
             hint.setWordWrap(True)
             c.addWidget(hint)
             widget.currentIndexChanged.connect(self.flag_changed)
+        host = layout(h=True, space=16)
+        root.addLayout(host)
+        self.workers = Selector()
+        self.scale = Selector()
+        saved_workers = self.cfg.value("workers", "auto")
+        saved_scale = self.cfg.value("scale", "native")
+        for widget, title, items, helptext, values, current in [
+            (
+                self.workers,
+                "Doku iş parçacıkları",
+                WORKER_NAMES,
+                "CPU ile çözülen ETC2 dokuları için üst sınır. 1, tek iş parçacığı kullanır. Güncel Ayaz Player gerekir.",
+                WORKERS,
+                saved_workers,
+            ),
+            (
+                self.scale,
+                "Gamescope ön ayarı",
+                SCALE_NAMES,
+                "1080p çıkış, arayüz dahil, tam ekran. Gamescope gerekir; deneysel.",
+                SCALES,
+                saved_scale,
+            ),
+        ]:
+            box = card()
+            host.addWidget(box, 1)
+            c = layout(box, space=10, margin=16)
+            c.addWidget(label(t(title), 17, weight=650))
+            widget.addItems([t(item) for item in items])
+            widget.setCurrentIndex(values.index(current) if current in values else 0)
+            c.addWidget(widget)
+            hint = label(t(helptext), 13, muted)
+            hint.setWordWrap(True)
+            c.addWidget(hint)
+            widget.currentIndexChanged.connect(self.refresh)
         actions = layout(h=True)
         root.addLayout(actions)
         self.flag_reset = button(t("Varsayılana dön"), self.reset_flags)
@@ -1322,13 +1501,22 @@ class Panel(QWidget):
 
     def launch_info(self):
         name, key, _, _ = profiles[self.profile.currentIndex()]
+        flags_off = key == "max"
+        host_off = key == "fallback"
         return {
             "profile": key,
-            "profile_name": name,
+            "profile_name": name + (" · V3" if self.analysis.isChecked() else ""),
+            "analysis": self.analysis.isChecked(),
             "fps_target": targets[self.fps.currentIndex()] if key == "cap" else None,
             "record": self.record.isChecked(),
-            "antialiasing": ["auto", "0", "2", "4"][self.aa.currentIndex()],
-            "grass": ["auto", "still", "off"][self.grass.currentIndex()],
+            "antialiasing": "auto"
+            if flags_off
+            else ["auto", "0", "2", "4"][self.aa.currentIndex()],
+            "grass": "auto"
+            if flags_off
+            else ["auto", "still", "off"][self.grass.currentIndex()],
+            "workers": "auto" if host_off else self.workers_value(),
+            "scale": "native" if host_off else self.scale_value(),
             "package": "stable"
             if key == "fallback"
             else ("legacy" if LEGACY else "ayaz"),
@@ -1336,18 +1524,41 @@ class Panel(QWidget):
 
     def last_launch(self):
         try:
-            return json.loads(self.cfg.value("last_launch", "") or "{}")
-        except ValueError:
+            launch = json.loads(self.cfg.value("last_launch", "") or "{}")
+            return launch if isinstance(launch, dict) else {}
+        except (TypeError, ValueError):
             return {}
+
+    def recorded_launch(self, stamp=None):
+        # A detached launcher can fail before the player ever opens its trace.
+        launch = self.last_launch()
+        trace_id = launch.get("trace_id")
+        if not launch.get("record") or not trace_id:
+            return {}
+        try:
+            with trace_file().open("rb") as stream:
+                if stamp is not None and os.fstat(stream.fileno()).st_mtime_ns != stamp:
+                    return {}
+                if stream.readline(8).strip() != b"[":
+                    return {}
+                event = json.loads(stream.readline(512).rstrip(b",\r\n"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(event, dict) or event.get("name") != f"ayaz:{trace_id}":
+            return {}
+        return launch
 
     def profile_data(self):
         return {
             "ayaz_profile": 1,
+            "analysis": self.analysis.isChecked(),
             "profile": profiles[self.profile.currentIndex()][1],
             "fps": targets[self.fps.currentIndex()],
             "record": self.record.isChecked(),
             "antialiasing": ["auto", "0", "2", "4"][self.aa.currentIndex()],
             "grass": ["auto", "still", "off"][self.grass.currentIndex()],
+            "workers": self.workers_value(),
+            "scale": self.scale_value(),
         }
 
     def apply_profile(self, data):
@@ -1358,16 +1569,29 @@ class Panel(QWidget):
             raise ValueError(t("Profil veya FPS değeri tanınmıyor."))
         aa = ["auto", "0", "2", "4"]
         grass = ["auto", "still", "off"]
+        workers = data.get("workers", data.get("texture_workers", "auto"))
+        scale = data.get("scale", data.get("gamescope", "native"))
         if (
             data.get("antialiasing", "auto") not in aa
             or data.get("grass", "auto") not in grass
         ):
             raise ValueError(t("FastFlag değeri tanınmıyor."))
+        if workers not in WORKERS or scale not in SCALES:
+            raise ValueError(t("Ana makine ayarı tanınmıyor."))
+        self.analysis.setChecked(False)
         self.profile.setCurrentIndex(keys.index(data["profile"]))
         self.fps.setCurrentIndex(targets.index(data["fps"]))
         self.aa.setCurrentIndex(aa.index(data.get("antialiasing", "auto")))
         self.grass.setCurrentIndex(grass.index(data.get("grass", "auto")))
+        self.workers.setCurrentIndex(WORKERS.index(workers))
+        self.scale.setCurrentIndex(SCALES.index(scale))
         self.record.setChecked(bool(data.get("record")) and self.record.isEnabled())
+        if (
+            data["profile"] == "max"
+            and self.record.isChecked()
+            and data.get("analysis") is True
+        ):
+            self.analysis.setChecked(True)
         self.refresh()
 
     def export_profile(self):
@@ -1549,6 +1773,8 @@ class Panel(QWidget):
             parts.append(f"CPU %{number(e['ayaz_cpu'], 0)}")
         if e.get("gpu_avg") is not None:
             parts.append(f"GPU %{number(e['gpu_avg'], 0)}")
+        if e.get("vram_pct") is not None:
+            parts.append(f"VRAM %{number(e['vram_pct'], 0)}")
         return "   •   ".join(p for p in parts if p)
 
     def export_history(self):
@@ -1619,8 +1845,11 @@ class Panel(QWidget):
             ("p99", "P99 kare süresi (ms)", 2, -1),
             ("jitter", "P99 − medyan (ms)", 2, -1),
             ("ayaz_cpu", "Ayaz CPU (%)", 1, -1),
+            ("top_thread", "En yoğun iş parçacığı (%)", 1, -1),
+            ("top_wait", "CPU sırası bekleme (%)", 1, -1),
             ("discord_cpu", "Discord CPU (%)", 1, -1),
             ("gpu_avg", "Ekran kartı (%)", 0, -1),
+            ("vram_pct", "VRAM (%)", 0, -1),
         ]:
             if a.get(key) is None or b.get(key) is None:
                 continue
@@ -1708,6 +1937,8 @@ class Panel(QWidget):
         self.report.appendPlainText(t(title) + "\n" + text + "\n")
         if not code:
             launch = self.last_launch()
+            if launch.get("record") or data.get("frames"):
+                launch = self.recorded_launch()
             add_history(
                 {
                     "kind": "measure",
@@ -1764,6 +1995,12 @@ class Panel(QWidget):
 
 STYLE = """
 QWidget { background:#0e101b;color:#eff0fb;font:14px 'Inter'; }
+QScrollArea {border:0;background:transparent;}
+QScrollArea QScrollBar:vertical {background:#101321;width:6px;border:0;}
+QScrollArea QScrollBar::handle:vertical {background:#454c68;min-height:30px;border-radius:3px;}
+QScrollArea QScrollBar::add-line:vertical,QScrollArea QScrollBar::sub-line:vertical {height:0;}
+QScrollArea QScrollBar::add-page:vertical,QScrollArea QScrollBar::sub-page:vertical {background:transparent;}
+QScrollArea > QWidget > QWidget {background:transparent;}
 QFrame#card {background:#191c2c;border:1px solid #2c3046;border-radius:18px;}
 QLabel,QCheckBox {background:transparent;}
 QPushButton,QComboBox {background:#24293d;border:1px solid #363d55;border-radius:10px;padding:11px 16px;font-weight:600;}

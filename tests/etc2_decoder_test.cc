@@ -1,10 +1,16 @@
 #include "mocktail/graphics/etc2_decoder.h"
 
+#include "../src/graphics/texture-workers.h"
+
+#include <sched.h>
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <iterator>
@@ -258,12 +264,36 @@ TEST(Etc2DecoderTest, DecodesJobsOnWorkersLikeSerialDecode) {
   EXPECT_EQ(short_output, std::vector<std::uint8_t>(4 * 4 * 4 - 1, 0xAB));
 }
 
-// Batches of small textures stay under the old parallel floor; the pool has
-// to decode them exactly as the caller would.
-TEST(Etc2DecoderTest, DecodesManySmallJobsLikeSerialDecode) {
-  constexpr std::size_t kJobs = 24;
-  constexpr std::uint32_t kWidth = 64;
-  constexpr std::uint32_t kHeight = 64;
+TEST(Etc2DecoderTest, TextureWorkerCapsRespectAffinityAndPhysicalCores) {
+  for (const char* value : {"", "auto", "0", "9", "1x", "+2", " 2", "2 ",
+                            "99999999999999999"}) {
+    EXPECT_EQ(ParseTextureWorkers(value), 0U) << value;
+  }
+  EXPECT_EQ(ParseTextureWorkers(nullptr), 0U);
+  for (unsigned workers = 1; workers <= kMaxTextureWorkers; ++workers) {
+    EXPECT_EQ(ParseTextureWorkers(std::to_string(workers).c_str()), workers);
+  }
+  EXPECT_EQ(ResolveTextureWorkers(0, 0, 0), 1U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 2, 1), 1U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 4, 2), 2U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 6, 3), 2U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 8, 8), 7U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 12, 6), 5U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 32, 16), 8U);
+  EXPECT_EQ(ResolveTextureWorkers(0, 8, 0), 3U);
+  EXPECT_EQ(ResolveTextureWorkers(8, 2, 1), 2U);
+
+  cpu_set_t allowed;
+  if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+    EXPECT_EQ(DetectTextureWorkers("8"),
+              std::min(8U, static_cast<unsigned>(CPU_COUNT(&allowed))));
+  }
+  EXPECT_EQ(DetectTextureWorkers("1"), 1U);
+  EXPECT_EQ(DetectTextureWorkers("unknown"), DetectTextureWorkers("auto"));
+}
+
+void ExpectBatchLikeSerial(std::size_t kJobs, std::uint32_t kWidth,
+                           std::uint32_t kHeight) {
   std::vector<std::vector<std::uint8_t>> sources;
   std::vector<std::vector<std::uint8_t>> expected;
   std::vector<std::vector<std::uint8_t>> outputs;
@@ -287,6 +317,14 @@ TEST(Etc2DecoderTest, DecodesManySmallJobsLikeSerialDecode) {
     EXPECT_TRUE(jobs[index].ok) << index;
     EXPECT_EQ(outputs[index], expected[index]) << index;
   }
+}
+
+TEST(Etc2DecoderTest, DecodesManySmallJobsLikeSerialDecode) {
+  ExpectBatchLikeSerial(24, 64, 64);
+}
+
+TEST(Etc2DecoderTest, DecodesManyTinyJobsLikeSerialDecode) {
+  ExpectBatchLikeSerial(704, 7, 7);
 }
 
 // The workers outlive each batch, so a later batch must find them idle.
@@ -344,6 +382,43 @@ TEST(Etc2DecoderTest, RunsAFunctionAcrossPooledWorkersWithoutNewThreads) {
   RunOnDecodeWorkers(run, &second, 3);
   EXPECT_EQ(second.calls.load(), 3);
   EXPECT_EQ(ThreadCount(), pooled);
+}
+
+TEST(Etc2DecoderTest, OverlappingBatchesKeepIndependentContexts) {
+  struct Gate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    unsigned entered = 0;
+    bool release = false;
+  } gate;
+  const auto blocked = [](void* context) {
+    auto& g = *static_cast<Gate*>(context);
+    std::unique_lock<std::mutex> lock(g.mutex);
+    ++g.entered;
+    g.cv.notify_all();
+    g.cv.wait(lock, [&] { return g.release; });
+  };
+  std::thread first([&] { RunOnDecodeWorkers(blocked, &gate, 2); });
+  bool ready;
+  {
+    std::unique_lock<std::mutex> lock(gate.mutex);
+    ready = gate.cv.wait_for(lock, std::chrono::seconds(3),
+                             [&] { return gate.entered == 2; });
+  }
+  EXPECT_TRUE(ready);
+  std::atomic<unsigned> second{0};
+  const auto count = [](void* context) {
+    static_cast<std::atomic<unsigned>*>(context)->fetch_add(1);
+  };
+  RunOnDecodeWorkers(count, &second, 2);
+  EXPECT_EQ(second.load(), 2u);
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.release = true;
+  }
+  gate.cv.notify_all();
+  first.join();
+  EXPECT_EQ(gate.entered, 2u);
 }
 
 TEST(Etc2DecoderTest, AdaptiveBandsMatchSerialDecodeWithInvalidNeighbors) {

@@ -2,8 +2,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+
+// Exported by the player, resolved once by its own Vulkan adapter. Both
+// sides use the same calling thread, so no process-wide lock is needed.
+extern "C" mocktail::profile::Tracker* mocktail_host_profile_v1() {
+  static thread_local mocktail::profile::Tracker tracker;
+  mocktail::profile::Local() = &tracker;
+  return &tracker;
+}
 
 namespace jnivm {
 // Encoded handles are also read by the guest ABI boundary.
@@ -28,8 +37,22 @@ enum class SegmentType : uint8_t {
 using LocalFrame = std::unordered_map<jobject, uint32_t>;
 thread_local std::vector<LocalFrame> g_local_frames;
 std::recursive_mutex g_jni_state_mutex;
-std::unordered_map<jobject, std::unique_ptr<Object>> g_object_storage;
-std::unordered_map<jobject, uint32_t> g_jni_ref_counts;
+// Encoded handles already carry a bounded index. Group ownership, counts
+// and string flags in lazily allocated pages: no per-object hash allocation
+// and no resident metadata for the unused tail of the 100,000-slot table.
+constexpr std::size_t kSlotPageSize = 1024;
+struct SlotMetadata {
+  std::unique_ptr<Object> object;
+  uint32_t refs = 0;
+  bool is_string = false;
+};
+using SlotPage = std::array<SlotMetadata, kSlotPageSize>;
+static std::array<std::unique_ptr<SlotPage>,
+                  (kJniSegmentCapacity + kSlotPageSize - 1) / kSlotPageSize>
+    g_slot_pages;
+static std::size_t g_live_object_count = 0;
+// External handles (including raw array pointers) retain their original map.
+static std::unordered_map<jobject, uint32_t> g_external_ref_counts;
 std::shared_ptr<void> g_segment_owners[kJniSegmentCapacity];
 std::unordered_set<jclass> g_known_classes;
 // One handle per Class. Class slots are never freed, so the table holds at
@@ -38,7 +61,6 @@ std::unordered_map<const Class*, jclass> g_class_handles;
 std::unordered_map<std::string, jobject> g_singleton_objects;
 std::unordered_set<jobject> g_singleton_handles;
 std::unordered_map<std::string, std::shared_ptr<Class>> g_fallback_classes;
-std::unordered_set<jstring> g_known_strings;
 std::unordered_map<jarray, std::unique_ptr<PseudoArray>> g_array_storage;
 static std::atomic<uint8_t> g_segment_types[kJniSegmentCapacity] = {};
 std::vector<int> g_free_slots;
@@ -66,6 +88,61 @@ uint32_t JniIndexFromHandle(jobject obj) {
   return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(obj) >>
                                kJniHandleShift);
 }
+
+// All metadata access is protected by g_jni_state_mutex. Pages remain
+// allocated until shutdown, so a slot's storage does not move.
+static SlotMetadata* FindSlot(uint32_t index) {
+  auto& page = g_slot_pages[index / kSlotPageSize];
+  return page ? &(*page)[index % kSlotPageSize] : nullptr;
+}
+
+static SlotMetadata& EnsureSlot(uint32_t index) {
+  auto& page = g_slot_pages[index / kSlotPageSize];
+  if (!page) page = std::make_unique<SlotPage>();
+  return (*page)[index % kSlotPageSize];
+}
+
+static uint32_t& RefCount(jobject obj) {
+  if (IsSegmentHandle(obj)) return EnsureSlot(JniIndexFromHandle(obj)).refs;
+  return g_external_ref_counts[obj];
+}
+
+static bool DropRefCount(jobject obj, uint32_t count) {
+  if (IsSegmentHandle(obj)) {
+    auto* slot = FindSlot(JniIndexFromHandle(obj));
+    if (!slot || !slot->refs) return false;
+    if (slot->refs > count) {
+      slot->refs -= count;
+      return false;
+    }
+    slot->refs = 0;
+    return true;
+  }
+  auto it = g_external_ref_counts.find(obj);
+  if (it == g_external_ref_counts.end()) return false;
+  if (it->second > count) {
+    it->second -= count;
+    return false;
+  }
+  g_external_ref_counts.erase(it);
+  return true;
+}
+
+bool IsKnownString(jstring str) {
+  const auto obj = reinterpret_cast<jobject>(str);
+  const auto* slot = IsSegmentHandle(obj) ? FindSlot(JniIndexFromHandle(obj))
+                                          : nullptr;
+  return slot && slot->is_string;
+}
+
+void MarkKnownString(jstring str) {
+  const auto obj = reinterpret_cast<jobject>(str);
+  if (IsSegmentHandle(obj)) {
+    if (auto* slot = FindSlot(JniIndexFromHandle(obj))) slot->is_string = true;
+  }
+}
+
+static void ReleaseJniReferences(jobject obj, uint32_t count);
 
 void EnsureLocalFrame() {
   if (g_local_frames.empty()) {
@@ -104,9 +181,7 @@ void ReleaseThreadLocalRefs() {
   g_local_frames.clear();
   for (const LocalFrame& frame : frames) {
     for (const auto& [obj, count] : frame) {
-      for (uint32_t i = 0; i < count; ++i) {
-        ReleaseJniReference(obj);
-      }
+      ReleaseJniReferences(obj, count);
     }
   }
 }
@@ -115,15 +190,15 @@ void RetainJniReference(jobject obj) {
   if (obj == nullptr) {
     return;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
-  ++g_jni_ref_counts[obj];
+  JniStateGuard lock;
+  ++RefCount(obj);
 }
 
 void ReportHandleTableFull();
 
 int AllocateSegmentSlot(void* value, std::shared_ptr<void> owner = nullptr,
                         SegmentType type = SegmentType::kObject) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   int index = 0;
   if (!g_free_slots.empty()) {
     index = g_free_slots.back();
@@ -143,7 +218,7 @@ int AllocateSegmentSlot(void* value, std::shared_ptr<void> owner = nullptr,
 }
 
 std::shared_ptr<Class> FallbackClassForName(const std::string& class_name) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto it = g_fallback_classes.find(class_name);
   if (it != g_fallback_classes.end()) {
     return it->second;
@@ -154,7 +229,7 @@ std::shared_ptr<Class> FallbackClassForName(const std::string& class_name) {
 }
 
 std::shared_ptr<Class> ClassFromJClass(jclass clazz) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (!clazz) {
     return nullptr;
   }
@@ -175,7 +250,7 @@ std::shared_ptr<Class> ClassFromJClass(jclass clazz) {
 }
 
 jclass StoreClass(std::shared_ptr<Class> cls) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (!cls) {
     return nullptr;
   }
@@ -196,38 +271,33 @@ jclass StoreClass(std::shared_ptr<Class> cls) {
 }
 
 jobject StoreObject(std::unique_ptr<Object> object) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   Object* raw_ptr = object.get();
   int index = AllocateSegmentSlot(raw_ptr, nullptr, SegmentType::kObject);
   if (index <= 0) {
     return nullptr;
   }
   jobject handle = JniHandleFromIndex(static_cast<uint32_t>(index));
-  g_object_storage[handle] = std::move(object);
-  g_jni_ref_counts[handle] = 1;
+  auto& slot = EnsureSlot(index);
+  slot.object = std::move(object);
+  slot.refs = 1;
+  slot.is_string = false;
+  ++g_live_object_count;
   RegisterLocalRef(handle);
   return handle;
 }
 
-void ReleaseJniReference(jobject obj) {
-  if (obj == nullptr || g_shutting_down_jnivm) {
+static void ReleaseJniReferences(jobject obj, uint32_t count) {
+  if (obj == nullptr || count == 0 || g_shutting_down_jnivm) {
     return;
   }
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   if (g_shutting_down_jnivm) {
     return;
   }
   // Every live object and array holds a count, so a handle without one was
   // already released. Releasing it again would queue its slot twice.
-  auto ref_it = g_jni_ref_counts.find(obj);
-  if (ref_it == g_jni_ref_counts.end()) {
-    return;
-  }
-  if (ref_it->second > 1) {
-    --ref_it->second;
-    return;
-  }
-  g_jni_ref_counts.erase(ref_it);
+  if (!DropRefCount(obj, count)) return;
 
   auto arr_it = g_array_storage.find(reinterpret_cast<jarray>(obj));
   if (arr_it != g_array_storage.end()) {
@@ -248,21 +318,25 @@ void ReleaseJniReference(jobject obj) {
   if (g_singleton_handles.count(obj) != 0) {
     return;
   }
-  const uint32_t index = JniIndexFromHandle(obj);
-  if (index > 0 && index < kJniSegmentCapacity) {
+  if (IsSegmentHandle(obj)) {
+    const uint32_t index = JniIndexFromHandle(obj);
+    auto* slot = FindSlot(index);
+    if (slot) slot->is_string = false;
     g_segment_types[index].store(static_cast<uint8_t>(SegmentType::kEmpty),
                                  std::memory_order_release);
     my_segment[index] = nullptr;
     g_segment_owners[index].reset();
     g_free_slots.push_back(static_cast<int>(index));
+    // Move out before the destructor can recursively release other slots.
+    if (slot) {
+      auto dying_object = std::move(slot->object);
+      if (dying_object) --g_live_object_count;
+    }
   }
-  g_known_strings.erase(reinterpret_cast<jstring>(obj));
-  std::unique_ptr<Object> dying_object;
-  auto obj_it = g_object_storage.find(obj);
-  if (obj_it != g_object_storage.end()) {
-    dying_object = std::move(obj_it->second);
-    g_object_storage.erase(obj_it);
-  }
+}
+
+void ReleaseJniReference(jobject obj) {
+  ReleaseJniReferences(obj, 1);
 }
 
 PseudoJavaObject* PseudoObjectFromRef(jobject obj) {
@@ -304,7 +378,7 @@ jobject MakeObject(jclass clazz) {
 }
 
 jobject SingletonObject(const std::string& class_name) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto it = g_singleton_objects.find(class_name);
   if (it != g_singleton_objects.end()) {
     return it->second;
@@ -328,22 +402,24 @@ std::string_view ObjectClassName(jobject obj) {
 }
 
 void MarkSingletonHandle(jobject obj) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   g_singleton_handles.insert(obj);
 }
 
 // Logs once per process which classes hold the live handles, so the leak
 // behind a later null FindClass or NewStringUTF can be named.
 void ReportHandleTableFull() {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   static bool reported = false;
   if (reported) {
     return;
   }
   reported = true;
   std::unordered_map<std::string_view, std::size_t> live_by_class;
-  for (const auto& entry : g_object_storage) {
-    std::string_view name = ObjectClassName(entry.first);
+  for (uint32_t index = 1; index < kJniSegmentCapacity; ++index) {
+    const auto* slot = FindSlot(index);
+    if (!slot || !slot->object) continue;
+    std::string_view name = ObjectClassName(JniHandleFromIndex(index));
     ++live_by_class[name.empty() ? std::string_view("<unknown>") : name];
   }
   std::vector<std::pair<std::string_view, std::size_t>> ranked(
@@ -356,7 +432,7 @@ void ReportHandleTableFull() {
   fprintf(stderr,
           "[JNI] handle table full (%u slots): %zu objects, %zu classes, "
           "%zu arrays live; new objects return null\n",
-          kJniSegmentCapacity, g_object_storage.size(),
+          kJniSegmentCapacity, g_live_object_count,
           g_class_handles.size(), g_array_storage.size());
   for (std::size_t i = 0; i < shown; ++i) {
     fprintf(stderr, "[JNI]   %zu x %.*s\n", ranked[i].second,
@@ -365,49 +441,49 @@ void ReportHandleTableFull() {
 }
 
 PseudoArray* ArrayFromRef(jarray array) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  JniStateGuard lock;
   auto it = g_array_storage.find(array);
   return it == g_array_storage.end() ? nullptr : it->second.get();
 }
 
 jbyteArray MakeByteArray(jsize len) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
   auto array = std::make_unique<PseudoArray>();
   if (len > 0) {
     array->bytes.resize(static_cast<std::size_t>(len));
   }
+  JniStateGuard lock;
   jbyteArray ref = reinterpret_cast<jbyteArray>(array.get());
   g_array_storage[ref] = std::move(array);
-  g_jni_ref_counts[reinterpret_cast<jobject>(ref)] = 1;
+  RefCount(reinterpret_cast<jobject>(ref)) = 1;
   RegisterLocalRef(reinterpret_cast<jobject>(ref));
   return ref;
 }
 
 jfloatArray MakeFloatArray(jsize len) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
   auto array = std::make_unique<PseudoArray>();
   if (len > 0) {
     array->floats.resize(static_cast<std::size_t>(len));
   }
+  JniStateGuard lock;
   jfloatArray ref = reinterpret_cast<jfloatArray>(array.get());
   g_array_storage[ref] = std::move(array);
-  g_jni_ref_counts[reinterpret_cast<jobject>(ref)] = 1;
+  RefCount(reinterpret_cast<jobject>(ref)) = 1;
   RegisterLocalRef(reinterpret_cast<jobject>(ref));
   return ref;
 }
 
 jobjectArray MakeObjectArray(jsize len, jobject init) {
-  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
   auto array = std::make_unique<PseudoArray>();
   if (len > 0) {
     array->objects.resize(static_cast<std::size_t>(len), init);
-    if (init != nullptr) {
-      g_jni_ref_counts[init] += static_cast<uint32_t>(len);
-    }
+  }
+  JniStateGuard lock;
+  if (len > 0 && init != nullptr) {
+    RefCount(init) += static_cast<uint32_t>(len);
   }
   jobjectArray ref = reinterpret_cast<jobjectArray>(array.get());
   g_array_storage[ref] = std::move(array);
-  g_jni_ref_counts[reinterpret_cast<jobject>(ref)] = 1;
+  RefCount(reinterpret_cast<jobject>(ref)) = 1;
   RegisterLocalRef(reinterpret_cast<jobject>(ref));
   return ref;
 }
@@ -443,9 +519,7 @@ jobject PopLocalJniFrame(jobject result) {
   else
     g_local_frames.back().clear();
   for (const auto& [obj, count] : frame) {
-    for (uint32_t i = 0; i < count; ++i) {
-      ReleaseJniReference(obj);
-    }
+    ReleaseJniReferences(obj, count);
   }
   RegisterLocalRef(result);
   return result;

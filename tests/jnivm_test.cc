@@ -1,8 +1,12 @@
 // Modified by vii from komaruworld/mocktail. See README "About this fork".
 #include "jnivm/jnivm.h"
+#include "mocktail/host-profile.h"
+
+extern "C" mocktail::profile::Tracker* mocktail_host_profile_v1();
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -1675,6 +1679,69 @@ TEST_F(JniVmTest, JniStringsPreserveUtf16SurrogatePairsAndModifiedUtf8) {
   env->GetStringRegion(value, 0, 3, utf16_region);
   EXPECT_EQ(std::vector<jchar>(utf16_region, utf16_region + 3),
             std::vector<jchar>(unicode, unicode + 3));
+}
+
+TEST_F(JniVmTest, SharedUtf8StoragePreservesBothConstructionPaths) {
+  JNIEnv *env = vm_->GetJNIEnv();
+  const std::string text = "menu/graphics/texture-\xc3\xa9-\xe2\x98\x83";
+  const jstring original = env->NewStringUTF(text.c_str());
+  ASSERT_NE(original, nullptr);
+  const jchar *wide = env->GetStringChars(original, nullptr);
+  ASSERT_NE(wide, nullptr);
+  const jstring copy = env->NewString(wide, env->GetStringLength(original));
+  env->ReleaseStringChars(original, wide);
+  ASSERT_NE(copy, nullptr);
+  env->DeleteLocalRef(original);
+  const char *bytes = env->GetStringUTFChars(copy, nullptr);
+  ASSERT_NE(bytes, nullptr);
+  EXPECT_EQ(env->GetStringUTFLength(copy), static_cast<jsize>(text.size()));
+  EXPECT_EQ(text, bytes);
+  env->ReleaseStringUTFChars(copy, bytes);
+  env->DeleteLocalRef(copy);
+}
+
+TEST_F(JniVmTest, ProfileBridgeAccumulatesStateAndLockTimeOnCallingThread) {
+  using namespace mocktail::profile;
+  std::thread presenter([this] {
+    JNIEnv* env = vm_->GetJNIEnv();
+    EXPECT_EQ(Local(), nullptr);
+    auto* tracker = mocktail_host_profile_v1();
+    ASSERT_EQ(Local(), tracker);
+    Sample out;
+    tracker->Boundary(Now(), out);
+    for (int i = 0; i < 64; ++i) {
+      const auto text = env->NewStringUTF("test");
+      EXPECT_EQ(ReadJavaString(env, text), "test");
+      env->DeleteLocalRef(text);
+    }
+    EXPECT_EQ(tracker->current, Area::Other);
+    EXPECT_GT(tracker->sample.times[static_cast<unsigned>(Area::JniLock)].wall, 0u);
+    EXPECT_GT(tracker->sample.times[static_cast<unsigned>(Area::JniState)].cpu, 0u);
+  });
+  presenter.join();
+  EXPECT_EQ(mocktail::profile::Local(), nullptr);
+}
+
+TEST_F(JniVmTest, AsciiFastPathOwnsBytesAndWidensEveryNonzeroAsciiUnit) {
+  JNIEnv *env = vm_->GetJNIEnv();
+  for (int length : {0, 1, 15, 16, 31, 32, 127, 256, 1025}) {
+    std::string ascii;
+    for (int i = 0; i < length; ++i) {
+      ascii.push_back(static_cast<char>(1 + i % 127));
+    }
+    auto input = ascii;
+    const auto text = env->NewStringUTF(input.c_str());
+    input.assign(input.size(), 'x');
+    ASSERT_NE(text, nullptr);
+    EXPECT_EQ(env->GetStringLength(text), length);
+    EXPECT_EQ(env->GetStringUTFLength(text), length);
+    EXPECT_EQ(ReadJavaString(env, text), ascii);
+    const auto *wide = env->GetStringChars(text, nullptr);
+    if (length) ASSERT_NE(wide, nullptr);
+    for (int i = 0; i < length; ++i) EXPECT_EQ(wide[i], ascii[i]);
+    env->ReleaseStringChars(text, wide);
+    env->DeleteLocalRef(text);
+  }
 }
 
 TEST_F(JniVmTest, NewStringUtfAcceptsUnicodeAndUsesJniModifiedUtf8) {
@@ -3490,6 +3557,62 @@ TEST_F(JniVmTest, NativeQuoteInterfaceReportsKeystoreUnavailable) {
   const std::string message(reinterpret_cast<const char*>(bytes.data() + 2),
                             static_cast<std::size_t>(length - 2));
   EXPECT_NE(message.find("AndroidKeyStore"), std::string::npos);
+}
+
+TEST_F(JniVmTest, BulkLocalFrameReleaseKeepsGlobalReferenceAlive) {
+  auto* java_vm = vm_->GetJavaVM();
+  JNIEnv* env = nullptr;
+  ASSERT_EQ(java_vm->AttachCurrentThread(reinterpret_cast<void**>(&env),
+                                        nullptr), JNI_OK);
+  ASSERT_EQ(env->PushLocalFrame(4096), JNI_OK);
+  jstring text = env->NewStringUTF("shared reference");
+  ASSERT_NE(text, nullptr);
+  jobject global = env->NewGlobalRef(text);
+  for (int i = 0; i < 4096; ++i) {
+    ASSERT_EQ(env->NewLocalRef(text), text);
+  }
+  env->PopLocalFrame(nullptr);
+  EXPECT_EQ(ReadJavaString(env, static_cast<jstring>(global)),
+            "shared reference");
+  env->DeleteGlobalRef(global);
+  // Reuse the released slot as a non-string object.
+  jclass cls = env->FindClass("java/lang/Object");
+  jobject next = env->AllocObject(cls);
+  ASSERT_NE(next, nullptr);
+  env->DeleteLocalRef(next);
+}
+
+TEST_F(JniVmTest, ConcurrentStringConstructionPreservesText) {
+  auto* java_vm = vm_->GetJavaVM();
+  std::vector<std::thread> threads;
+  for (int index = 0; index < 6; ++index) {
+    threads.emplace_back([java_vm, index] {
+      JNIEnv* env = nullptr;
+      ASSERT_EQ(java_vm->AttachCurrentThread(reinterpret_cast<void**>(&env),
+                                            nullptr), JNI_OK);
+      const std::string ascii(17 + index * 16, 'a' + index);
+      const std::string unicode = ascii + "\xc3\xa9\xed\xa0\xbd\xed\xb8\x80";
+      const jchar chars[] = {0x0041, 0x0000, 0x00e9, 0xd83d, 0xde00};
+      for (int round = 0; round < 100; ++round) {
+        for (const auto* text : {&ascii, &unicode}) {
+          jstring value = env->NewStringUTF(text->c_str());
+          ASSERT_NE(value, nullptr);
+          EXPECT_EQ(ReadJavaString(env, value), *text);
+          env->DeleteLocalRef(value);
+        }
+        jstring wide = env->NewString(chars, 5);
+        ASSERT_NE(wide, nullptr);
+        EXPECT_EQ(env->GetStringLength(wide), 5);
+        const jchar* copy = env->GetStringChars(wide, nullptr);
+        ASSERT_NE(copy, nullptr);
+        EXPECT_TRUE(std::equal(chars, chars + 5, copy));
+        env->ReleaseStringChars(wide, copy);
+        env->DeleteLocalRef(wide);
+      }
+      EXPECT_EQ(java_vm->DetachCurrentThread(), JNI_OK);
+    });
+  }
+  for (auto& thread : threads) thread.join();
 }
 
 TEST_F(JniVmTest, DetachCurrentThreadReleasesThatThreadsLocalRefs) {

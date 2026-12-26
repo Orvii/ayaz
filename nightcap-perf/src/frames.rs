@@ -42,7 +42,8 @@ fn stats(v: &mut [f64]) -> Option<Stats> {
         count: n,
     })
 }
-fn samples_from(input: impl Read) -> io::Result<Vec<f64>> {
+fn samples_from(input: impl Read, live: bool) -> io::Result<(Vec<f64>, super::analysis::Analysis)> {
+    let mut analysis = super::analysis::Analysis::default();
     let mut reader = BufReader::new(input);
     let mut samples = Vec::new();
     let mut line = String::new();
@@ -56,11 +57,18 @@ fn samples_from(input: impl Read) -> io::Result<Vec<f64>> {
                 "Kayıt çok büyük. Daha kısa bir kayıt seç.",
             ));
         }
+        // A live snapshot may end inside the writer's latest flush. Completed
+        // traces still pass the final row to the strict profile decoder.
+        if live && !line.ends_with('\n') {
+            break;
+        }
         if let Some(x) = interval(&line) {
             samples.push(x)
+        } else {
+            analysis.ingest(&line);
         }
     }
-    Ok(samples)
+    Ok((samples, analysis))
 }
 
 // Each chart point covers a time interval, not a fixed number of frames.
@@ -96,10 +104,10 @@ fn chart(mut samples: Vec<f64>) -> io::Result<String> {
     Ok(result)
 }
 pub fn dashboard(path: &Path) -> io::Result<String> {
-    chart(samples_from(File::open(path)?)?)
+    chart(samples_from(File::open(path)?, false)?.0)
 }
-fn read_stats(input: impl Read) -> io::Result<(String, Stats)> {
-    let mut samples = samples_from(input)?;
+fn read_stats(input: impl Read, live: bool) -> io::Result<(String, Stats)> {
+    let (mut samples, analysis) = samples_from(input, live)?;
     let s = stats(&mut samples).ok_or_else(|| io::Error::other("Ayaz kare aralığı bulunamadı."))?;
     let low = s
         .low
@@ -108,12 +116,12 @@ fn read_stats(input: impl Read) -> io::Result<(String, Stats)> {
         format!(
             "{} aralık • {:.1} FPS • En yavaş %1 {} • P99 {:.2} ms • P99−medyan {:.2} ms",
             s.count, s.fps, low, s.p99, s.jitter
-        ),
+        ) + &analysis.report(),
         s,
     ))
 }
 fn read(input: impl Read) -> io::Result<String> {
-    Ok(read_stats(input)?.0)
+    Ok(read_stats(input, false)?.0)
 }
 pub fn analyze(path: &Path) -> io::Result<String> {
     read(File::open(path)?)
@@ -134,7 +142,7 @@ impl Window {
             return Err(io::Error::other("Kayıt ilerlemedi."));
         }
         self.0.seek(SeekFrom::Start(self.1))?;
-        read_stats(self.0.take(end - self.1))
+        read_stats(self.0.take(end - self.1), true)
     }
 }
 #[cfg(test)]

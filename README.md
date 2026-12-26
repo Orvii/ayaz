@@ -19,6 +19,7 @@ istemcisi pakete dahil değildir.
 - **Performans:** isteğe bağlı kare hızı sınırlama (`NIGHTCAP_HOST_FPS`),
   yalnızca kare sürelerini yazan hafif kayıt modu, ETC2 dokularının çekirdeklere
   daha iyi bölünmesi, fare ve metin girişinde daha az iş.
+- **Host-core performansı:** [SIMD, JNI, Vulkan ve A/B ölçümleri](docs/ayaz-core-next.md).
 - **Ayaz başlatıcısı** ([nightcap-perf/](nightcap-perf/README.md)): FPS
   profilleri, kare süresi raporları, Discord paylaşımı ölçümü, ölçüm geçmişi,
   FastFlag seçenekleri, profil dışa/içe aktarma ve Flatpak kurulumu.
@@ -264,10 +265,8 @@ caused by `Color3` errors in the newer SDUI page. An explicit
 PC profiles also set `FIntFlyoutTestVariantRollout12` to `2`, which shows the
 desktop side panel menu. An explicit override takes precedence.
 
-PC profiles set `FFlagDebugDisableDRS` to `true`. Roblox's dynamic resolution
-otherwise draws the 3D scene a pixel smaller than the window and stretches it,
-which blurs everything but the UI. Set it to `false` to let Roblox lower the
-resolution when the frame rate drops.
+Ayaz leaves dynamic resolution to the client by default. An existing explicit
+user override is not removed. See [host performance profiles](docs/host-performance.md).
 
 PC profiles compile the app's menus to native code with
 `FFlagDebugLuauCodegenAll`, and turn it off while you are in a game. Setting

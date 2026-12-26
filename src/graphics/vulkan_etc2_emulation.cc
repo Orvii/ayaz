@@ -4,6 +4,8 @@
 #include "mocktail/graphics/chrome_trace_writer.h"
 #include "mocktail/graphics/etc2_gpu_decoder.h"
 #include "mocktail/graphics/texture_override.h"
+#include "mocktail/host-profile.h"
+#include "texture-workers.h"
 
 #include <algorithm>
 #include <limits>
@@ -303,14 +305,14 @@ VkDeviceSize HostTextureBytes(EtcFormat format, const VkImageCreateInfo& info,
 }
 
 bool ShouldLog(std::atomic<unsigned>* counter, unsigned limit) {
-  return counter->fetch_add(1, std::memory_order_relaxed) < limit;
+  // Once saturated, the render and upload threads can share a read-only line.
+  return counter->load(std::memory_order_relaxed) < limit &&
+         counter->fetch_add(1, std::memory_order_relaxed) < limit;
 }
 
-// Decode threads for one submit, the submitting thread included. Half the
-// host's hardware threads, at most 8, leave cores for the game's own threads.
+// Initialize on the decode path, after the host has configured affinity.
 unsigned DecodeWorkerCount() {
-  static const unsigned count =
-      std::min(8U, std::max(1U, std::thread::hardware_concurrency() / 2));
+  static const unsigned count = DetectTextureWorkers(std::getenv("AYAZ_TEXTURE_WORKERS"));
   return count;
 }
 
@@ -1016,6 +1018,9 @@ struct DecodeBatch {
   // the copy's completion. Unmapping or freeing that memory drains pending
   // decodes first, so the pointers stay dereferenceable.
   std::vector<const std::uint8_t*> deferred_sources;
+  // Only a single tightly packed, already mapped HOST_CACHED upload may
+  // bypass the gather. The normal deferred-read ticket protects its lifetime.
+  bool direct_cached_source = false;
   std::vector<BlockCopy> block_copies;
 };
 
@@ -1721,12 +1726,18 @@ struct VulkanEtc2Emulation::State {
            bound_logs.load(std::memory_order_relaxed) < kBoundLogs;
   }
 
-  // The application's writes, or a copy in `scratch` whose combined image
-  // samplers on views with top levels use shifted samplers.
+  struct DescriptorScratch {
+    VkWriteDescriptorSet single;
+    VkDescriptorImageInfo image;
+    std::vector<VkWriteDescriptorSet> writes;
+    std::vector<std::vector<VkDescriptorImageInfo>> images;
+  };
+
+  // Keep patched pointers alive until the host call returns, including when
+  // another descriptor update is recorded concurrently or reentrantly.
   const VkWriteDescriptorSet* ShiftWriteSamplers(
       std::uint32_t count, const VkWriteDescriptorSet* writes,
-      std::vector<VkWriteDescriptorSet>* scratch,
-      std::vector<std::vector<VkDescriptorImageInfo>>* images) {
+      DescriptorScratch& storage) {
     if (count == 0 || writes == nullptr ||
         (!pairs_possible.load(std::memory_order_acquire) && !NotingBinds())) {
       return writes;
@@ -1750,6 +1761,15 @@ struct VulkanEtc2Emulation::State {
         if (shifted == info.sampler) {
           continue;
         }
+        if (count == 1 && write.descriptorCount == 1) {
+          // Vulkan permits ignored descriptor fields to be indeterminate.
+          // Copy the representations without evaluating unused pointers.
+          std::memcpy(&storage.image, &info, sizeof(info));
+          storage.image.sampler = shifted;
+          std::memcpy(&storage.single, &write, sizeof(write));
+          storage.single.pImageInfo = &storage.image;
+          return &storage.single;
+        }
         if (patched.empty()) {
           patched.assign(write.pImageInfo,
                          write.pImageInfo + write.descriptorCount);
@@ -1759,15 +1779,14 @@ struct VulkanEtc2Emulation::State {
       if (patched.empty()) {
         continue;
       }
-      if (scratch->empty()) {
-        scratch->assign(writes, writes + count);
-        // Patched infos are pointed at, so they must not move.
-        images->reserve(count);
+      if (storage.writes.empty()) {
+        storage.writes.assign(writes, writes + count);
+        storage.images.reserve(count);
       }
-      images->push_back(std::move(patched));
-      (*scratch)[index].pImageInfo = images->back().data();
+      storage.images.push_back(std::move(patched));
+      storage.writes[index].pImageInfo = storage.images.back().data();
     }
-    return scratch->empty() ? writes : scratch->data();
+    return storage.writes.empty() ? writes : storage.writes.data();
   }
 
   // The application's template data, or a copy in `scratch` with shifted
@@ -1887,7 +1906,7 @@ struct VulkanEtc2Emulation::State {
   std::atomic<std::uint64_t> barrier_log_ns{0};
   std::unordered_map<VkBuffer, BufferBinding> buffers;
   std::unordered_map<VkDeviceMemory, Mapping> mappings;
-  std::unordered_map<VkDeviceMemory, bool> host_readable;
+  std::unordered_map<VkDeviceMemory, VkMemoryPropertyFlags> allocation_flags;
   std::unordered_map<VkDeviceMemory, std::uint64_t> deferred_reads;
   std::unordered_map<VkCommandBuffer, CommandRecord> commands;
   struct QueueFamily {
@@ -2415,6 +2434,12 @@ struct VulkanEtc2Emulation::State {
     if (jobs.empty()) {
       return;
     }
+    if (jobs.size() == 1) {
+      const EmitJob& job = jobs.front();
+      EmitUpload(*job.upload, job.compressed, job.decoded,
+                 job.picked ? &job.replacement : nullptr);
+      return;
+    }
     // DecodeAndEmit keeps uploads that share kept blocks in separate
     // batches, so a batch needs no order of its own.
     std::vector<EmitJob> level_zero;
@@ -2479,14 +2504,40 @@ struct VulkanEtc2Emulation::State {
     if (jobs.empty()) {
       return;
     }
+    // Memcpy needs more bytes per wake than a CPU resample. Estimate the
+    // regular CPU path only; keep the existing scheduling for other paths.
+    constexpr std::uint64_t kCopyBytesPerWorker = 64 * 1024;
+    constexpr std::uint64_t kScaleBytesPerWorker = 4 * 1024;
+    std::uint64_t work = 0;
+    bool regular = worker_count > 1;
+    for (const EmitJob& job : jobs) {
+      const PendingUpload& upload = *job.upload;
+      if (overrides.enabled() || upload.keep_only || upload.widened ||
+          upload.scale_row_blocks != 0) {
+        regular = false;
+        break;
+      }
+      work += upload.target_bytes *
+              (upload.scale > 1 ? kCopyBytesPerWorker / kScaleBytesPerWorker
+                                : 1);
+    }
+    const unsigned threads = regular
+        ? TextureBatchWorkers(worker_count, jobs.size(), work,
+                              kCopyBytesPerWorker)
+        : static_cast<unsigned>(std::min<std::size_t>(worker_count, jobs.size()));
+    if (threads <= 1) {
+      for (const EmitJob& job : jobs) {
+        EmitUpload(*job.upload, job.compressed, job.decoded,
+                   job.picked ? &job.replacement : nullptr);
+      }
+      return;
+    }
     EmitQueue queue;
     queue.state = this;
     queue.jobs = std::move(jobs);
-    const std::size_t threads =
-        std::min<std::size_t>(std::max(worker_count, 1U), queue.jobs.size());
     RunOnDecodeWorkers(
         [](void* context) { static_cast<EmitQueue*>(context)->Run(); }, &queue,
-        static_cast<unsigned>(threads));
+        threads);
   }
 
   VkDeviceSize MaxGpuStagingBytes() const {
@@ -3214,60 +3265,62 @@ struct VulkanEtc2Emulation::State {
     return command_buffer;
   }
 
-  std::vector<VkCommandBuffer> GpuDecodeCommands(
+  // The caller holds mutex across both GPU collection and CPU gathering.
+  // A miss here skips the second traversal, including unrelated submissions
+  // while a different thread still owns staged texture uploads.
+  bool CollectGpuDecodesLocked(
       const VkCommandBuffer* command_buffers, std::uint32_t count,
-      VkQueue queue) {
-    std::vector<VkCommandBuffer> out;
+      VkQueue queue, std::vector<VkCommandBuffer>& out) {
+    bool cpu_work = false;
     ChromeTraceWriter* const trace = ActiveProfileTrace();
     const std::uint64_t start_ns = trace != nullptr ? TraceClockNanos() : 0;
     std::int64_t uploads = 0;
     std::int64_t compressed_bytes = 0;
     std::int64_t decoded_bytes = 0;
     std::int64_t recorded_buffers = 0;
-    std::lock_guard<std::mutex> lock(mutex);
     const auto queue_record = queue_families.find(queue);
-    const auto add = [&](VkCommandBuffer command_buffer) {
-      const auto record = commands.find(command_buffer);
-      if (record == commands.end() || record->second.gpu_uploads.empty()) {
-        return;
-      }
+    const auto add = [&](CommandRecord& record) {
+      cpu_work |= !record.uploads.empty() || !record.block_copies.empty();
+      if (record.gpu_uploads.empty()) return;
       if (queue_record == queue_families.end()) {
         LogFailure("GPU-decoded upload submitted to an unknown queue");
         return;
       }
-      for (const GpuUpload& upload : record->second.gpu_uploads) {
-        ++uploads;
-        compressed_bytes += static_cast<std::int64_t>(upload.source_span);
-        decoded_bytes += static_cast<std::int64_t>(Etc2GpuOutputBytes(upload.job));
+      if (trace != nullptr) {
+        for (const GpuUpload& upload : record.gpu_uploads) {
+          ++uploads;
+          compressed_bytes += static_cast<std::int64_t>(upload.source_span);
+          decoded_bytes += static_cast<std::int64_t>(Etc2GpuOutputBytes(upload.job));
+        }
       }
       const std::uint32_t family = queue_record->second.family;
-      for (const DecodeCommands& recorded : record->second.decode_commands) {
+      for (const DecodeCommands& recorded : record.decode_commands) {
         if (recorded.family == family) {
           out.push_back(recorded.buffer);
           return;
         }
       }
       ++recorded_buffers;
-      const VkDevice device = record->second.gpu_uploads.front().device;
+      const VkDevice device = record.gpu_uploads.front().device;
       const HostDevice* dev = Find(device);
       const VkCommandBuffer recorded =
           dev == nullptr ? VK_NULL_HANDLE
                          : RecordDecodeCommands(*dev, family,
-                                                record->second.gpu_uploads);
+                                                record.gpu_uploads);
       if (recorded == VK_NULL_HANDLE) {
         LogFailure("could not record the GPU decode commands");
         return;
       }
-      record->second.decode_commands.push_back({device, family, recorded});
+      record.decode_commands.push_back({device, family, recorded});
       out.push_back(recorded);
     };
     for (std::uint32_t index = 0; index < count; ++index) {
-      add(command_buffers[index]);
       const auto record = commands.find(command_buffers[index]);
-      if (record != commands.end()) {
-        for (VkCommandBuffer secondary : record->second.secondaries) {
-          add(secondary);
-        }
+      if (record == commands.end()) continue;
+      add(record->second);
+      for (VkCommandBuffer secondary : record->second.secondaries) {
+        const auto child = commands.find(secondary);
+        if (child != commands.end()) add(child->second);
       }
     }
     if (trace != nullptr && uploads > 0) {
@@ -3277,7 +3330,7 @@ struct VulkanEtc2Emulation::State {
                     {"decoded_bytes", decoded_bytes},
                     {"recorded", recorded_buffers}});
     }
-    return out;
+    return cpu_work;
   }
 
   void FreeDecodeCommands(const std::vector<DecodeCommands>& doomed) {
@@ -3445,17 +3498,25 @@ struct VulkanEtc2Emulation::State {
                     static_cast<std::int64_t>(batch.source_bytes));
     trace_scope.Arg("decoded_bytes",
                     static_cast<std::int64_t>(batch.decoded_bytes));
-    batch.source.EnsureSize(batch.source_bytes);
+    const std::uint8_t* compressed = nullptr;
+    if (batch.direct_cached_source) {
+      compressed = batch.deferred_sources.front();
+      trace_scope.Arg("direct_cached_source", 1);
+    } else {
+      batch.source.EnsureSize(batch.source_bytes);
+      if (!batch.deferred_sources.empty()) {
+        GatherCompressed(batch.uploads, batch.deferred_sources,
+                         batch.source.data());
+      }
+      compressed = batch.source.data();
+    }
     if (batch.decoded.size() < batch.decoded_bytes) {
       batch.decoded.resize(batch.decoded_bytes);
     }
-    if (!batch.deferred_sources.empty()) {
-      GatherCompressed(batch.uploads, batch.deferred_sources,
-                       batch.source.data());
-      batch.deferred_sources.clear();
-    }
-    DecodeAndEmit(batch.uploads, batch.source.data(), batch.decoded.data(),
+    DecodeAndEmit(batch.uploads, compressed, batch.decoded.data(),
                   batch.block_copies);
+    batch.deferred_sources.clear();
+    batch.direct_cached_source = false;
     SignalDecoded(batch.device, batch.ticket);
   }
 
@@ -3477,13 +3538,17 @@ struct VulkanEtc2Emulation::State {
   // Decodes every layer of every upload and writes the host texels. Shared by
   // the dispatcher and by the synchronous path.
   void DecodeAndEmit(const std::vector<PendingUpload>& uploads,
-                     std::uint8_t* source_base, std::uint8_t* decoded_base,
+                     const std::uint8_t* source_base, std::uint8_t* decoded_base,
                      const std::vector<BlockCopy>& block_copies) {
+    profile::Scope texture(profile::Area::Texture);
     std::vector<EtcDecodeJob> jobs;
+    jobs.reserve(uploads.size());
+    std::vector<EmitJob> emit_jobs;
+    emit_jobs.reserve(uploads.size());
     VkDeviceSize compressed_offset = 0;
     VkDeviceSize decoded_offset = 0;
     for (const PendingUpload& upload : uploads) {
-      std::uint8_t* source = source_base + compressed_offset;
+      const std::uint8_t* source = source_base + compressed_offset;
       std::uint8_t* decoded = decoded_base + decoded_offset;
       const VkDeviceSize compressed_layer = upload.compressed / upload.layers;
       const VkDeviceSize decoded_layer = upload.decoded / upload.layers;
@@ -3491,7 +3556,29 @@ struct VulkanEtc2Emulation::State {
       // override dump still reads the region.
       const bool decodes = upload.scale_row_blocks == 0 && !upload.keep_only &&
                            !(upload.widened && !overrides.enabled());
-      for (std::uint32_t layer = 0; decodes && layer < upload.layers;
+      EmitJob emit;
+      emit.upload = &upload;
+      emit.compressed = source;
+      emit.decoded = decoded;
+      // Consecutive synthetic top levels normally consume the same level 0.
+      // Compare the packed snapshot, not a mutable buffer handle. Never reuse
+      // across submits, partial updates, overrides, layers or format changes.
+      if (decodes && upload.top_level && upload.full_mip && !upload.widened &&
+          upload.layers == 1 && !overrides.enabled() && !emit_jobs.empty()) {
+        const EmitJob& prior = emit_jobs.back();
+        const PendingUpload& from = *prior.upload;
+        if (!from.keep_only && from.scale_row_blocks == 0 && !from.widened &&
+            from.full_mip && from.layers == 1 && from.image == upload.image &&
+            from.mip_level == 0 && from.format == upload.format &&
+            from.width == upload.width && from.height == upload.height &&
+            from.decoded == upload.decoded && from.compressed == upload.compressed &&
+            std::memcmp(prior.compressed, source, upload.compressed) == 0) {
+          emit.decoded = prior.decoded;
+        }
+      }
+      const bool needs_decode = decodes && emit.decoded == decoded;
+      emit_jobs.push_back(std::move(emit));
+      for (std::uint32_t layer = 0; needs_decode && layer < upload.layers;
            ++layer) {
         EtcDecodeJob job;
         job.format = upload.format;
@@ -3516,29 +3603,18 @@ struct VulkanEtc2Emulation::State {
         LogFailure("could not decode an upload layer");
       }
     }
-    compressed_offset = 0;
-    decoded_offset = 0;
-    std::vector<EmitJob> emit_jobs;
-    emit_jobs.reserve(uploads.size());
-    for (const PendingUpload& upload : uploads) {
-      EmitJob job;
-      job.upload = &upload;
-      job.compressed = source_base + compressed_offset;
-      job.decoded = decoded_base + decoded_offset;
-      emit_jobs.push_back(std::move(job));
-      compressed_offset += upload.compressed;
-      decoded_offset += upload.decoded;
-    }
     // Uploads emit across the workers in runs. A run never holds two writers
     // of one mip's kept blocks, or a writer and a reader, and a copy that
     // touches a mip the run writes waits for it.
     const auto by_order = [](const auto& a, const auto& b) {
       return a.order < b.order;
     };
-    std::stable_sort(emit_jobs.begin(), emit_jobs.end(),
-                     [&](const EmitJob& a, const EmitJob& b) {
-                       return by_order(*a.upload, *b.upload);
-                     });
+    const auto earlier = [&](const EmitJob& a, const EmitJob& b) {
+      return by_order(*a.upload, *b.upload);
+    };
+    if (!std::is_sorted(emit_jobs.begin(), emit_jobs.end(), earlier)) {
+      std::stable_sort(emit_jobs.begin(), emit_jobs.end(), earlier);
+    }
     // Level 0 picks the override its image's other mips are resampled from,
     // so every level 0 of the submit picks first, as when one batch emitted
     // them all ahead of the rest; runs could otherwise reorder them.
@@ -4656,11 +4732,10 @@ void VulkanEtc2Emulation::UpdateDescriptorSets(
   if (dev == nullptr || dev->update_descriptor_sets == nullptr) {
     return;
   }
-  std::vector<VkWriteDescriptorSet> scratch;
-  std::vector<std::vector<VkDescriptorImageInfo>> images;
+  State::DescriptorScratch scratch;
   dev->update_descriptor_sets(
       device, write_count,
-      state_->ShiftWriteSamplers(write_count, writes, &scratch, &images),
+      state_->ShiftWriteSamplers(write_count, writes, scratch),
       copy_count, copies);
 }
 
@@ -4673,11 +4748,10 @@ void VulkanEtc2Emulation::CmdPushDescriptorSet(
   if (dev == nullptr || dev->push_descriptor_set == nullptr) {
     return;
   }
-  std::vector<VkWriteDescriptorSet> scratch;
-  std::vector<std::vector<VkDescriptorImageInfo>> images;
+  State::DescriptorScratch scratch;
   dev->push_descriptor_set(
       command_buffer, bind_point, layout, set, write_count,
-      state_->ShiftWriteSamplers(write_count, writes, &scratch, &images));
+      state_->ShiftWriteSamplers(write_count, writes, scratch));
 }
 
 namespace {
@@ -4817,11 +4891,9 @@ void VulkanEtc2Emulation::TrackAllocation(VkDevice device,
       info->memoryTypeIndex >= dev->memory.memoryTypeCount) {
     return;
   }
-  const bool readable =
-      (dev->memory.memoryTypes[info->memoryTypeIndex].propertyFlags &
-       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+  const auto flags = dev->memory.memoryTypes[info->memoryTypeIndex].propertyFlags;
   std::lock_guard<std::mutex> lock(state_->mutex);
-  state_->host_readable[memory] = readable;
+  state_->allocation_flags[memory] = flags;
 }
 
 VkResult VulkanEtc2Emulation::BindBufferMemory(VkDevice device, VkBuffer buffer,
@@ -4928,7 +5000,7 @@ void VulkanEtc2Emulation::FreeMemory(VkDevice device, VkDeviceMemory memory,
     state_->WaitForReadsOf(memory);
     std::lock_guard<std::mutex> lock(state_->mutex);
     state_->mappings.erase(memory);
-    state_->host_readable.erase(memory);
+    state_->allocation_flags.erase(memory);
   }
   dev->free_memory(device, memory, allocator);
 }
@@ -6144,14 +6216,13 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       !state_->has_commands.load(std::memory_order_acquire)) {
     return result;
   }
-  result.decode_commands =
-      state_->GpuDecodeCommands(command_buffers, count, queue);
   struct Work {
     PendingUpload upload;
     std::uint8_t* source = nullptr;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize memory_offset = 0;
     VkDeviceMemory source_memory = VK_NULL_HANDLE;
+    bool host_cached = false;
   };
   std::vector<Work> work;
   std::vector<BlockCopy> block_copies;
@@ -6159,18 +6230,18 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
   std::uint64_t submit_order = 0;
   {
     std::lock_guard<std::mutex> lock(state_->mutex);
+    if (!state_->CollectGpuDecodesLocked(command_buffers, count, queue,
+                                         result.decode_commands)) {
+      return result;
+    }
     // A secondary's orders sit where vkCmdExecuteCommands recorded it.
-    auto collect = [this, &work, &block_copies](VkCommandBuffer command_buffer,
+    auto collect = [this, &work, &block_copies](const CommandRecord& record,
                                                 std::uint64_t base) {
-      const auto record = state_->commands.find(command_buffer);
-      if (record == state_->commands.end()) {
-        return;
-      }
-      for (const BlockCopy& copy : record->second.block_copies) {
+      for (const BlockCopy& copy : record.block_copies) {
         block_copies.push_back(copy);
         block_copies.back().order += base;
       }
-      for (const PendingUpload& upload : record->second.uploads) {
+      for (const PendingUpload& upload : record.uploads) {
         const auto binding = state_->buffers.find(upload.source);
         if (binding == state_->buffers.end()) {
           LogFailure("upload source buffer has no tracked memory binding");
@@ -6183,10 +6254,15 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         const VkDeviceSize absolute =
             binding->second.offset + upload.source_offset;
         const auto mapping = state_->mappings.find(binding->second.memory);
-        const auto readable =
-            state_->host_readable.find(binding->second.memory);
+        const auto allocation =
+            state_->allocation_flags.find(binding->second.memory);
+        const auto flags = allocation == state_->allocation_flags.end()
+                               ? VkMemoryPropertyFlags{0}
+                               : allocation->second;
+        item.host_cached = (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
         if (mapping == state_->mappings.end() &&
-            readable != state_->host_readable.end() && !readable->second) {
+            allocation != state_->allocation_flags.end() &&
+            (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0) {
           LogFailure(upload.keep_only
                          ? "kept no blocks of an upload the host cannot read"
                          : "upload source is in memory the host cannot read");
@@ -6218,12 +6294,14 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       }
       const std::uint64_t base = submit_order;
       submit_order += record->second.next_order;
-      collect(command_buffers[index], base);
+      collect(record->second, base);
       const CommandRecord& primary = record->second;
       for (std::size_t inner = 0; inner < primary.secondaries.size();
            ++inner) {
-        collect(primary.secondaries[inner],
-                base + primary.secondary_orders[inner]);
+        const auto child = state_->commands.find(primary.secondaries[inner]);
+        if (child != state_->commands.end()) {
+          collect(child->second, base + primary.secondary_orders[inner]);
+        }
       }
     }
   }
@@ -6304,15 +6382,15 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     std::uint8_t* data = nullptr;
   };
   std::unordered_map<VkDeviceMemory, TemporaryMapping> temporary;
-  struct Copy {
-    const std::uint8_t* source = nullptr;
-    VkDeviceSize compressed = 0;
-    VkDeviceSize decoded = 0;
-  };
-  std::vector<Copy> copies;
-  std::vector<const PendingUpload*> copied_uploads;
+  // Build the final owned upload and source arrays in one pass, rather than
+  // allocating two intermediate vectors and walking them again.
+  std::vector<PendingUpload> uploads;
+  std::vector<const std::uint8_t*> sources;
+  uploads.reserve(work.size());
+  sources.reserve(work.size());
   VkDeviceSize compressed_total = 0;
   VkDeviceSize decoded_total = 0;
+  bool all_cached = true;
   for (const Work& item : work) {
     const PendingUpload& upload = item.upload;
     const std::uint8_t* source = item.source;
@@ -6335,12 +6413,13 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       }
       source = found->second.data + item.memory_offset;
     }
-    copies.push_back({source, upload.compressed, upload.decoded});
-    copied_uploads.push_back(&upload);
+    uploads.push_back(upload);
+    sources.push_back(source);
+    all_cached = all_cached && item.host_cached && item.source != nullptr;
     compressed_total += upload.compressed;
     decoded_total += upload.decoded;
   }
-  trace_scope.Arg("uploads", static_cast<std::int64_t>(copies.size()));
+  trace_scope.Arg("uploads", static_cast<std::int64_t>(uploads.size()));
   trace_scope.Arg("compressed_bytes",
                   static_cast<std::int64_t>(compressed_total));
   trace_scope.Arg("decoded_bytes", static_cast<std::int64_t>(decoded_total));
@@ -6350,45 +6429,47 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     batch = state_->AcquireBatch();
     batch->device = batch_device;
   }
-  // Owned copies, so the decode never reads the caller's stack.
-  std::vector<PendingUpload> uploads;
-  uploads.reserve(copied_uploads.size());
-  for (const PendingUpload* upload : copied_uploads) {
-    uploads.push_back(*upload);
-  }
-  std::vector<const std::uint8_t*> sources;
-  sources.reserve(copies.size());
-  for (const Copy& copy : copies) {
-    sources.push_back(copy.source);
-  }
-
   // Reading the application's staging means reading write-combined memory,
   // which is slow enough to show in a frame. When nothing had to be mapped
   // for this batch, the application's own mapping stays valid until the copy
   // completes, so the gather moves to the dispatcher with the decode and the
   // submitting thread keeps only the bookkeeping.
   const bool defer_gather = async && temporary.empty() && gpu_waits;
+  // Keep streaming copies for write-combined/unknown mappings, padded
+  // images, and non-deferred async work. Only cached, tightly packed memory
+  // can avoid the intermediate copy without changing its lifetime.
+  const bool direct_cached_source = all_cached && temporary.empty() &&
+      uploads.size() == 1 &&
+      uploads.front().source_span == uploads.front().compressed;
 
   if (!async) {
     std::lock_guard<std::mutex> scratch_lock(state_->scratch_mutex);
-    state_->scratch_source.EnsureSize(compressed_total);
+    const std::uint8_t* compressed = nullptr;
+    if (direct_cached_source) {
+      compressed = sources.front();
+      trace_scope.Arg("direct_cached_source", 1);
+    } else {
+      state_->scratch_source.EnsureSize(compressed_total);
+      GatherCompressed(uploads, sources, state_->scratch_source.data());
+      compressed = state_->scratch_source.data();
+    }
     if (state_->scratch_decoded.size() < decoded_total) {
       state_->scratch_decoded.resize(decoded_total);
     }
-    GatherCompressed(uploads, sources, state_->scratch_source.data());
     for (const auto& [memory, mapping] : temporary) {
       if (mapping.dev->unmap_memory != nullptr) {
         mapping.dev->unmap_memory(mapping.dev->device, memory);
       }
     }
     state_->WaitForTicket(state_->IssuedTicket());
-    state_->DecodeAndEmit(uploads, state_->scratch_source.data(),
+    state_->DecodeAndEmit(uploads, compressed,
                           state_->scratch_decoded.data(), block_copies);
     return result;
   }
 
   batch->source_bytes = compressed_total;
   batch->decoded_bytes = decoded_total;
+  batch->direct_cached_source = defer_gather && direct_cached_source;
   if (defer_gather) {
     batch->deferred_sources = std::move(sources);
   } else {
