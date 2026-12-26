@@ -5,6 +5,9 @@ the way this guide describes. Numbers from different machines are not
 compared with each other. Each run is compared with a run on the same
 machine.
 
+See the [offline performance tools](offline-performance-tools.md) for matched
+trial analysis and standalone diagnostics.
+
 ## Two layers, two tools
 
 Roblox measures its own work. Nightcap measures the layer between Roblox and
