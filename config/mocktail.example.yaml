@@ -32,6 +32,27 @@ runtime:
   # active verified payload.
   # roblox_library: /absolute/path/to/libroblox.so
 
+launcher:
+  # Integer 0-100 (default: 20): servers kept in servers.json in the state
+  # folder. 0 keeps none and empties the list.
+  server_history: 20
+  # Boolean (default: true): Rejoin asks Roblox, with your sign-in, whether a public server still runs.
+  check_servers: true
+  # Boolean (default: false): start the game without showing the launcher.
+  open_game_directly: false
+  # String (default: keep): what the launcher does once the game window shows.
+  # keep, minimize (to the tray when the desktop has one), or close.
+  after_play: keep
+  # Boolean (default: false): bring the launcher back when the game closes, after minimize or close.
+  reopen_after_game: false
+  # Up to 4 setting keys, comma-separated: the quick settings on the launcher's Home.
+  # quick_settings: graphics.frame_rate_limit,overlay.fps
+  # String (default: nightcap): Home's banner. nightcap, off, or custom.
+  home_background: nightcap
+  # home_background_image: /home/you/Pictures/dusk.jpg
+  # Integer 50-100 (default: 100): the launcher window's opacity in percent.
+  window_opacity: 100
+
 auth:
   use_libsecret: false
 
@@ -65,12 +86,58 @@ graphics:
   # smooth_texture_loading: true
 
 assets:
-  # Boolean (default: true): use asset_overlay's cursors, fonts and sky.
+  # Boolean (default: true): use asset_overlay's cursors, fonts and sounds.
   overlay: true
   # Boolean (default: true): use the PNGs in the textures folder.
   texture_overrides: true
 
+# vr:
+  # String (default: off): experimental VR through OpenXR on supported Roblox
+  # builds. off always starts on the desktop. on always starts in VR, like
+  # --vr. auto starts in VR when SteamVR is already running with a connected
+  # headset (ALVR included), and on the desktop otherwise. auto never starts
+  # SteamVR. --vr and --no-vr override this for one launch. The older
+  # enabled: true/false still works as on/off; set one or the other.
+  # Standalone OpenXR test scene: mocktail-vr-probe --scene.
+  # mode: off
+  # play_button: false (true adds Play VR next to Play in the launcher)
+  # String (default: fxaa): smooth jagged edges in the headset. Roblox draws
+  # the VR eyes without anti-aliasing, so each eye is filtered on its way to
+  # the headset. fxaa is the cheapest. smaa finds edges more precisely and
+  # keeps text and fine detail sharper, at a little more GPU time. off sends
+  # the eyes as rendered.
+  # anti_aliasing: fxaa
+  # Optional string or integer: frame-rate limit used instead of
+  # graphics.frame_rate_limit while VR is active. Same values: -1 (Roblox's
+  # own cap, usually 60), display, unlimited, or any positive integer. The
+  # default, unlimited, lets the OpenXR runtime pace frames at the headset's
+  # refresh rate.
+  # frame_rate_limit: unlimited
+  # Boolean (default: true): use the Quest app's floating in-game toolbar,
+  # which you can drag, instead of the older bottom bar. A value for its
+  # FFlags in fflags.json still wins.
+  # spatial_toolbar: true
+  # runtime: auto (or system, wivrn, steamvr, alvr; XR_RUNTIME_JSON wins)
+  # Number (default: 1.0): scales each side of the eye size the runtime asks
+  # for, from 0.25 to 2.0. Lower is faster and blurrier.
+  # render_scale: 1.0
+  # Boolean (default: true): copy the left eye to the desktop window.
+  # desktop_mirror: true
+  # Number (default: 1.0): scales head, hand and eye offsets, from 0.1 to 10.
+  # world_scale: 1.0
+  # String (default: aim): aim points hands where the controller points; grip
+  # follows how it is held.
+  # hand_pose_source: aim
+  # Number (default: -20): degrees added to Roblox's own hand pitch, from -90
+  # to 90.
+  # hand_pitch_offset: -20
+
 performance:
+  # Optional native performance controls; unset settings retain defaults.
+  # texture_quality: auto  # auto, quality, memory
+  # adaptive_texture_workers: false
+  # etc2_wave_size: auto    # auto or 32
+  # developer_telemetry: false  # explicit local capture on each launch
   # Boolean (default: false): size Roblox scheduler/render queues from every
   # physical CPU core. A place's Lua/main thread can still remain serial.
   multithreaded_rendering: false
@@ -116,9 +183,12 @@ input:
 
 overlay:
   # Boolean (default: false): show the game server's location for a few
-  # seconds after each join, at the top center. Looks the server up at
-  # ipinfo.io only while this is on.
+  # seconds after each join, at the top center. Downloads the community
+  # server list, and asks ipinfo.io about servers not on it, only while
+  # this is on.
   location: false
+  # Boolean (default: false): show the country's flag instead of its code.
+  location_flag: false
   # Integer (default: 12, 0-200): the location popup's distance from the top,
   # in pixels. 12 lines it up with Roblox's top bar.
   location_offset: 12
@@ -130,21 +200,8 @@ overlay:
   position: bottom_left
 
 integrations:
-  fleasion:
-    # Boolean (default: false): trust Fleasion's CA without editing Roblox files.
-    enabled: false
-    # String: match Fleasion's routing mode: env or hosts.
-    proxy_mode: env
-    # Integer: Fleasion's local HTTP proxy port in env mode.
-    proxy_port: 58443
-    # Boolean (default: false): clear Roblox's downloaded game assets at each
-    # launch so Fleasion's replacements load. Settings and sign-in are kept.
-    clear_cache_on_launch: false
-    # Optional absolute public CA path. Default: $XDG_CONFIG_HOME/Fleasion/proxy_ca/ca.crt
-    # or ~/.config/Fleasion/proxy_ca/ca.crt. Never select ca.key.
-    # ca_certificate: /home/user/.config/Fleasion/proxy_ca/ca.crt
   discord_rpc:
-    # Boolean (default: true): publish Nightcap activity to Discord Desktop.
+    # Boolean (default: true): publish Ayaz activity to Discord Desktop.
     # This never signs in to Discord and never reads an account token.
     enabled: true
     # Boolean (default: true): show the current Roblox experience name.
@@ -193,6 +250,9 @@ window:
   # Boolean (default: false): render at physical display-pixel density instead
   # of the logical desktop resolution. Enable only for sharper high-DPI output.
   high_dpi: false
+  # Boolean (default: false): close Ayaz when you leave a game, instead of
+  # going back to the Roblox home screen. Switching games does not count.
+  close_on_leave: false
 
 network:
   # Boolean (default: false): follow the host HTTP/SOCKS5 proxy and
@@ -221,8 +281,8 @@ updates:
   # accepted values resolve the provider chain, which currently starts with
   # APKPure. Supported values: auto, apk-pure.
   source: apk-pure
-  # String (default: auto): Nightcap's own updates. auto checks GitHub at
+  # String (default: auto): Ayaz's own updates. auto checks GitHub at
   # most every 6 hours and an AppImage installs a new release by itself;
   # notify only checks; off never asks GitHub. A Roblox build that needs
-  # a newer Nightcap still shows the update dialog.
+  # a newer Ayaz still shows the update dialog.
   nightcap: auto

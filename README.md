@@ -1,114 +1,32 @@
-<!-- Modified for Ayaz. The upstream Nightcap README follows the Ayaz section. -->
 <div align="center">
-  <img src="nightcap-perf/art/ayaz.png" alt="Ayaz" width="128">
-  <h1 style="margin-top: 5px;">Ayaz</h1>
-  <p>Nightcap tabanlı bağımsız Linux Roblox başlatıcısı</p>
-</div>
-
-Ayaz, [Nightcap](https://github.com/CoderDayton/nightcap) 0.6.1 üzerine kurulu
-bağımsız bir derlemedir. Nightcap projesi, CoderDayton veya Roblox Corporation
-ile resmî bağlantısı yoktur ve onlar tarafından onaylanmamıştır. Roblox
-istemcisi pakete dahil değildir.
-
-## Ayaz'da neler farklı
-
-- **Kendi Flatpak kimliği:** `io.github.Orvii.Ayaz`. Upstream Nightcap ile yan
-  yana kurulabilir, ayarlar ve oturum ayrı tutulur.
-- **Türkçe arayüz:** ayarlar sayfaları, arama (Ctrl+K), hızlı erişim
-  kısayolları ve değiştirilen ayarlar filtresi.
-- **Performans:** isteğe bağlı kare hızı sınırlama (`NIGHTCAP_HOST_FPS`),
-  yalnızca kare sürelerini yazan hafif kayıt modu, ETC2 dokularının çekirdeklere
-  daha iyi bölünmesi, fare ve metin girişinde daha az iş.
-- **Host-core performansı:** [SIMD, JNI, Vulkan ve A/B ölçümleri](docs/ayaz-core-next.md).
-- **Ayaz başlatıcısı** ([nightcap-perf/](nightcap-perf/README.md)): FPS
-  profilleri, kare süresi raporları, Discord paylaşımı ölçümü, ölçüm geçmişi,
-  FastFlag seçenekleri, profil dışa/içe aktarma ve Flatpak kurulumu.
-
-![Ayaz başlatıcısı](nightcap-perf/preview.png)
-
-## Kurulum
-
-1. [Sürümler](https://github.com/Orvii/ayaz/releases) sayfasından
-   `ayaz-<sürüm>-x86_64.tar.gz` dosyasını indir ve aç.
-2. `./install.sh` çalıştır. Betik dosyaları `SHA256SUMS` ile doğrular ve
-   başlatıcıyı `~/.local` altına kurar.
-3. Uygulama menüsünden **Ayaz Başlatıcı**'yı aç, **Hesap ve kurulum**
-   sekmesinden **Ayaz Player**'ı kur.
-
-Daha önce upstream Nightcap kullandıysan aynı sekmedeki **Nightcap verilerini
-aktar** ayarlarını ve kurulu Roblox istemcisini kopyalar (oturum bilgileri
-hariç).
-
-## Derleme ve geliştirme
-
-- C++ istemcisi: aşağıdaki upstream belgeleri geçerlidir. Flatpak manifesti
-  `packaging/flatpak/io.github.Orvii.Ayaz.json`.
-- Başlatıcı: `cd nightcap-perf && cargo build --release`.
-- CI yalnızca `Orvii/ayaz` deposunda çalışır. `v*` etiketi sürüm iş akışını
-  başlatır.
-- Upstream değişikliklerini almak için:
-  `git fetch upstream && git merge upstream/main` (upstream =
-  `https://github.com/CoderDayton/nightcap`).
-
-## Roblox uyumluluğunu takip etme
-
-`Roblox compatibility watch` GitHub Actions iş akışı her gün Nightcap'in
-uyumluluk kataloğunu ve APK sağlayıcısının yayımlanan sürüm bilgisini karşılaştırır.
-Yeni bir sürüm veya erişim hatası iş akışında görünür; hiçbir APK indirilmez,
-hiçbir kod otomatik birleştirilmez. Elle kontrol için `python3
-scripts/check_payload_source_drift.py --check-latest` kullanılabilir. Yeni
-uyumluluk profilleri imza doğrulaması, native CI ve oyun testi sonrasında alınır.
-
-## Lisans
-
-Apache License 2.0. Değiştirilen dosyalar özgün bildirimlerini korur ve
-değişiklik notu taşır. Ayrıntılar: [LICENSE](LICENSE),
-[nightcap-perf/CHANGES](nightcap-perf/CHANGES).
-
----
-
-# Upstream Nightcap README
-
-<!-- Modified by vii from komaruworld/mocktail. See "About this fork" below. -->
-<div align="center">
-  <img src="https://raw.githubusercontent.com/CoderDayton/nightcap/main/packaging/io.github.CoderDayton.nightcap.svg" alt="Nightcap logo" width="128">
+  <img src="https://raw.githubusercontent.com/Orvii/ayaz/main/packaging/io.github.Orvii.Ayaz.svg" alt="Ayaz logo" width="128">
   <h1 style="margin-top: 5px;">
-    Nightcap
+    Ayaz
     <br>
-    <a href="https://github.com/CoderDayton/nightcap/actions/workflows/ci.yml"><img src="https://github.com/CoderDayton/nightcap/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-    <a href="https://github.com/CoderDayton/nightcap/stargazers"><img src="https://img.shields.io/github/stars/CoderDayton/nightcap?style=flat&logo=github" alt="Stars"></a>
+    <a href="https://github.com/Orvii/ayaz/actions/workflows/ci.yml"><img src="https://github.com/Orvii/ayaz/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://github.com/Orvii/ayaz/stargazers"><img src="https://img.shields.io/github/stars/Orvii/ayaz?style=flat&logo=github" alt="Stars"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
     <a href="https://discord.gg/DbAUG9hBFU"><img alt="Discord" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Finvites%2FDbAUG9hBFU%3Fwith_counts%3Dtrue&query=%24.approximate_member_count&label=Discord&logo=discord&logoColor=white&color=5865F2&suffix=%20members"></a>
   </h1>
 </div>
 
-Nightcap is Roblox on Linux, tuned for desktop play. It is a Mocktail fork
+Ayaz is Roblox on Linux, tuned for desktop play. It is a Mocktail fork
 that keeps up with Roblox updates, with extra bug fixes, custom assets and
 more. It runs the Android `x86_64` Roblox client on Linux, including a Linux
 userspace hosted by FreeBSD's Linuxulator. It provides the Android ABI and JNI
 pieces the client expects, then connects them to SDL3 and Vulkan or OpenGL on
 the Linux side.
 
-This is the Android edition of Nightcap. The
-[Mac edition](https://github.com/CoderDayton/nightcap-mac) runs Roblox's macOS
-desktop client instead.
 
-Nightcap is an independent community project. It is not affiliated with Roblox
+Ayaz is an independent community project. It is not affiliated with Roblox
 Corporation or VinegarHQ and does not distribute the Roblox client.
-
-## Two editions
-
-| Edition | Runs | Repo |
-|---|---|---|
-| Nightcap Android | Roblox's Android app | this repo |
-| Nightcap Mac | Roblox's macOS desktop client | [CoderDayton/nightcap-mac](https://github.com/CoderDayton/nightcap-mac) |
 
 ## About this fork
 
-Nightcap is a fork of [komaruworld/mocktail](https://github.com/komaruworld/mocktail)
-with extra fixes for playing on a PC. The program and config paths keep the
+Ayaz is a fork of [CoderDayton/nightcap](https://github.com/CoderDayton/nightcap)
+with extra patches for performance. The program and config paths keep the
 `mocktail` name so upstream fixes still apply cleanly. The app ID is
-`io.github.CoderDayton.nightcap`, so Nightcap and upstream can be installed
+`io.github.Orvii.Ayaz`, so Ayaz and upstream can be installed
 side by side.
 
 - **Roblox updates.** New versions work soon after release. The last working
@@ -119,93 +37,50 @@ side by side.
 - **Mouse and keyboard.** The PC home screen and side menu, raw mouse input,
   and your own cursor theme.
 - **Performance.** Less idle CPU use and faster texture loading.
-- **Custom assets.** Cursors, fonts, sounds and skies go in
+- **Custom assets.** Cursors, fonts and sounds go in
   `~/.local/share/mocktail/asset_overlay`, same layout as Sober's. Settings >
-  Appearance imports sky packs, zips included, switches between them, swaps
-  Roblox's fonts for one of yours, and sets the arrow, pointer and text
-  cursors from any PNG. Settings > Sounds swaps the death, jump and other
-  character sounds. Fleasion works too.
+  Appearance swaps Roblox's fonts for one of yours and sets the arrow, pointer
+  and text cursors from any PNG. Settings > Sounds swaps the death, jump and
+  other character sounds.
 - **Overlays.** FPS, ping, and the server's location when you join.
 - **Discord.** Shows the game you're playing.
 - **Plugins.** Small JavaScript add-ons, such as a Now Playing panel, each in
   its own sandbox with only the permissions you accept at install. Settings >
   Plugins imports a plugin folder or `.zip`, checks it first, and starts a new
   one from a TypeScript starter.
-- **Settings window.** Every option in one place.
+- **Native launcher and settings.** `mocktail` opens `mocktail_settings`;
+  `mocktail --play` starts the player directly. No Rust or Python launcher is
+  required. The Performance page includes the former launcher's base, streaming,
+  competitive and maximum-FPS profiles, host FPS cap, ETC2 worker count and CPU
+  waiting method. Explicit saved settings override profile defaults. Changes
+  take effect on the next game launch.
 
 More: [custom textures](textures/README.md) ·
 [performance](docs/PERFORMANCE.md) · [FFlags](docs/FFLAGS.md) · [plugins](docs/plugins/README.md) ·
 [FAQ](FAQ.md) · [changelog](CHANGELOG.md)
 
-## Install with AppImage
-
-Grab the AppImage from the
-[latest release](https://github.com/CoderDayton/nightcap/releases/latest),
-make it executable, and run it:
-
-```bash
-chmod +x Nightcap-x86_64.AppImage
-./Nightcap-x86_64.AppImage
-```
-
-On first run it offers to add Nightcap to your app menu. If you move the
-AppImage, run it once from its new place and the entry follows it.
-
-## Install on Arch Linux from the AUR
-
-[`nightcap-bin`](https://aur.archlinux.org/packages/nightcap-bin) installs the
-prebuilt latest release, with nothing to compile.
-[`nightcap-git`](https://aur.archlinux.org/packages/nightcap-git) builds the
-current `main` branch. Both are maintained by
-[@dim-ghub](https://github.com/dim-ghub):
-
-```bash
-paru -S nightcap-bin    # or: yay -S nightcap-bin
-paru -S nightcap-git    # latest main, built from source
-```
-
-Install one or the other; they replace each other.
-
 ## Install with Flatpak
 
-```bash
-flatpak install --user https://coderdayton.github.io/nightcap/nightcap.flatpakref
-flatpak run io.github.CoderDayton.nightcap
-```
-
-Updates arrive through `flatpak update`. Nightcap is not on Flathub yet.
-
-A nightly build of `main` installs beside it and shares its settings:
+Download `Ayaz-<version>-x86_64.flatpak` and `SHA256SUMS` from the
+[releases page](https://github.com/Orvii/ayaz/releases/latest), then run:
 
 ```bash
-flatpak install --user https://coderdayton.github.io/nightcap/nightcap-nightly.flatpakref
-flatpak run --branch=nightly io.github.CoderDayton.nightcap
+sha256sum --check SHA256SUMS
+flatpak install --user ./Ayaz-<version>-x86_64.flatpak
+flatpak run io.github.Orvii.Ayaz
 ```
 
-`flatpak make-current --user io.github.CoderDayton.nightcap stable` points
-the app menu back at the regular build.
+Replace `<version>` with the downloaded release version. This opens the native
+launcher and settings UI included in the Flatpak; no separate Rust/Python
+launcher or launcher tarball is needed. Install a newer bundle with the same
+command to update. Ayaz is not on Flathub.
 
 ## Distribution packages
 
-Each release also carries a DEB, an RPM for each supported Fedora release
-(`fc44`, `fc45`), and a pacman package, with a signed `SHA256SUMS` covering
-every file, on the
-[releases page](https://github.com/CoderDayton/nightcap/releases/latest).
-Pick the RPM whose `fc` number matches your Fedora:
-
-```bash
-sudo apt install ./nightcap_<version>_amd64.deb
-sudo dnf install ./nightcap-<version>-1.fc45.x86_64.rpm
-sudo pacman -U nightcap-<version>-1-x86_64.pkg.tar.zst
-```
-
-They install `/usr/bin/mocktail`, so they conflict with upstream's `mocktail`
-package.
-
-Nightcap is in no other distribution repository.
-
-Or build and install from source using the steps under
-[Building](#building).
+Ayaz publishes only the Flatpak bundle and its checksums. A checksum signature
+is included only when release signing is configured. There are no AppImage, DEB,
+RPM or pacman releases, and Ayaz is in no distribution repository. To install
+without Flatpak, build from source using the steps under [Building](#building).
 
 ## How it works
 
@@ -214,21 +89,21 @@ Roblox APK -> signature and ABI checks -> Bionic + JNI -> SDL3 + Vulkan/OpenGL
 ```
 
 The APK is checked before any native code is loaded. It is downloaded on first
-launch and is not bundled with Nightcap. The last working copy is kept in case
+launch and is not bundled with Ayaz. The last working copy is kept in case
 an update fails.
 
-A leftover `.previous_good-recovery.json` in the payload store marks pending
-recovery after a publication or restoration failure and blocks further payload
-publication and garbage collection. Check `current.json` and `previous_good.json`
-against the saved recovery state and fix the underlying problem before manually
-removing the marker.
+An interrupted update leaves `.previous_good-recovery.json` or
+`.previous_good-recovery.absent` in the payload store. The next update cleans it
+up if the installed Roblox is intact, and old versions are kept until then. If it
+is not intact, updates stay blocked: check `current.json` and
+`previous_good.json` against the saved recovery state, then remove the marker.
 
 <details>
 <summary>Screenshots</summary>
 
-![Roblox home in Nightcap](assets/screenshots/flatpak-home.png)
+![Roblox home in Ayaz](assets/screenshots/flatpak-home.png)
 
-![Roblox gameplay in Nightcap](assets/screenshots/flatpak-gameplay-tower.png)
+![Roblox gameplay in Ayaz](assets/screenshots/flatpak-gameplay-tower.png)
 
 </details>
 
@@ -257,15 +132,15 @@ Docs:
 ## FFlag overrides
 
 Put a JSON object in `$XDG_CONFIG_HOME/mocktail/fflags.json` (usually
-`~/.config/mocktail/fflags.json`). Nightcap applies it on the next launch.
+`~/.config/mocktail/fflags.json`). Ayaz applies it on the next launch.
 [docs/FFLAGS.md](docs/FFLAGS.md) lists recommended flags, ones to avoid, and
-which flags Nightcap sets itself.
+which flags Ayaz sets itself.
 **Advanced → FFlag overrides** in the [settings window](#settings) edits
 this file: each known flag says what it does, like more FPS or less video
 memory, and what it costs. Flags can be
 turned off without deleting them, and sets of flags are kept as presets in
 `fflags-presets.json` beside it. **Edit as Text** edits the file by hand, and
-does not save text that Nightcap could not load.
+does not save text that Ayaz could not load.
 
 PC profiles use the legacy Charts page by default to avoid the blank screen
 caused by `Color3` errors in the newer SDUI page. An explicit
@@ -277,11 +152,6 @@ desktop side panel menu. An explicit override takes precedence.
 Ayaz leaves dynamic resolution to the client by default. An existing explicit
 user override is not removed. See [host performance profiles](docs/host-performance.md).
 
-PC profiles compile the app's menus to native code with
-`FFlagDebugLuauCodegenAll`, and turn it off while you are in a game. Setting
-it yourself turns the switching off and your value applies everywhere. See
-[docs/PERFORMANCE.md](docs/PERFORMANCE.md#native-code-in-the-menus).
-
 ```json
 {
   "FFlagExample": "True",
@@ -291,7 +161,7 @@ it yourself turns the switching off and your value applies everywhere. See
 
 ## Settings
 
-Open the settings window from the app menu: right-click Nightcap and pick
+Open the settings window from the app menu: right-click Ayaz and pick
 Settings. Or run:
 
 ```sh
@@ -299,27 +169,87 @@ mocktail --settings
 ```
 
 With the Flatpak, run
-`flatpak run io.github.CoderDayton.nightcap --settings`. To open it with a
+`flatpak run io.github.Orvii.Ayaz --settings`. To open it with a
 key, bind that command to a keyboard shortcut in your desktop's settings. If
 Settings is missing from the menu right after you install, log out and back
 in.
 
 The window edits `~/.config/mocktail/config.yaml`. It keeps your comments
-and layout, saves each change at once, and does not save a value Nightcap
+and layout, saves each change at once, and does not save a value Ayaz
 could not start with. The overlay settings apply at once, even in game.
-Other changes apply the next time Nightcap starts. If Nightcap is open, the
+Other changes apply the next time Ayaz starts. If Ayaz is open, the
 window offers to restart it, except in the Flatpak.
 
 You can also edit the file by hand. Useful options:
 
 - `graphics.frame_rate_limit: display` to unlock FPS to your monitor's rate.
 - `graphics.vsync: off` for the lowest lag, at the cost of tearing.
+- `vr.frame_rate_limit` sets the cap in VR. It defaults to `unlimited`, and the
+  headset shows the newest frame at each refresh; use `-1` for Roblox's 60 FPS
+  cap, or the headset's refresh rate to skip frames it never shows.
 - `graphics.backend: opengl` if Vulkan does not work on your GPU.
+
+### Ayaz performance controls
+
+- **Performance profile:** existing settings, streaming / low CPU, competitive,
+  or maximum FPS. Individually saved settings override profile defaults.
+- **Host FPS cap:** off, or 30–240 FPS from the offered values. This limits
+  presentation independently of Roblox's graphics FPS setting.
+- **Texture workers:** automatic or 1–8 ETC2 conversion threads.
+- **Texture quality:** profile default, decoded texture quality, or memory-saving
+  compression. Explicit graphics settings take precedence.
+- **Adaptive texture workers and ETC2 Wave32:** optional experiments, off by
+  default. Wave32 affects only the compatibility layer's own decoder;
+  unsupported and XR-managed devices keep driver defaults.
+- **Local developer telemetry:** explicit opt-in to bounded local performance
+  logs, never uploads. See [telemetry](docs/developer-telemetry.md) and
+  [Wave32](docs/ayaz-wave32.md).
+- **CPU waiting method:** automatic, sleep, TPAUSE, MWAITX, or active spinning.
+  Empty configuration and base/competitive profiles preserve CPU/governor-aware
+  selection. Streaming/maximum profiles default to sleep; explicit values take
+  precedence. Streaming/competitive/maximum profiles use small-texture factor 1
+  unless overridden in the environment.
+
+These changes take effect on the next game launch. The old launcher's
+measurement history, Discord A/B reports and gamescope scaling panel have not
+been ported to the native UI; see the
+[migration guide](docs/native-launcher-migration.md). Archived logos and illustrations are in
+[`assets/ayaz/art/`](assets/ayaz/art/); old launcher screenshots in
+[`assets/ayaz/screenshots/`](assets/ayaz/screenshots/) are historical references,
+not previews of the current UI.
+
+## Shared developer tests
+
+Run `./scripts/test-ci.sh --suite contracts` or `./scripts/test-ci.sh --suite native`
+from a checkout with initialized submodules. GitHub Actions uses the same
+Docker test entry point. See [CI testing](docs/ci-testing.md) for low-resource
+settings, GPU checks, logs, and environment comparison.
+
+## Roblox compatibility watch
+
+A daily GitHub Actions workflow, `Roblox compatibility watch`, compares the
+supported Roblox version in `config/roblox_compatibility.json` with upstream
+Nightcap's catalog and with the version the APK provider publishes. The run
+fails when a newer version exists or a source cannot be read. It has read-only
+access, downloads no APK and changes no code.
+
+To run the provider check yourself (needs Python's `requests`):
+
+```bash
+python3 scripts/check_payload_source_drift.py --check-latest
+```
+
+A new compatibility profile is added only after signature verification, native
+CI and a test in a real game.
 
 ## Building
 
+CI uses Ninja with both VR-enabled and VR-disabled configurations and builds
+`mocktail_settings` with the player. Rust, Cargo and PySide6 are not build
+requirements. Full C++ and integration test results come from CI.
+
 Linux `x86_64` is supported. Experimental FreeBSD 15.1 Linuxulator support has
-been tested with an `x86_64` Fedora 44 userspace. On FreeBSD, Nightcap runs
+been tested with an `x86_64` Fedora 44 userspace. On FreeBSD, Ayaz runs
 inside Linuxulator; it is not a native FreeBSD binary. Building requires CMake
 3.20+, Git, pkg-config, LLD, binutils, a C++17 compiler, SDL 3.4+, SDL3_ttf,
 Vulkan, EGL, libplacebo, fontconfig, libcurl, OpenSSL, libelf, libyaml, libpng,
@@ -374,8 +304,8 @@ sudo dnf install gcc-c++ cmake git ninja-build pkgconf-pkg-config lld \
 </details>
 
 ```bash
-git clone --recurse-submodules https://github.com/CoderDayton/nightcap.git
-cd nightcap
+git clone --recurse-submodules https://github.com/Orvii/ayaz.git
+cd ayaz
 make build
 ./build/mocktail
 ```
@@ -402,7 +332,6 @@ To run the same checks as CI before each commit and push, install
 ```bash
 lefthook install
 ```
-
 ## License
 
 [Apache License 2.0](LICENSE). Third-party components keep their own licenses.

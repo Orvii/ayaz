@@ -148,6 +148,7 @@ bool ParseOptionalFmodOutputDeviceBridge(
   return input_fields_present == 0 || input_fields_present == 4;
 }
 
+
 }  // namespace
 
 std::string_view BuildStatusName(BuildStatus status) noexcept {

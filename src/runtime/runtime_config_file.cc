@@ -9,10 +9,12 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -143,6 +145,29 @@ bool ParsePositiveInt(std::string_view value, int* parsed) {
   return result.ec == std::errc() && result.ptr == end && *parsed > 0;
 }
 
+bool IsNumberInRange(std::string_view value, double minimum, double maximum) {
+  double parsed = 0;
+  const char* end = value.data() + value.size();
+  const auto result = std::from_chars(value.data(), end, parsed);
+  return result.ec == std::errc() && result.ptr == end && parsed >= minimum &&
+         parsed <= maximum;
+}
+
+// "a or b", or "a, b, or c".
+std::string ListOfChoices(
+    const std::vector<std::pair<std::string_view, std::string_view>>& values) {
+  std::string text;
+  for (std::size_t index = 0; index < values.size(); ++index) {
+    if (index > 0) {
+      text += index + 1 < values.size() ? ", "
+              : values.size() > 2       ? ", or "
+                                        : " or ";
+    }
+    text += values[index].first;
+  }
+  return text;
+}
+
 bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
                     std::string* error) {
   const auto value =
@@ -170,6 +195,30 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       "runtime.headless",
       "auth.use_libsecret",
       "runtime.roblox_library",
+      "vr.enabled",
+      "vr.mode",
+      "vr.play_button",
+      "vr.anti_aliasing",
+      "vr.spatial_toolbar",
+      "vr.frame_rate_limit",
+      "vr.runtime",
+      "vr.runtime_manifest",
+      "vr.srgb",
+      "vr.render_scale",
+      "vr.desktop_mirror",
+      "vr.keyboard",
+      "vr.world_scale",
+      "vr.hand_pose_source",
+      "vr.hand_pitch_offset",
+      "launcher.server_history",
+      "launcher.after_play",
+      "launcher.check_servers",
+      "launcher.reopen_after_game",
+      "launcher.open_game_directly",
+      "launcher.quick_settings",
+      "launcher.home_background",
+      "launcher.home_background_image",
+      "launcher.window_opacity",
       "appearance.theme",
       "graphics.backend",
       "graphics.frame_rate_limit",
@@ -178,9 +227,15 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       "graphics.smooth_texture_loading",
       "assets.overlay",
       "assets.texture_overrides",
-      // Retired: still accepted so old configs load, and ignored.
-      "graphics.small_texture_upscale",
       "graphics.present_mode",
+      "performance.profile",
+      "performance.texture_workers",
+      "performance.adaptive_texture_workers",
+      "performance.developer_telemetry",
+      "performance.etc2_wave_size",
+      "performance.texture_quality",
+      "performance.host_fps",
+      "performance.engine_pump_rest",
       "performance.multithreaded_rendering",
       "performance.physics_worker_mode",
       "performance.memory_limit_mb",
@@ -192,6 +247,7 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
        "window.height",
        "window.title",
        "window.high_dpi",
+       "window.close_on_leave",
        "input.touch_enabled",
        "input.raw_mouse",
        "input.system_cursor",
@@ -199,6 +255,7 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
        "input.controller_deadzone",
       "overlay.server_info",
       "overlay.location",
+      "overlay.location_flag",
       "overlay.location_offset",
       "overlay.fps",
       "overlay.ping",
@@ -211,6 +268,8 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       "network.proxy_username",
       "network.proxy_password",
       "network.ca_bundle",
+      // Retired: still accepted so old configs load, and ignored.
+      "graphics.small_texture_upscale",
       "integrations.fleasion.enabled",
       "integrations.fleasion.proxy_mode",
       "integrations.fleasion.proxy_port",
@@ -342,6 +401,132 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
     }
     (*environment)["MOCKTAIL_THEME"] = *theme;
   }
+  // The file only sets MOCKTAIL_VR_MODE, so --vr and --no-vr
+  // (MOCKTAIL_VR_ENABLED) always win over it.
+  const auto enabled = value("vr.enabled");
+  const auto mode = value("vr.mode");
+  if (enabled.has_value() && mode.has_value()) {
+    *error = "set either vr.mode or vr.enabled, not both";
+    return false;
+  }
+  if (enabled.has_value()) {
+    bool parsed = false;
+    if (!ParseBoolean(*enabled, &parsed)) {
+      *error = "vr.enabled must be true or false";
+      return false;
+    }
+    (*environment)["MOCKTAIL_VR_MODE"] = parsed ? "on" : "off";
+  }
+  if (mode.has_value()) {
+    if (*mode != "on" && *mode != "off" && *mode != "auto") {
+      *error = "vr.mode must be on, off, or auto";
+      return false;
+    }
+    (*environment)["MOCKTAIL_VR_MODE"] = *mode;
+  }
+  if (const auto anti_aliasing = value("vr.anti_aliasing");
+      anti_aliasing.has_value()) {
+    if (*anti_aliasing != "fxaa" && *anti_aliasing != "smaa" &&
+        *anti_aliasing != "off") {
+      *error = "vr.anti_aliasing must be fxaa, smaa, or off";
+      return false;
+    }
+    (*environment)["MOCKTAIL_VR_ANTI_ALIASING"] = *anti_aliasing;
+  }
+  if (const auto spatial_toolbar = value("vr.spatial_toolbar");
+      spatial_toolbar.has_value()) {
+    bool parsed = false;
+    if (!ParseBoolean(*spatial_toolbar, &parsed)) {
+      *error = "vr.spatial_toolbar must be true or false";
+      return false;
+    }
+    (*environment)["MOCKTAIL_VR_SPATIAL_TOOLBAR"] = parsed ? "on" : "off";
+  }
+  if (const auto frame_rate = value("vr.frame_rate_limit");
+      frame_rate.has_value()) {
+    if (!ParseFrameRatePolicy(*frame_rate).valid()) {
+      *error = "vr.frame_rate_limit is not supported: " + *frame_rate;
+      return false;
+    }
+    (*environment)["MOCKTAIL_VR_FRAME_RATE_LIMIT"] = *frame_rate;
+  }
+  if (const auto manifest = value("vr.runtime_manifest");
+      manifest.has_value()) {
+    if (manifest->empty() || !std::filesystem::path(*manifest).is_absolute()) {
+      *error = "vr.runtime_manifest must be an absolute file path";
+      return false;
+    }
+    (*environment)["XR_RUNTIME_JSON"] = *manifest;
+  }
+  // Each value in the file, and what its variable gets.
+  struct VrChoice {
+    std::string_view key;
+    std::string_view variable;
+    std::vector<std::pair<std::string_view, std::string_view>> values;
+  };
+  for (const VrChoice& option : {
+           VrChoice{"vr.runtime",
+                    "MOCKTAIL_VR_RUNTIME",
+                    {{"auto", "auto"},
+                     {"system", "system"},
+                     {"wivrn", "wivrn"},
+                     {"monado", "monado"},
+                     {"steamvr", "steamvr"},
+                     {"alvr", "alvr"}}},
+           {"vr.srgb",
+            "MOCKTAIL_VR_SRGB",
+            {{"auto", "auto"}, {"true", "1"}, {"false", "0"}}},
+           {"vr.desktop_mirror",
+            "MOCKTAIL_VR_DESKTOP_MIRROR",
+            {{"true", "1"}, {"false", "0"}}},
+           {"vr.keyboard",
+            "MOCKTAIL_VR_KEYBOARD",
+            {{"true", "1"}, {"false", "0"}}},
+           {"vr.hand_pose_source",
+            "MOCKTAIL_VR_HAND_POSE_SOURCE",
+            {{"aim", "aim"}, {"grip", "grip"}}},
+       }) {
+    const std::optional<std::string> configured = value(option.key);
+    if (!configured.has_value()) {
+      continue;
+    }
+    const auto match =
+        std::find_if(option.values.begin(), option.values.end(),
+                     [&](const auto& pair) { return pair.first == *configured; });
+    if (match == option.values.end()) {
+      *error = std::string(option.key) + " must be " +
+               ListOfChoices(option.values);
+      return false;
+    }
+    (*environment)[std::string(option.variable)] = std::string(match->second);
+  }
+  struct VrNumber {
+    std::string_view key;
+    std::string_view variable;
+    double minimum;
+    double maximum;
+  };
+  for (const VrNumber& option : {
+           VrNumber{"vr.render_scale", "MOCKTAIL_VR_RENDER_SCALE",
+                    kMinimumVrRenderScale, kMaximumVrRenderScale},
+           {"vr.world_scale", "MOCKTAIL_VR_WORLD_SCALE", kMinimumVrWorldScale,
+            kMaximumVrWorldScale},
+           {"vr.hand_pitch_offset", "MOCKTAIL_VR_HAND_PITCH_OFFSET",
+            -kMaximumVrHandPitchOffset, kMaximumVrHandPitchOffset},
+       }) {
+    const std::optional<std::string> configured = value(option.key);
+    if (!configured.has_value()) {
+      continue;
+    }
+    if (!IsNumberInRange(*configured, option.minimum, option.maximum)) {
+      char range[64];
+      std::snprintf(range, sizeof(range), " must be a number from %g to %g",
+                    option.minimum, option.maximum);
+      *error = std::string(option.key) + range;
+      return false;
+    }
+    (*environment)[std::string(option.variable)] = *configured;
+  }
   if (const auto legacy = value("overlay.server_info"); legacy.has_value()) {
     if (*legacy != "off" && *legacy != "notice" && *legacy != "always") {
       *error = "overlay.server_info must be off, notice, or always";
@@ -353,6 +538,7 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
   }
   for (const auto& [key, variable] :
        {std::pair{"overlay.location", "MOCKTAIL_OVERLAY_LOCATION"},
+        std::pair{"overlay.location_flag", "NIGHTCAP_OVERLAY_LOCATION_FLAG"},
         std::pair{"overlay.fps", "MOCKTAIL_OVERLAY_FPS"},
         std::pair{"overlay.ping", "MOCKTAIL_OVERLAY_PING"}}) {
     if (const auto shown = value(key); shown.has_value()) {
@@ -433,6 +619,84 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       return false;
     }
     (*environment)["MOCKTAIL_PRESENT_MODE"] = *mode;
+  }
+  if (const auto profile = value("performance.profile"); profile.has_value()) {
+    if (*profile != "base" && *profile != "share" &&
+        *profile != "play" && *profile != "max") {
+      *error = "performance.profile must be base, share, play, or max";
+      return false;
+    }
+    // Individual saved settings are applied below and override a profile.
+    if (*profile != "base") {
+      environment->emplace("MOCKTAIL_GRAPHICS_BACKEND", "direct-vulkan");
+      environment->emplace("MOCKTAIL_GAMEMODE", "auto");
+      environment->emplace("MOCKTAIL_ETC2_BC_TRANSCODE", "1");
+      environment->emplace("MOCKTAIL_ETC2_ENCODE_BUDGET", "1");
+      environment->emplace("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "1");
+      if (*profile == "share" || *profile == "max") {
+        environment->emplace("MOCKTAIL_ENGINE_PUMP_REST", "sleep");
+      }
+      environment->emplace("MOCKTAIL_VSYNC", *profile == "share" ? "auto" : "off");
+      if (*profile == "max") {
+        environment->emplace("MOCKTAIL_OVERLAY_FPS", "0");
+        environment->emplace("MOCKTAIL_TEXTURE_OVERRIDES", "0");
+        environment->emplace("MOCKTAIL_ASSET_OVERLAY", "0");
+        environment->emplace("MOCKTAIL_MULTITHREADED_RENDERING", "0");
+        environment->emplace("MOCKTAIL_PHYSICS_WORKER_MODE", "auto");
+      }
+    }
+  }
+  if (const auto quality = value("performance.texture_quality"); quality.has_value()) {
+    if (*quality != "auto" && *quality != "quality" && *quality != "memory") {
+      *error = "performance.texture_quality must be auto, quality, or memory";
+      return false;
+    }
+    if (*quality != "auto") {
+      // Explicitly saved graphics settings win over this independent preset.
+      if (!value("graphics.texture_compression").has_value())
+        (*environment)["MOCKTAIL_ETC2_BC_TRANSCODE"] = *quality == "quality" ? "0" : "1";
+      if (!value("graphics.smooth_texture_loading").has_value())
+        (*environment)["MOCKTAIL_ETC2_ENCODE_BUDGET"] = *quality == "quality" ? "0" : "1";
+      // Quality restores the decoder's default enlargement even when a
+      // performance profile selected the memory-saving factor. Process
+      // environment overrides are still applied by the loader afterwards.
+      if (*quality == "quality") {
+        environment->erase("MOCKTAIL_SMALL_TEXTURE_UPSCALE");
+      } else {
+        (*environment)["MOCKTAIL_SMALL_TEXTURE_UPSCALE"] = "1";
+      }
+    }
+  }
+  for (const auto& [key, variable] :
+       {std::pair{"performance.adaptive_texture_workers", "AYAZ_ADAPTIVE_TEXTURE_WORKERS"},
+        std::pair{"performance.developer_telemetry", "AYAZ_DEVELOPER_TELEMETRY"}}) {
+    if (const auto setting = value(key); setting.has_value()) {
+      bool parsed = false;
+      if (!ParseBoolean(*setting, &parsed)) {
+        *error = std::string(key) + " must be true or false";
+        return false;
+      }
+      (*environment)[variable] = parsed ? "1" : "0";
+    }
+  }
+  for (const auto& [key, variable, allowed] :
+       {std::tuple{"performance.etc2_wave_size", "AYAZ_ETC2_WAVE_SIZE",
+                   std::vector<std::string>{"auto", "32"}},
+        std::tuple{"performance.texture_workers", "AYAZ_TEXTURE_WORKERS",
+                   std::vector<std::string>{"auto", "1", "2", "3", "4", "5", "6", "7", "8"}},
+        std::tuple{"performance.host_fps", "NIGHTCAP_HOST_FPS",
+                   std::vector<std::string>{"0", "30", "45", "50", "60", "75", "90", "100", "120", "144", "165", "240"}},
+        std::tuple{"performance.engine_pump_rest", "MOCKTAIL_ENGINE_PUMP_REST",
+                   std::vector<std::string>{"auto", "sleep", "tpause", "mwaitx", "spin"}}}) {
+    if (const auto setting = value(key); setting.has_value()) {
+      if (std::find(allowed.begin(), allowed.end(), *setting) == allowed.end()) {
+        *error = std::string(key) + " has an unsupported value";
+        return false;
+      }
+      (*environment)[variable] =
+          std::string_view(key) == "performance.engine_pump_rest" && *setting == "auto"
+              ? "" : *setting;
+    }
   }
   if (const auto multithreaded_rendering =
           value("performance.multithreaded_rendering");
@@ -576,6 +840,65 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
     }
     (*environment)["MOCKTAIL_CONTROLLER_DEADZONE"] = *deadzone;
   }
+  if (const auto servers = value("launcher.server_history");
+      servers.has_value()) {
+    if (!nightcap::session::ParseServerHistoryLimit(*servers).has_value()) {
+      *error = "launcher.server_history must be a whole number from 0 to " +
+               std::to_string(nightcap::session::kServerHistoryMax);
+      return false;
+    }
+    (*environment)["NIGHTCAP_SERVER_HISTORY"] = *servers;
+  }
+  if (const auto quick = value("launcher.quick_settings");
+      quick.has_value()) {
+    // Setting keys, comma-separated; only the settings window reads them.
+    if (quick->size() > 512 ||
+        quick->find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_.,") !=
+            std::string::npos) {
+      *error = "launcher.quick_settings must be setting keys separated by "
+               "commas";
+      return false;
+    }
+    (*environment)["NIGHTCAP_QUICK_SETTINGS"] = *quick;
+  }
+  // Only the settings window reads these.
+  if (const auto after_play = value("launcher.after_play");
+      after_play.has_value()) {
+    if (*after_play != "keep" && *after_play != "minimize" &&
+        *after_play != "close") {
+      *error = "launcher.after_play must be keep, minimize, or close";
+      return false;
+    }
+    (*environment)["NIGHTCAP_AFTER_PLAY"] = *after_play;
+  }
+  if (const auto background = value("launcher.home_background");
+      background.has_value()) {
+    if (*background != "nightcap" && *background != "off" &&
+        *background != "custom") {
+      *error = "launcher.home_background must be nightcap, off, or custom";
+      return false;
+    }
+    (*environment)["NIGHTCAP_HOME_BACKGROUND"] = *background;
+  }
+  if (const auto image = value("launcher.home_background_image");
+      image.has_value()) {
+    if (image->empty() || !std::filesystem::path(*image).is_absolute()) {
+      *error = "launcher.home_background_image must be an absolute file path";
+      return false;
+    }
+    (*environment)["NIGHTCAP_HOME_BACKGROUND_IMAGE"] = *image;
+  }
+  if (const auto opacity = value("launcher.window_opacity"); opacity.has_value()) {
+    int percent = 0;
+    const char* end = opacity->data() + opacity->size();
+    const auto parsed = std::from_chars(opacity->data(), end, percent);
+    if (opacity->empty() || parsed.ec != std::errc() || parsed.ptr != end ||
+        percent < 50 || percent > 100) {
+      *error = "launcher.window_opacity must be a whole number from 50 to 100";
+      return false;
+    }
+    (*environment)["NIGHTCAP_WINDOW_OPACITY"] = *opacity;
+  }
   if (const auto desktop_playability =
           value("compatibility.desktop_playability");
       desktop_playability.has_value()) {
@@ -647,10 +970,14 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
            std::pair<std::string_view, std::string_view>(
                "integrations.discord_rpc.enabled",
                "MOCKTAIL_DISCORD_RPC_ENABLED"),
-           {"integrations.fleasion.enabled", "MOCKTAIL_FLEASION_ENABLED"},
-           {"integrations.fleasion.clear_cache_on_launch",
-            "MOCKTAIL_FLEASION_CLEAR_CACHE_ON_LAUNCH"},
            {"auth.use_libsecret", "MOCKTAIL_USE_LIBSECRET"},
+           {"launcher.open_game_directly", "NIGHTCAP_OPEN_GAME_DIRECTLY"},
+           // Only the settings window reads it.
+           {"launcher.check_servers", "NIGHTCAP_CHECK_SERVERS"},
+           {"launcher.reopen_after_game", "NIGHTCAP_REOPEN_AFTER_GAME"},
+           {"window.close_on_leave", "NIGHTCAP_CLOSE_ON_LEAVE"},
+           // Only the settings window reads it.
+           {"vr.play_button", "NIGHTCAP_VR_PLAY_BUTTON"},
            {"integrations.discord_rpc.show_place_name",
             "MOCKTAIL_DISCORD_RPC_SHOW_PLACE_NAME"},
            {"integrations.discord_rpc.show_elapsed_time",
@@ -670,15 +997,6 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       return false;
     }
     (*environment)[std::string(variable)] = parsed ? "1" : "0";
-  }
-  for (const auto& [key, variable] : {
-           std::pair<std::string_view, std::string_view>(
-               "integrations.fleasion.proxy_mode", "MOCKTAIL_FLEASION_PROXY_MODE"),
-           {"integrations.fleasion.proxy_port", "MOCKTAIL_FLEASION_PROXY_PORT"},
-           {"integrations.fleasion.ca_certificate", "MOCKTAIL_FLEASION_CA_CERTIFICATE"},
-       }) {
-    if (const auto configured = value(key))
-      (*environment)[std::string(variable)] = *configured;
   }
   if (const auto app = value("integrations.discord_rpc.app")) {
     if (*app != "nightcap" && *app != "roblox") {
@@ -876,10 +1194,10 @@ bool ParseYaml(std::string_view contents, const std::string& source,
           valid = false;
         }
       } else if (key == "runtime" || key == "appearance" || key == "auth" ||
-                 key == "graphics" || key == "performance" ||
+                 key == "vr" || key == "graphics" || key == "performance" ||
                  key == "audio" || key == "window" || key == "input" ||
                  key == "compatibility" || key == "network" ||
-                 key == "overlay" || key == "assets") {
+                 key == "overlay" || key == "assets" || key == "launcher") {
         valid = ReadMapping(&document, value_node, key, values, error);
       } else if (key == "integrations") {
         valid = ReadNestedMapping(&document, value_node, key, 2, values, error);
@@ -962,10 +1280,21 @@ RuntimeConfigLoadResult Resolve(const Environment& environment, ValueMap yaml,
     fallback.clear();
     error.clear();
   }
+  // The older name for MOCKTAIL_VR_WORLD_SCALE overrides vr.world_scale too.
+  if (environment.Get("MOCKTAIL_VR_EYE_OFFSET_SCALE").has_value() &&
+      !environment.Get("MOCKTAIL_VR_WORLD_SCALE").has_value()) {
+    fallback.erase("MOCKTAIL_VR_WORLD_SCALE");
+  }
   const LayeredEnvironment layered(environment, std::move(fallback));
   result.config = RuntimeConfig::FromEnvironment(layered);
   if (!result.config.frame_rate().valid()) {
     result.error = "frame-rate policy is invalid";
+  } else if (!result.config.vr_frame_rate().valid()) {
+    result.error = "VR frame-rate policy is invalid";
+  } else if (!result.config.vr_valid()) {
+    result.error = "VR configuration is invalid: MOCKTAIL_VR_ENABLED must be "
+                   "1/0, true/false, or on/off, and MOCKTAIL_VR_MODE on, off, "
+                   "or auto";
   } else if (!result.config.device_profile_valid()) {
     result.error = "device profile is invalid";
   } else if (!result.config.input_capabilities().touch_enabled &&
@@ -996,10 +1325,6 @@ RuntimeConfigLoadResult Resolve(const Environment& environment, ValueMap yaml,
     result.error = "GameMode policy is invalid";
   } else if (!result.config.performance().physics_worker_mode_valid) {
     result.error = "physics worker policy is invalid";
-  } else if (!result.config.fleasion_valid()) {
-    result.error = "Fleasion configuration is invalid: use proxy_mode env or hosts, "
-                   "a port from 1 to 65535, an absolute CA certificate path, and "
-                   "no conflicting system/fixed proxy";
   } else if (!result.config.ca_bundle_valid()) {
     result.error = "CA bundle path is invalid";
   } else if (!result.config.discord_rpc_valid()) {
@@ -1033,12 +1358,12 @@ RuntimeConfigLoadResult LoadRuntimeConfigText(const Environment& environment,
 
 bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
                                     std::string* error) {
-  if (!RuntimeConfig::IsValidPresentMode(config.present_mode())) {
-    if (error != nullptr) *error = "cannot export an invalid present mode";
+  if (!config.vr_valid()) {
+    if (error != nullptr) *error = "cannot export an invalid VR configuration";
     return false;
   }
-  if (!config.fleasion_valid()) {
-    if (error != nullptr) *error = "cannot export invalid Fleasion configuration";
+  if (!RuntimeConfig::IsValidPresentMode(config.present_mode())) {
+    if (error != nullptr) *error = "cannot export an invalid present mode";
     return false;
   }
   if (!config.device_profile_valid()) {
@@ -1093,6 +1418,8 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
   const bool base_exported =
       SetEnvironmentValue("MOCKTAIL_HEADLESS", config.headless() ? "1" : "0",
                           error) &&
+      SetEnvironmentValue("MOCKTAIL_VR_ENABLED", config.vr_enabled() ? "1" : "0",
+                          error) &&
       SetEnvironmentValue("MOCKTAIL_DEVICE_PROFILE", std::string(device.name),
                           error) &&
       SetEnvironmentValue("MOCKTAIL_DEVICE_CLASS",
@@ -1121,6 +1448,9 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
       SetEnvironmentValue("MOCKTAIL_THEME", config.theme_mode(), error) &&
       SetEnvironmentValue("MOCKTAIL_OVERLAY_LOCATION",
                           config.overlay().location ? "on" : "off", error) &&
+      SetEnvironmentValue("NIGHTCAP_OVERLAY_LOCATION_FLAG",
+                          config.overlay().location_flag ? "on" : "off",
+                          error) &&
       SetEnvironmentValue(
           "MOCKTAIL_OVERLAY_LOCATION_OFFSET",
           std::to_string(config.overlay().location_offset), error) &&
@@ -1139,6 +1469,8 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
       SetEnvironmentValue("MOCKTAIL_WIN_TITLE", config.window().title, error) &&
       SetEnvironmentValue("MOCKTAIL_WIN_HIGH_DPI",
                           config.window().high_dpi ? "1" : "0", error) &&
+      SetEnvironmentValue("NIGHTCAP_CLOSE_ON_LEAVE",
+                          config.close_on_leave() ? "1" : "0", error) &&
       SetEnvironmentValue(
           "MOCKTAIL_TOUCH_MODE",
           config.input_capabilities().touch_enabled ? "on" : "off", error) &&
@@ -1161,16 +1493,39 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
           "MOCKTAIL_CONTROLLER_DEADZONE",
           std::to_string(config.input_capabilities().controller_deadzone),
           error) &&
+      SetEnvironmentValue("NIGHTCAP_SERVER_HISTORY",
+                          std::to_string(config.server_history()), error) &&
+      SetEnvironmentValue("NIGHTCAP_OPEN_GAME_DIRECTLY",
+                          config.open_game_directly() ? "1" : "0", error) &&
       SetEnvironmentValue("MOCKTAIL_DESKTOP_PLAYABILITY",
                           config.desktop_playability() ? "1" : "0", error) &&
       SetEnvironmentValue("MOCKTAIL_FRAME_RATE_LIMIT",
                           FrameRateValue(config.frame_rate()), error) &&
+      SetEnvironmentValue("MOCKTAIL_VR_FRAME_RATE_LIMIT",
+                          FrameRateValue(config.vr_frame_rate()), error) &&
+      SetEnvironmentValue("MOCKTAIL_VR_ANTI_ALIASING",
+                          config.vr_anti_aliasing(), error) &&
+      SetEnvironmentValue("MOCKTAIL_VR_SPATIAL_TOOLBAR",
+                          config.vr_spatial_toolbar() ? "on" : "off", error) &&
       SetEnvironmentValue("MOCKTAIL_VSYNC", config.vsync_mode(), error) &&
       SetEnvironmentValue("MOCKTAIL_ETC2_BC_TRANSCODE",
                           config.texture_compression() ? "1" : "0", error) &&
       SetEnvironmentValue("MOCKTAIL_ETC2_ENCODE_BUDGET",
                           config.smooth_texture_loading() ? "1" : "0",
                           error) &&
+      SetEnvironmentValue("AYAZ_TEXTURE_WORKERS", config.texture_workers(), error) &&
+      SetEnvironmentValue("AYAZ_ADAPTIVE_TEXTURE_WORKERS",
+                          config.adaptive_texture_workers() ? "1" : "0", error) &&
+      SetEnvironmentValue("AYAZ_DEVELOPER_TELEMETRY",
+                          config.developer_telemetry() ? "1" : "0", error) &&
+      SetEnvironmentValue("AYAZ_ETC2_WAVE_SIZE", config.etc2_wave_size(), error) &&
+      SetEnvironmentValue("NIGHTCAP_HOST_FPS", config.host_fps(), error) &&
+      (config.engine_pump_rest().empty()
+           ? UnsetEnvironmentValue("MOCKTAIL_ENGINE_PUMP_REST", error)
+           : SetEnvironmentValue("MOCKTAIL_ENGINE_PUMP_REST", config.engine_pump_rest(), error)) &&
+      (config.small_texture_upscale().empty()
+           ? UnsetEnvironmentValue("MOCKTAIL_SMALL_TEXTURE_UPSCALE", error)
+           : SetEnvironmentValue("MOCKTAIL_SMALL_TEXTURE_UPSCALE", config.small_texture_upscale(), error)) &&
       SetEnvironmentValue("MOCKTAIL_ASSET_OVERLAY",
                           config.asset_overlay() ? "1" : "0", error) &&
       SetEnvironmentValue("MOCKTAIL_TEXTURE_OVERRIDES",
@@ -1236,24 +1591,12 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
   if (!base_exported) {
     return false;
   }
-  if (config.mangohud() && !SetEnvironmentValue("MANGOHUD", "1", error)) {
-    return false;
-  }
-  if (!SetEnvironmentValue("MOCKTAIL_FLEASION_ENABLED",
-                           config.fleasion_enabled() ? "1" : "0", error) ||
-      !SetEnvironmentValue("MOCKTAIL_FLEASION_PROXY_MODE",
-                           config.fleasion_proxy_mode(), error) ||
-      !SetEnvironmentValue("MOCKTAIL_FLEASION_PROXY_PORT",
-                           std::to_string(config.fleasion_proxy_port()), error) ||
-      !SetEnvironmentValue("MOCKTAIL_FLEASION_CLEAR_CACHE_ON_LAUNCH",
-                           config.fleasion_clear_cache_on_launch() ? "1" : "0",
-                           error))
-    return false;
-  if (config.fleasion_ca_certificate()) {
-    if (!SetEnvironmentValue("MOCKTAIL_FLEASION_CA_CERTIFICATE",
-                             config.fleasion_ca_certificate()->string(), error))
+  for (const auto& [name, value] : config.vr_options()) {
+    if (!SetEnvironmentValue(name.c_str(), value, error)) {
       return false;
-  } else if (!UnsetEnvironmentValue("MOCKTAIL_FLEASION_CA_CERTIFICATE", error)) {
+    }
+  }
+  if (config.mangohud() && !SetEnvironmentValue("MANGOHUD", "1", error)) {
     return false;
   }
   if (config.ca_bundle().has_value()) {

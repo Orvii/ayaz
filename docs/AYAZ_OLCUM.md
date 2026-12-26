@@ -1,62 +1,80 @@
-# Ayaz ölçüm rehberi
+# Ayaz measurement guide
 
-Bu adımlar Ayaz'ın değişikliklerinin gerçekten fark yaratıp yaratmadığını
-oyun içinde ölçmek için. Ölçümleri aynı bilgisayarda, aynı oyun ve aynı
-sahnede yap. Her durumu en az iki kez tekrarla.
+These steps check in game whether an Ayaz change makes a real difference. Use
+the same computer, game and scene for every measurement, and repeat each case
+at least twice. [BENCHMARKING.md](BENCHMARKING.md) covers traces in detail.
 
-## Hazırlık
+## Preparation
 
-1. Ayaz Başlatıcı → **Hesap ve kurulum**: Ayaz Player ve Uyumluluk paketi
-   (upstream Nightcap) kurulu olsun.
-2. Ölçüm için sabit bir sahne seç (örneğin bir oyunun lobisi, kamerayı
-   oynatmadan). Arka planda tarayıcı ve büyük indirmeler kapalı olsun.
-3. Discord açık olsun ama paylaşım kapalı başla.
+1. Pick a fixed scene, such as a game's lobby, and do not move the camera.
+   Close browsers and large downloads.
+2. Keep Discord open, but start with screen sharing off.
+3. Settings are under Settings > Performance and Settings > Graphics. Restart
+   the game after each change.
 
-## 1. Ayaz ve upstream Nightcap karşılaştırması (madde 9)
-
-1. Profil: **Performans**, **Kare sürelerini kaydet** açık. Oyunu başlat,
-   sahneye git, 60 saniye bekle, oyunu kapat.
-2. **Ölçüm merkezi → Ölçüm geçmişi** listesinde yeni bir kare kaydı görünür.
-3. Profil: **Uyumluluk** (upstream Nightcap). Bu profil kare kaydı almaz;
-   upstream'de kayıt için Nightcap ayarlarındaki profil izini kullan ya da
-   aynı sahnede oyun içi FPS göstergesini not et.
-4. Geçmişte iki Ayaz kaydını (ör. FPS sınırı kapalı/açık) seç ve
-   **Seçilen iki kaydı karşılaştır**'a bas. Ortalama FPS, en düşük %1 ve P99
-   farkı raporda görünür.
-
-## 2. Discord paylaşımı (madde 9)
-
-1. Oyunu **Yayın** profiliyle aç.
-2. **Ölçüm merkezi → Discord paylaşımını karşılaştır**. İlk turda paylaşım
-   kapalı, ikincide açık. Her turda 5 saniye içinde oyuna dön.
-3. Sonuç CPU raporunda iki tur yan yana görünür ve geçmişe eklenir.
-
-## 3. Sabit FPS (madde 10)
-
-1. Profil: **Sabit FPS**, hedef ekranın yenileme hızı (ör. 144) ve kayıt açık.
-   60 saniye oyna, kapat.
-2. Aynısını **Performans** profiliyle (sınırsız) tekrarla.
-3. İki kaydı karşılaştır. Sabit FPS'de ortalama FPS düşebilir; asıl beklenen,
-   P99 kare süresinin ve dalgalanmanın (P99 − medyan) azalmasıdır.
-
-ETC2 doku çözme hızı oyun dışında ölçülebilir (GPU gerekmez):
+Record each run to its own file, then compare two of them:
 
 ```sh
+MOCKTAIL_FRAMES_ONLY=1 mocktail --play --profile before.json
+MOCKTAIL_FRAMES_ONLY=1 mocktail --play --profile after.json
+scripts/summarize_profile_trace.py before.json after.json
+```
+
+With the Flatpak, write to a folder the sandbox can reach:
+
+```sh
+flatpak run --env=MOCKTAIL_FRAMES_ONLY=1 io.github.Orvii.Ayaz --play \
+  --profile "$HOME/.var/app/io.github.Orvii.Ayaz/cache/before.json"
+```
+
+The old launcher's Measurements page, history and Discord comparison no longer
+exist; see [native-launcher-migration.md](native-launcher-migration.md).
+
+## 1. Ayaz and upstream Nightcap
+
+1. Record 60 seconds of the scene in Ayaz with the **Existing settings**
+   profile.
+2. Record the same scene in upstream Nightcap with its own `--profile` option.
+   Leave out `MOCKTAIL_FRAMES_ONLY` on both sides, since upstream does not have
+   it.
+3. Compare the median and P99 frame interval.
+
+## 2. Discord screen sharing
+
+1. Start the game with the **Streaming / low CPU** profile.
+2. Record one run with sharing off and one with sharing on. Leave out
+   `MOCKTAIL_FRAMES_ONLY` for both, since it also drops the CPU counters.
+3. Compare the frame intervals. The `process cpu (ms)` counter is visible when
+   you open a trace in [ui.perfetto.dev](https://ui.perfetto.dev).
+
+## 3. Host FPS limit
+
+1. Set **Host FPS limit** to the display's refresh rate, such as 144, and
+   record 60 seconds.
+2. Repeat with the limit off.
+3. The average frame rate may drop with the limit on. The expected gain is a
+   lower P99 frame time and less variation (P99 minus median).
+
+ETC2 texture decoding can be measured without the game or a GPU:
+
+```sh
+mkdir -p build-perf
 g++ -std=c++17 -pthread -O2 -Iinclude src/graphics/etc2_decoder.cc \
-  nightcap-perf/tests/decoder_bench.cc -o build-perf/decoder-bench
+  tests/benchmarks/decoder_bench.cc -o build-perf/decoder-bench
 build-perf/decoder-bench
 ```
 
-## 4. Ölçeklenmiş ekranda fare (madde 11)
+## 4. Mouse on a scaled display
 
-Ayaz, 1:1 ekranda fare hareketini dönüştürmeden iletir. Ölçeklenmiş ekranlarda
-eski yol kullanılır; yine de elle kontrol et:
+Ayaz forwards mouse motion unchanged on a 1:1 display and uses the older path
+on scaled displays. Check both by hand:
 
-1. KDE/GNOME ekran ölçeğini %125 yap, Ayaz'ı aç.
-2. Bir oyunda sağ tıkla kamerayı yavaşça ve hızlıca çevir. Kamera takılmadan,
-   aynı hızda dönmeli; imleç kenarda takılı kalmamalı.
-3. Aynısını %150 ve %100 ile tekrarla. Pencere modu ve tam ekran ayrı ayrı.
-4. Sorun görürsen `MOCKTAIL_DRAG_TRACE=1` ile başlatıp günlüğü sakla.
+1. Set the KDE or GNOME display scale to 125% and open Ayaz.
+2. In a game, hold the right mouse button and turn the camera slowly, then
+   quickly. It should turn smoothly at an even speed, and the pointer should
+   not stick at an edge.
+3. Repeat at 150% and 100%, both windowed and fullscreen.
+4. If something is wrong, start with `MOCKTAIL_DRAG_TRACE=1` and keep the log.
 
-Sonuçları (tarih, profil, ölçek, ortalama FPS, %1, P99) bir yere not et; bir
-sonraki Ayaz sürümünde aynı adımlarla tekrar ölç.
+Write down the date, profile, scale, median and P99, and repeat the same steps
+on the next Ayaz release.

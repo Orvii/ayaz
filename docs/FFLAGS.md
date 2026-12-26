@@ -19,11 +19,11 @@ an FPS counter or no grass.
    | Install | File |
    |---|---|
    | AppImage, AUR, DEB, RPM, pacman, source | `~/.config/mocktail/fflags.json` |
-   | Flatpak | `~/.var/app/io.github.CoderDayton.nightcap/config/mocktail/fflags.json` |
+   | Flatpak | `~/.var/app/io.github.Orvii.Ayaz/config/mocktail/fflags.json` |
 
    Or use **Advanced → FFlag overrides** in the settings window
    (`mocktail --settings`, or
-   `flatpak run io.github.CoderDayton.nightcap --settings`).
+   `flatpak run io.github.Orvii.Ayaz --settings`).
 
 2. Add flags:
 
@@ -87,7 +87,7 @@ On a weak PC, also add:
 | `DFFlagDebugPauseVoxelizer` | Stops lighting updates. Faster, but light and shadows can be wrong. | ⚠️ Weak PCs |
 | `DFFlagDebugForceAnisoOff` | Floors look blurrier further away. Slightly faster. | ⚠️ Weak PCs |
 | `FIntDebugTextureManagerSkipMips` | Drops texture detail to save graphics memory. `1`–`2` is mild. | ⚠️ Low graphics memory |
-| `FIntTerrainArraySliceSize` | Terrain texture detail. Default `256`. Lower uses less memory. | ⚠️ Low graphics memory |
+| `FIntTerrainArraySliceSize` | Terrain texture detail. Nightcap sends `512`, the desktop value. Lower uses less memory. | ⚠️ Low graphics memory |
 | `FIntRenderShadowmapBias` | Shifts shadows to hide stripes. Default `75`. | ⚠️ Striped shadows |
 | `FIntRenderLocalLightUpdatesMin` + `…Max` | Lights with shadows updated each frame, `1` to `8`. Defaults `2` and `8`. Lower is faster, but lights update slower. | ⚠️ Weak PCs |
 | `DFIntDebugDynamicRenderKiloPixels` | Lowers render resolution. Blurry. | ❌ Last resort |
@@ -102,7 +102,7 @@ On a weak PC, also add:
 | `DFFlagEnableMeshPreloading`, `DFFlagEnableTexturePreloading`, `DFFlagEnableSoundPreloading` | Loads what a game asks for up front. Less pop-in, longer loading, more RAM. | ⚠️ 16 GB RAM or more |
 | `DFIntAnimationLodThrottleMaxFramesToSkip` | `0` stops far animations skipping frames. Default `8`. Costs CPU. | ⚠️ Strong CPUs |
 | `DFIntMaxFrameBufferSize` | Frames queued ahead. Causes stutter or input lag. | ❌ |
-| `DFIntTaskSchedulerTargetFps` | Frame rate limit. A different value stops Nightcap starting. | ❌ Use **Frame rate limit** in settings |
+| `DFIntTaskSchedulerTargetFps` | Frame rate limit. A different value stops Nightcap starting. | ❌ Use **FPS limit** in settings |
 
 ### Menus and sound
 
@@ -198,9 +198,10 @@ You don't need to set these.
 - `FIntRenderForceVideoMemorySize`: set from your RAM.
 - `FFlagLuaAppChartsAppPage` = `false`: the newer Charts page can go blank.
 - `FIntFlyoutTestVariantRollout12` = `2`: desktop side menu.
-- `FFlagDebugLuauCodegenAll`: on in menus, off in games, for faster menus.
-  Setting it yourself applies your value everywhere. See
-  [PERFORMANCE.md](PERFORMANCE.md#native-code-in-the-menus).
+- `FFlagDebugDisableDRS` = `true`: draws the 3D scene at full window size.
+  Dynamic resolution otherwise stretches it and blurs it.
+- `DFIntCLI65755e` = `0`: no pauses while Roblox collects device info. They
+  freeze the game for about 1.7 s.
 
 **Must match, or Nightcap won't start:**
 
@@ -237,7 +238,7 @@ file is `$XDG_CONFIG_HOME/mocktail/fflags.json`.
 
 Logs: **Settings → About → Copy Log**, or the newest file in
 `~/.local/state/mocktail/logs/sessions/` (Flatpak:
-`~/.var/app/io.github.CoderDayton.nightcap/.local/state/mocktail/logs/sessions/`).
+`~/.var/app/io.github.Orvii.Ayaz/.local/state/mocktail/logs/sessions/`).
 They show how many flags loaded:
 
 ```text

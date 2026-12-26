@@ -5,6 +5,195 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
+### Fixed
+
+- The game no longer freezes for about 1.7 seconds, 45 seconds after launch, in some sessions.
+- The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
+  `-- ms`, and the real one comes back with the connection.
+
+## [0.7.3] - 2026-12-24
+
+### Performance
+
+- Roblox starts sooner: its flags are now downloaded only when Roblox has changed them.
+
+### Launcher
+
+- The launcher now stays open while you play. `launcher.after_play` (After Play in Settings) can minimize it
+  to the tray or close it instead, and `launcher.reopen_after_game` brings it back when the game closes.
+- It shows when Roblox is starting, and says so when the game crashes or doesn't start.
+- Clicking anywhere on a Jump back in card rejoins that server.
+- About has a button that opens the log folder.
+- Servers has a button that copies a link to a server, for friends to join it with. The tray menu can copy
+  the last server's.
+- The tray menu can close the launcher.
+- Server links and Discord's Join button open Nightcap's own page.
+- Join a game opens private server share links (`roblox.com/share?code=…&type=Server`).
+- The launcher and error windows no longer crash on systems where GTK's OpenGL fails
+  (`No provider of eglGetCurrentContext`). They now draw without the GPU. Setting `GSK_RENDERER` still
+  picks another renderer.
+
+### Overlay
+
+- The server location can show the country's flag instead of its code. Turn on Country flag in Settings, or
+  set `overlay.location_flag`.
+
+### Fixed
+
+- An arrow key held while opening chat or a text box no longer stays stuck down.
+- A crash in a Roblox web page no longer closes the game.
+- Closing the game no longer waits for every queued plugin request.
+- A power cut while Roblox updates no longer leaves damaged game files.
+- Leftovers of an interrupted Roblox download are removed on the next start.
+- An interrupted Roblox update no longer blocks later updates while the installed version is intact.
+
+## [0.7.2] - 2026-12-22
+
+### Roblox
+
+- Runs Roblox 2.750.2046 on x86_64 and ARM64, and new installs start on it. Older builds are no longer
+  listed.
+
+### Updates
+
+- With automatic Roblox updates on, the launcher now installs a newer Roblox when it opens, and after the game
+  closes, without waiting for Update. Each release is tried once, and the first install still waits for you.
+
+### Launcher
+
+- Rejoin now asks Roblox whether a public server is still running, and joins another one of the game if it is
+  gone. Check servers on Rejoin, in Settings, turns it off.
+
+### VR
+
+- The left VR menu button no longer toggles Roblox's VR bar twice per press, which made it flicker on and off.
+
+### Sign-in
+
+- Signing in no longer freezes the window while your account is looked up on a slow connection.
+- Signing in after starting signed out no longer fails with "BrowserTrackerID is missing or invalid".
+
+### Window
+
+- Roblox's title bar no longer drops down at the top of the screen in fullscreen. Its buttons did nothing.
+
+### Input
+
+- The cursor is centered again when a game locks it on niri, even when frames are slow to render.
+
+### Performance
+
+- With `vsync: off` or `present_mode: immediate`, frame pacing is more even. This uses more CPU than 0.7.0
+  and 0.7.1 did, but only while the window is drawing. On AMD processors without the `performance` governor,
+  the engine's message pump waits with MWAITX instead of spinning a core flat out.
+  `MOCKTAIL_ENGINE_PUMP_REST=spin` brings the spin back.
+- Overlays that change often, such as plugin panels, take less time to draw.
+- The `[perf] present_sample` log line now has `worst_ms`, the longest frame since the previous line.
+- On the first launch after an install or driver update, the texture encoder compiles over twice as fast.
+  Until it is ready, textures decode on the graphics card instead of the CPU.
+- Compressing textures takes 10 to 40% less GPU time, measured on an RTX 4090.
+- Texture setup and loading hold up fewer frames. Up to 32 MiB of upload memory is now reserved at startup.
+- Changing the microphone in Roblox's menu reopens it once instead of twice.
+
+## [0.7.1] - 2026-12-20
+
+### Overlays
+
+- **Show Server Location** in Nightcap's taskbar and app menu, or `mocktail --show-location`, shows the
+  location popup again during a game.
+
+### Performance
+
+- Roblox now gets its desktop tuning instead of the phone one: stepped frame-time targets, desktop texture,
+  physics and mesh-detail values. The old preset, mostly flags Roblox ignores, is gone.
+- Numeric address lookups no longer turn into reverse DNS queries that could stall networking.
+- Vulkan calls no longer lose their cached dispatch every time a command buffer is freed.
+- Session logging and allocator stats no longer block game threads. Frame samples are logged every 5 s.
+
+### Fixes
+
+- Calls on a destroyed audio player are rejected instead of reading freed memory.
+- Empty Java string regions are terminated the way Android does it.
+- The log warns when the JNI handle table passes 50, 75 and 90 percent.
+- The launcher draws with GTK's GL renderer, so it no longer crashes on some Intel and labwc setups.
+  Setting `GSK_RENDERER` still picks another one.
+
+### Security
+
+- Other programs can no longer read or change the game while it runs.
+- Outside code can no longer be loaded into the game.
+- The game closes if its Roblox files have been modified.
+- The game doesn't run beside software known to be incompatible with it.
+
+## [0.7.0] - 2026-12-18
+
+### VR
+
+- Every release package now includes VR. The Flatpak can use the Flathub WiVRn.
+- VR finds Roblox's VR addresses at start-up instead of using a list per build, so it works on
+  2.749.1427 and follows later updates.
+- The VR settings page now also sets the OpenXR runtime, render scale, colour format, desktop mirror,
+  in-headset keyboard, hand direction, hand tilt and world scale, which were environment variables.
+  Its Play VR button switch adds Play VR next to Play in the launcher.
+- The OpenXR runtime list adds Monado and a custom manifest, marks runtimes that are not installed,
+  and finds SteamVR in the Flatpak Steam. Play VR's tooltip says whether VR is ready, and when no
+  runtime is found or Monado or WiVRn is not running, Play VR says so instead of launching.
+- Roblox no longer waits for the headset between frames, so a frame that runs just over one refresh
+  no longer halves the frame rate. Closing the window after VR no longer hangs.
+
+### Roblox
+
+- **One build for everyone:** updates install the newest Roblox. A failed test launch is logged, not undone.
+- **No waiting on updates at start:** Home shows a newer Roblox or Nightcap with an Update button. Updates
+  install at startup only once the installed build can no longer join.
+- **Overlay is back:** server notice, ping and FPS show again. Ping is blank when unmeasured, and a
+  server with no STUN server in its block is timed through one in the same city. Server
+  locations come from Nightcap's own measured list, then a community list, and a server nobody has
+  placed no longer shows as San Mateo. Session logs record each server, its datacenter and where its
+  location came from.
+- **Fleasion and skies are gone:** Fleasion support, the Sky settings and the sky library are removed.
+
+### Install
+
+- **Self-update checks:** when the launcher opens and when a game closes.
+- **Download size:** Home shows it while Roblox isn't installed.
+
+### Launcher
+
+- **New launcher:** Home has a banner, four quick settings (Edit picks which) and your last three servers.
+- **Skip launcher:** in the launcher or Settings > Advanced. Restarts, links and `--play` skip it.
+- **Servers:** history by day; join by place ID, game page or server link, even mid-game.
+- **Server history:** kept in `servers.json`, private server codes included. `launcher.server_history` sets
+  how many: 20 by default, up to 100, 0 for none.
+- **Roblox links:** "Open Roblox links" in Settings > Advanced opens roblox.com Play and server links in
+  Nightcap. Private server share links work; a link that can't open says why.
+- **Appearance:** banner background (night scene, Off or your own picture) and window opacity, 50–100%.
+- **Own icons:** the Mac edition's icon set, the same on every desktop.
+- **Close on leave:** a new setting closes Nightcap when you leave a game. Switching games does not count.
+- **Game settings page:** the window, Roblox menus and overlay settings move there from Graphics.
+
+### Input
+
+- **Camera drags:** the mouse stays captured 50 ms after right-click lets go, so the cursor no longer jumps.
+- **Input trace:** `NIGHTCAP_INPUT_TRACE=1` logs each input event and what Nightcap did with it.
+- **Text boxes:** Ctrl+Backspace and Ctrl+Delete remove whole words, and Ctrl+arrows move by words.
+
+### Audio
+
+- The mic picked in Roblox's menu is saved to your settings.
+- The mic no longer sounds garbled in voice chat, including through filter sources such as DeepFilter.
+- Game sound stays at 48 kHz on outputs that prefer 44.1 kHz, instead of being resampled twice.
+- A chosen output or mic that is unplugged or renamed no longer stops Nightcap from starting; it uses the
+  default device instead.
+- Flatpak: SDL 3.4.22, so game sound or voice no longer cuts out after the default output changes.
+
+### Graphics
+
+- **lsfg-vk:** enabling its frame generation no longer leaves Roblox with no window.
+- **Fewer texture stutters:** streamed textures no longer stall frames on the CPU decode, and
+  texture bursts no longer stall frames making or freeing upload memory. Making textures and
+  reusing command buffers no longer wait for earlier texture decodes, such as on a level restart.
+
 ## [0.6.1] - 2026-12-08
 
 ### Changed
@@ -217,6 +406,11 @@ Release notes on GitHub are taken from the matching section here.
 - The sign-in captcha puzzle no longer gets covered by a load error when one of its answers is rejected.
 - Joining a game right after launch no longer freezes for seconds while the BC7 encoder is compiling.
 - Session logs no longer include the join ticket from Roblox's teleport log line.
+- VR turns Roblox's own VR setting back on, so its VR menus and laser pointer load after a desktop session.
+- VR colours with Vulkan are no longer washed out on WiVRn and other runtimes besides SteamVR.
+- `MOCKTAIL_VR_RUNTIME=wivrn` now finds WiVRn installed from Flathub.
+- The left VR menu button toggles Roblox's VR bar, and the right one opens the in-game menu. Before,
+  neither reached Roblox, so on Quest controllers the bar could not be opened.
 - Closing the window stops the game's sound right away, and quitting no longer stalls for 12 seconds.
 - Nintendo Switch Pro Controllers and Joy-Con pairs send A, B, X and Y as printed on the buttons.
 - Controller sticks respond from 5% of their travel instead of 20%, so small aim corrections register.
@@ -236,6 +430,8 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Added
 
+- VR works on Roblox 2.746.1266 (build 20836). It no longer supports 2.736.1408 or 2.738.1397, which
+  Roblox no longer lets join games.
 - The AppImage offers to add Nightcap to the app menu the first time it runs, with Settings and Roblox
   links. The entry hides once the AppImage is deleted and is removed on the next Nightcap start.
 - When Nightcap or Roblox crashes, the session log now shows where: the signal, the thread and a
@@ -483,8 +679,8 @@ Release notes on GitHub are taken from the matching section here.
   not save a value Nightcap could not start with. Changes apply the next time Nightcap starts. If Nightcap
   is open when you change something, the window offers to restart it for you, with the same options and
   environment it was started with. It opens on the main menu. Every `config.yaml` setting has a row,
-  including the device, the window size, the proxy, Fleasion and the update source. A setting you changed
-  from its default gets a button that resets it.
+  including the device, the window size, the proxy, Fleasion, VR and the update source. A setting you
+  changed from its default gets a button that resets it.
 - An asset overlay folder, `~/.local/share/mocktail/asset_overlay`. A file there replaces the file Roblox
   ships at the same path, such as a cursor, a font or a sky texture, and it stays in place when Roblox
   updates. The layout matches Sober's `asset_overlay` folder. `MOCKTAIL_ASSET_OVERLAY_DIR` moves it. Thanks to
@@ -505,6 +701,12 @@ Release notes on GitHub are taken from the matching section here.
 - `MOCKTAIL_ASSET_TRACE=1` now also prints the files Roblox asks for and does not get, as `[asset] miss`.
 - Arch Linux: `nightcap-git` is on the AUR and builds the current `main` branch. Thanks to @dim-ghub, who
   maintains it.
+- `vr.mode` in `config.yaml`: `off` starts on the desktop, `on` starts in VR, and `auto` starts in VR only
+  when SteamVR is already running with a connected headset. `auto` never starts SteamVR. `vr.enabled` still
+  works.
+- Anti-aliasing in VR. Roblox draws the VR eyes without it, so edges were jagged in the headset. Each eye is
+  now filtered on its way to the headset. `vr.anti_aliasing` picks `fxaa` (the default), `smaa`, which finds
+  edges more precisely and keeps text sharper for a little more GPU time, or `off`.
 - The nightly `continuous` prerelease now has a `.deb`, `.rpm` and pacman package next to the AppImage,
   each with a `.sha256`. They are versioned after the last release, such as `0.3.4+r29.g112f5ab`, so they
   upgrade over it and over each other. The notes list the commits since the last nightly.
@@ -540,6 +742,11 @@ Release notes on GitHub are taken from the matching section here.
   `FFlagDebugLuauCodegenAll` in `fflags.json` to choose it yourself.
 - Nightcap answers Roblox's Java calls with less work per call, and the audio thread no longer allocates
   memory for each block of sound it plays.
+- VR on Vulkan no longer makes the CPU wait for the GPU each frame. The eye copies, the desktop mirror and
+  the `MOCKTAIL_VR_MIRROR_SHM` readback are ordered on the GPU, so Roblox prepares the next frame while the
+  last one renders. On a simulated 120 Hz headset this removed 2 to 5 ms of waiting per frame and steadied
+  the frame rate. The shared-memory mirror now shows each frame one frame later.
+- `MOCKTAIL_VR_PERF` also reports `desktop_mirror`, `present_prepare` and `present_interval`.
 - Less hitching while textures load in. Freeing GPU memory no longer waits for texture decodes that do not
   read it. In Blade Ball the worst `vkFreeMemory` fell from 31ms to 3ms.
 - Nightcap starts about 0.2s faster. It no longer re-hashes an unchanged Roblox library twice on every
@@ -811,7 +1018,11 @@ First Nightcap release, forked from komaruworld/mocktail.
 - The FMOD output-device bridge is optional, so the updater no longer fails without it.
 - The AppImage build no longer fails on stale checksums for the slimmed Arch packages.
 
-[Unreleased]: https://github.com/CoderDayton/nightcap/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/CoderDayton/nightcap/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/CoderDayton/nightcap/releases/tag/v0.7.3
+[0.7.2]: https://github.com/CoderDayton/nightcap/releases/tag/v0.7.2
+[0.7.1]: https://github.com/CoderDayton/nightcap/releases/tag/v0.7.1
+[0.7.0]: https://github.com/CoderDayton/nightcap/releases/tag/v0.7.0
 [0.6.1]: https://github.com/CoderDayton/nightcap/releases/tag/v0.6.1
 [0.6.0]: https://github.com/CoderDayton/nightcap/releases/tag/v0.6.0
 [0.5.7]: https://github.com/CoderDayton/nightcap/releases/tag/v0.5.7

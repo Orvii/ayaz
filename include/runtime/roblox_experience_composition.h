@@ -19,6 +19,7 @@
 #include "runtime/roblox_experience_launch_bridge.h"
 #include "runtime/roblox_experience_presence.h"
 #include "runtime/roblox_fresh_game_launch_controller.h"
+#include "runtime/roblox_haptic_protocol_bridge.h"
 #include "runtime/roblox_account_bridge.h"
 #include "runtime/roblox_permissions_bridge.h"
 #include "runtime/roblox_web_view_bridge.h"
@@ -213,9 +214,12 @@ class RobloxExperienceComposition final {
   Status CloseWebSurface(uint64_t expected_logical_generation = 0);
   // Closes a solved challenge that Roblox left open past its grace period.
   Status CloseUnclaimedSolvedChallenge();
+  // Closes the surface a guest signed in on once their identity is known.
+  void CloseSignedInWebSurface();
   void HandleWebSurfaceExit(uint64_t process_generation);
   Status Dispatch(const RobloxExperienceLaunchRequest& request);
   void DispatchLaunchKeptByMessageBus();
+  static bool CloseOnLeave();
   Status PromoteAuthenticatedSession();
   Status RefreshLateSurface();
   void PublishPresentedPresence(uint64_t frame_serial);
@@ -263,8 +267,9 @@ class RobloxExperienceComposition final {
   std::unique_ptr<RobloxExperienceLaunchBridge> bridge_;
   std::unique_ptr<RobloxWebViewBridge> web_view_bridge_;
   std::unique_ptr<RobloxBrowserServiceBridge> browser_service_bridge_;
-  std::unique_ptr<RobloxPermissionsBridge> permissions_bridge_;
-  std::unique_ptr<RobloxCallProtocolBridge> call_protocol_bridge_;
+  std::unique_ptr<RobloxMessageBusRequestBridge> permissions_bridge_;
+  std::unique_ptr<RobloxMessageBusRequestBridge> call_protocol_bridge_;
+  std::unique_ptr<RobloxHapticProtocolBridge> haptic_protocol_bridge_;
   // Optional: a payload without the AccountProtocol entrypoints still starts.
   std::unique_ptr<RobloxAccountBridge> account_bridge_;
   std::shared_ptr<WebViewHelperProcess> web_surface_process_;
@@ -283,6 +288,8 @@ class RobloxExperienceComposition final {
   std::optional<std::chrono::steady_clock::time_point>
       solved_challenge_close_deadline_;
   uint64_t solved_challenge_logical_generation_ = 0;
+  // The surface that delivered a guest's sign-in cookie, or 0.
+  uint64_t sign_in_logical_generation_ = 0;
   SecureWebViewRobloxCookie web_view_cookie_;
   std::string web_view_cookie_initialization_error_;
   bool web_view_cookie_synchronized_ = false;

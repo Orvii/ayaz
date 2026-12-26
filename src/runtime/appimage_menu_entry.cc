@@ -205,7 +205,7 @@ std::string AppImageDesktopEntry(const fs::path& app_image,
   const std::string exec = ExecArgument(path);
   return "[Desktop Entry]\n"
          "Type=Application\n"
-         "Name=Nightcap\n"
+         "Name=Ayaz\n"
          "GenericName=Roblox Player\n"
          "Comment=Play Roblox on Linux\n"
          "TryExec=" + path + "\n"
@@ -216,11 +216,15 @@ std::string AppImageDesktopEntry(const fs::path& app_image,
          "Terminal=false\n"
          "MimeType=x-scheme-handler/roblox;x-scheme-handler/roblox-player;\n" +
          std::string(kOwnMarker) + "\n"
-         "Actions=settings;\n"
+         "Actions=settings;show-location;\n"
          "\n"
          "[Desktop Action settings]\n"
          "Name=Settings\n"
-         "Exec=" + exec + " --settings\n";
+         "Exec=" + exec + " --settings\n"
+         "\n"
+         "[Desktop Action show-location]\n"
+         "Name=Show Server Location\n"
+         "Exec=" + exec + " --show-location\n";
 }
 
 AppImageMenuOutcome UpdateAppImageMenuEntry(const AppImageMenuPaths& paths,

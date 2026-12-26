@@ -152,7 +152,7 @@ TEST_F(PluginLaunchLayersTest, NightcapsFixedFlagsAndTheUserAlwaysWin) {
                                             {"FFlagUser", "user"},
                                             {"FIntTheirs", "plugin:fps"}}));
   EXPECT_TRUE(HasNote(merged.notes, "your FIntMine replaces fps's 60"));
-  EXPECT_TRUE(HasNote(merged.notes, "Nightcap keeps DFStringProxy"));
+  EXPECT_TRUE(HasNote(merged.notes, "Ayaz keeps DFStringProxy"));
   // What resolving found is kept, so a skipped layer still gets printed.
   plugins.notes.push_back("broken: flags.json is skipped");
   EXPECT_TRUE(HasNote(MergePluginFlags(nlohmann::json::object(),

@@ -9,10 +9,15 @@ namespace {
 // deque keeps element addresses as it grows, so the views stay valid.
 std::deque<std::string> g_field_name_storage;
 std::unordered_set<std::string_view> g_field_names;
-std::unordered_map<std::string, jobject> g_static_object_fields;
+std::unordered_map<std::string_view, jobject> g_static_object_fields;
+// Names have independent lifetime and never mutate. Lookup need not contend
+// with object/reference ownership. Object writers can take this lock while
+// holding state, but the name intern path never takes the state lock.
+std::mutex g_field_name_mutex;
 
 // Looks up by view first, so a known name never allocates.
 std::string_view InternFieldName(std::string_view name) {
+  std::lock_guard<std::mutex> lock(g_field_name_mutex);
   if (const auto found = g_field_names.find(name); found != g_field_names.end()) {
     return *found;
   }
@@ -20,26 +25,23 @@ std::string_view InternFieldName(std::string_view name) {
 }
 
 // Steady-state writes hit an existing key and skip interning.
-template <typename Map>
-typename Map::mapped_type& FieldSlot(Map& fields, const char* name) {
+template <class Value>
+Value& FieldSlot(FieldMap<Value>& fields, const char* name) {
   const std::string_view key(name);
-  if (const auto found = fields.find(key); found != fields.end()) {
-    return found->second;
-  }
-  return fields[InternFieldName(key)];
+  if (auto* found = fields.Find(key)) return *found;
+  return fields.Insert(InternFieldName(key));
 }
 
-template <typename Map>
-typename Map::mapped_type FieldValueOr(const Map& fields, const char* name,
-                                       typename Map::mapped_type fallback) {
-  const auto found = fields.find(std::string_view(name));
-  return found == fields.end() ? fallback : found->second;
+template <class Value>
+Value FieldValueOr(const FieldMap<Value>& fields, const char* name,
+                   Value fallback) {
+  const auto* found = fields.Find(name);
+  return found ? *found : fallback;
 }
 }  // namespace
 
 jfieldID StoreFieldId(const char* name) {
   if (name == nullptr) return nullptr;
-  JniStateGuard lock;
   return reinterpret_cast<jfieldID>(
       const_cast<char*>(InternFieldName(name).data()));
 }
@@ -47,10 +49,14 @@ jfieldID StoreFieldId(const char* name) {
 void SetStaticObjectFieldRaw(const char* name, jobject value) {
   if (name == nullptr) return;
   JniStateGuard lock;
+  auto it = g_static_object_fields.find(name);
+  if (it == g_static_object_fields.end()) {
+    it = g_static_object_fields.emplace(InternFieldName(name), nullptr).first;
+  }
+  const jobject previous = it->second;
+  if (previous == value) return;
   RetainJniReference(value);
-  auto& field = g_static_object_fields[name];
-  const jobject previous = field;
-  field = value;
+  it->second = value;
   ReleaseJniReference(previous);
 }
 
@@ -67,9 +73,10 @@ void SetObjectFieldRaw(jobject obj, const char* field_name, jobject value) {
   JniStateGuard lock;
   PseudoJavaObject* pseudo_object = PseudoObjectFromRef(obj);
   if (pseudo_object && field_name) {
-    RetainJniReference(value);
     jobject& slot = FieldSlot(pseudo_object->object_fields, field_name);
     const jobject prev = slot;
+    if (prev == value) return;
+    RetainJniReference(value);
     slot = value;
     if (prev != nullptr) {
       ReleaseJniReference(prev);
@@ -115,10 +122,8 @@ jobject ObjectFieldValue(jobject obj, const char* field_name) {
   if (!pseudo_object || !field_name) {
     return nullptr;
   }
-  auto it = pseudo_object->object_fields.find(std::string_view(field_name));
-  return it == pseudo_object->object_fields.end()
-             ? nullptr
-             : NewLocalJniReference(it->second);
+  const auto* value = pseudo_object->object_fields.Find(field_name);
+  return value ? NewLocalJniReference(*value) : nullptr;
 }
 
 jint IntFieldValue(jobject obj, const char* field_name) {

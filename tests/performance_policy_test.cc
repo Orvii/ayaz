@@ -96,6 +96,39 @@ TEST(PerformancePolicyTest, DisabledPolicyPreservesUnrelatedOverrides) {
   EXPECT_EQ(parsed.at("FStringGraphicsVulkanShaderMTDenyPattern"), "4318:.*");
   EXPECT_FALSE(
       parsed.contains("FIntTaskSchedulerAsyncTasksMinimumThreadCount"));
+  EXPECT_FALSE(parsed.contains("FIntSmoothClusterTaskQueueMaxParallelTasks"));
+}
+
+TEST(PerformancePolicyTest, EveryModeRestoresDesktopClientValues) {
+  const nlohmann::json desktop = {
+      {"FFlagFRMUseConstantFrameTimeTarget", "False"},
+      {"FFlagFRMUseSteppedFrameTimeTarget", "True"},
+      {"DFIntFRMConstantFrameTimeTargetMs", "0"},
+      {"DFIntParallelNarrowPhaseSerialCutoff", "50"},
+      {"DFIntTextureCompositorActiveJobs", "8"},
+      {"FIntRenderTextureOrphanBudgetMB", "64"},
+      {"FIntRenderTextureOrphanMinBudgetMB", "64"},
+      {"FIntRenderTextureProcessingBudgetMilliseconds", "4"},
+      {"DFIntMeshNLoDs", "5"},
+      {"FIntTerrainArraySliceSize", "512"},
+      {"FIntOcclusionWorkerThreadCount", "-1"},
+  };
+  for (const char* mode : {"auto", "latency", "throughput"}) {
+    for (const char* multithreaded : {"false", "true"}) {
+      PerformancePolicy policy =
+          ParsePerformancePolicy(multithreaded, "0", "auto", mode);
+      policy.physical_core_count = 4;
+      std::string merged;
+      std::string error;
+      ASSERT_TRUE(MergePerformanceClientSettingsOverrides(policy, "{}", &merged,
+                                                          &error))
+          << error;
+      const auto parsed = nlohmann::json::parse(merged);
+      for (const auto& [name, value] : desktop.items()) {
+        EXPECT_EQ(parsed.at(name), value) << mode << " " << name;
+      }
+    }
+  }
 }
 
 TEST(PerformancePolicyTest, SizesFullMultithreadingFromPhysicalCoreCount) {
@@ -112,8 +145,6 @@ TEST(PerformancePolicyTest, SizesFullMultithreadingFromPhysicalCoreCount) {
   EXPECT_EQ(parsed.at("FIntTaskSchedulerThreadMin"), "14");
   EXPECT_EQ(parsed.at("FIntTaskSchedulerAsyncTasksMinimumThreadCount"), "14");
   EXPECT_EQ(parsed.at("FIntSmoothClusterTaskQueueMaxParallelTasks"), "14");
-  EXPECT_EQ(parsed.at("FIntOcclusionWorkerThreadCount"), "7");
-  EXPECT_EQ(parsed.at("FFlagMovePrerenderV2"), "True");
   EXPECT_FALSE(parsed.contains("FIntTaskSchedulerAutoThreadLimit"));
   EXPECT_FALSE(parsed.contains("FFlagTaskSchedulerLimitTargetFpsTo2402"));
 }
@@ -123,15 +154,15 @@ TEST(PerformancePolicyTest, AcceptsIdenticalExplicitModeValues) {
   std::string error;
   ASSERT_TRUE(MergePerformanceClientSettingsOverrides(
       {true, 14},
-      R"({"FIntOcclusionWorkerThreadCount":"7","FFlagMovePrerenderV2":"True"})",
+      R"({"FIntSmoothClusterTaskQueueMaxParallelTasks":"14","DFIntMeshNLoDs":"5"})",
       &merged, &error))
       << error;
 
   const nlohmann::json parsed =
       nlohmann::json::parse(merged, nullptr, false, true);
   ASSERT_TRUE(parsed.is_object());
-  EXPECT_EQ(parsed.at("FIntOcclusionWorkerThreadCount"), "7");
-  EXPECT_EQ(parsed.at("FFlagMovePrerenderV2"), "True");
+  EXPECT_EQ(parsed.at("FIntSmoothClusterTaskQueueMaxParallelTasks"), "14");
+  EXPECT_EQ(parsed.at("DFIntMeshNLoDs"), "5");
 }
 
 TEST(PerformancePolicyTest, WorkerModesRetainRobloxManagedAssetCacheSizes) {
@@ -214,7 +245,6 @@ TEST(PerformancePolicyTest, LatencyModePreservesRobloxManagedWorkerPools) {
   EXPECT_FALSE(parsed.contains("FIntTaskSchedulerThreadMin"));
   EXPECT_FALSE(parsed.contains("FIntTaskSchedulerAutoThreadLimit"));
   EXPECT_FALSE(parsed.contains("FIntSmoothClusterTaskQueueMaxParallelTasks"));
-  EXPECT_FALSE(parsed.contains("FIntOcclusionWorkerThreadCount"));
 }
 
 TEST(PerformancePolicyTest, ThroughputModeUsesEveryPhysicalCore) {
@@ -234,7 +264,6 @@ TEST(PerformancePolicyTest, ThroughputModeUsesEveryPhysicalCore) {
   EXPECT_EQ(parsed.at("FIntTaskSchedulerAsyncTasksMinimumThreadCount"), "3");
   EXPECT_EQ(parsed.at("DFIntSimMidPhaseContactPipelineBatchSize"), "128");
   EXPECT_EQ(parsed.at("FIntSmoothClusterTaskQueueMaxParallelTasks"), "14");
-  EXPECT_EQ(parsed.at("FIntOcclusionWorkerThreadCount"), "7");
 }
 
 TEST(PerformancePolicyTest, PresetSetsOnlyFlagsRobloxReadsAndLeavesVisualsAlone) {
@@ -247,9 +276,23 @@ TEST(PerformancePolicyTest, PresetSetsOnlyFlagsRobloxReadsAndLeavesVisualsAlone)
       MergePerformanceClientSettingsOverrides(policy, "{}", &merged, &error))
       << error;
   const nlohmann::json parsed = nlohmann::json::parse(merged);
-  // Absent from Roblox 2.742 and 2.746, set under the wrong type prefix, or
-  // changing shadows and texture sharpness.
+  // Absent from Roblox 2.742 through 2.749, set under the wrong type prefix,
+  // looked up only at runtime, or changing shadows and texture sharpness.
   for (const char* name : {
+           "FFlagPhysicsMeshCompression",
+           "FFlagTCTextureCompressionDesktop",
+           "FFlagUITextureCompressionDesktop",
+           "FFlagUITextureUncompressed",
+           "FIntInitialAudioAssetCacheSize",
+           "FIntNetworkStreamingGCMaxMicroSecondLimit",
+           "FIntProjectedMaxBytesUsedForSoundsMB",
+           "FIntTerrainGpuMeshMemoryTargetMib",
+           "FFlagEnableSLIMAvatars",
+           "FFlagLayeredClothingCacheOptimizations",
+           "FFlagfeatureFastClusterCacheEnabled",
+           "FIntAvatarMeshMemoryMax",
+           "FIntAvatarTextureMemoryMax",
+           "FIntRenderTextureTotalBudgetMB",
            "FFlagAdaptiveMeshCacheSizeForAndroid",
            "FFlagDeduplicateLodRemovalRegions",
            "FFlagFastGPULightGrid",
@@ -310,19 +353,19 @@ TEST(PerformancePolicyTest, KeepsUserOverridesThatConflictWithPreset) {
   std::vector<std::string> kept;
   ASSERT_TRUE(MergePerformanceClientSettingsOverrides(
       {true, 14},
-      R"({"FIntOcclusionWorkerThreadCount":"2","FFlagMovePrerenderV2":true,)"
+      R"({"FIntOcclusionWorkerThreadCount":"2","FIntTerrainArraySliceSize":256,)"
       R"("FIntDebugForceMSAASamples":4})",
       &merged, &error, &kept))
       << error;
   const nlohmann::json parsed = nlohmann::json::parse(merged);
   EXPECT_EQ(parsed.at("FIntOcclusionWorkerThreadCount"), "2");
-  EXPECT_EQ(parsed.at("FFlagMovePrerenderV2"), true);
+  EXPECT_EQ(parsed.at("FIntTerrainArraySliceSize"), 256);
   EXPECT_EQ(parsed.at("FIntDebugForceMSAASamples"), 4);
-  EXPECT_EQ(parsed.at("FFlagContentProviderMmapAssets"), "True");
+  EXPECT_EQ(parsed.at("DFIntMeshNLoDs"), "5");
   // The preset does not set MSAA, so that value passes through without
   // counting as a kept conflict.
-  EXPECT_EQ(kept, (std::vector<std::string>{"FIntOcclusionWorkerThreadCount",
-                                            "FFlagMovePrerenderV2"}));
+  EXPECT_EQ(kept, (std::vector<std::string>{"FIntTerrainArraySliceSize",
+                                            "FIntOcclusionWorkerThreadCount"}));
 
   PerformancePolicy latency =
       ParsePerformancePolicy("true", "0", "auto", "latency");
@@ -391,6 +434,40 @@ TEST(PerformancePolicyTest, PermissionProtocolDoesNotUseTheTestBypass) {
       << error;
   parsed = nlohmann::json::parse(merged);
   EXPECT_EQ(parsed.at("DFFlagVoiceChatSkipPermissionCheckForTests"), "False");
+}
+
+TEST(PerformancePolicyTest,
+     VrModeOverridesConflictingFlagAndPreservesSettings) {
+  std::string merged, error;
+  ASSERT_TRUE(MergeVrClientSettingsOverrides(
+      true, R"({"FFlagDebugEnableVREmulator":"False","FFlagSlowDownRendering":"True","FIntUnrelated":"42"})",
+      &merged, &error));
+  auto json = nlohmann::json::parse(merged);
+  EXPECT_EQ(json["FFlagDebugEnableVREmulator"], "True");
+  EXPECT_EQ(json["FFlagSlowDownRendering"], "False");
+  EXPECT_EQ(json["FFlagFixVRAvatarPlacement"], "True");
+  EXPECT_EQ(json["FFlagVRHaptics"], "True");
+  EXPECT_EQ(json["FIntUnrelated"], "42");
+  // Without VR the user's own value is kept, and nothing is added.
+  std::string kept;
+  ASSERT_TRUE(MergeVrClientSettingsOverrides(
+      false, R"({"FFlagDebugEnableVREmulator":"True","FIntUnrelated":"42"})",
+      &kept, &error));
+  EXPECT_EQ(nlohmann::json::parse(kept)["FFlagDebugEnableVREmulator"], "True");
+  ASSERT_TRUE(MergeVrClientSettingsOverrides(false, "{}", &kept, &error));
+  EXPECT_FALSE(nlohmann::json::parse(kept).contains(
+      "FFlagDebugEnableVREmulator"));
+  EXPECT_FALSE(MergeVrClientSettingsOverrides(true, "[]", &merged, &error));
+  EXPECT_FALSE(MergeVrClientSettingsOverrides(true, "bad", &merged, &error));
+}
+
+TEST(PerformancePolicyTest, NonVrPreservesStartupRenderingPolicy) {
+  std::string merged, error;
+  ASSERT_TRUE(MergeVrClientSettingsOverrides(
+      false, R"({"FFlagSlowDownRendering":"True"})", &merged, &error));
+  EXPECT_EQ(nlohmann::json::parse(merged)["FFlagSlowDownRendering"], "True");
+  ASSERT_TRUE(MergeVrClientSettingsOverrides(false, "{}", &merged, &error));
+  EXPECT_FALSE(nlohmann::json::parse(merged).contains("FFlagSlowDownRendering"));
 }
 
 }  // namespace

@@ -47,8 +47,9 @@ your own file replaces it, and `desiredgov=powersave` there means GameMode
 clocks the CPU **down** for the whole session while still reporting
 `[gamemode] performance request active`. The symptoms are a low CPU clock
 under load, a GPU that never leaves its lower SM clocks, and the engine pump
-falling back to `tpause` — which costs about 70% of a core instead of 3%,
-because `sleep` is only chosen when the governor reads `performance`. On one
+falling back to `tpause` (`mwaitx` on AMD) — `tpause` costs about 70% of a core
+instead of 3% — because `sleep` is only chosen when the governor reads
+`performance`. On one
 13900K host, correcting `powersave` to `performance` took the process from
 177% CPU to 42% and the package from 70°C to 53-63°C, at the same frame rate.
 
@@ -113,6 +114,7 @@ for 100 µs, and how it rests decides the CPU clock:
 | --- | --- | --- |
 | `sleep` | The governor is `performance`, which GameMode sets | The thread idles at about 3% of a core. The governor holds the clock. |
 | `tpause` | Otherwise, on a CPU with WAITPKG (Intel 12th gen and newer) | The core stays awake in a light C0 state. Frame rate holds; the OS books the time as busy, so the thread shows around 70% of a core, at lower power than a spin. |
+| `mwaitx` | Otherwise, on a CPU with MWAITX (AMD) | The core waits in C0 on MWAITX's timer. The OS books the time as busy. |
 | `spin` | Otherwise | The core stays awake at full power. |
 
 Under a power-saving governor the CPU clocks a bursty core down unless some
@@ -121,7 +123,7 @@ frames. That is why `sleep` is not the default there. Startup prints the
 chosen mode:
 
 ```
-  [main] engine pump rest: tpause (MOCKTAIL_ENGINE_PUMP_REST=sleep|tpause|spin)
+  [main] engine pump rest: tpause (MOCKTAIL_ENGINE_PUMP_REST=sleep|tpause|mwaitx|spin)
 ```
 
 `MOCKTAIL_ENGINE_PUMP_REST` forces a mode. `sleep` without the governor's help
@@ -188,7 +190,7 @@ still encodes in the frames that load them, only cheaper. Those textures
 keep the fast encode for their life. The budget goes into debt for the fast
 cost, at most four bursts deep, so it refills within 0.64 s of a burst.
 `MOCKTAIL_ETC2_ENCODE_BUDGET=0`, or `graphics.smooth_texture_loading: false`
-(Smooth Texture Loading in Settings), turns the budget off and skips the
+(Smooth texture loading in Settings), turns the budget off and skips the
 startup measurement; the log then says `[vulkan] BC encode budget off`.
 
 The session log shows the measured speed once:
@@ -248,37 +250,6 @@ Set it for one run:
 MOCKTAIL_SMALL_TEXTURE_UPSCALE=1 mocktail
 ```
 
-## Native code in the menus
-
-The home screen and avatar editor run Roblox's Lua app in the Luau interpreter,
-and its long frames come from that thread. PC profiles set
-`FFlagDebugLuauCodegenAll`, which compiles every script to native code. That
-makes the menus' Lua about 2.5 times cheaper for about 56 MB of compiled code.
-
-In a game the same flag compiles every game script too: Blade Ball grew from 7
-MB to about 300 MB and hit Roblox's native code limit, which shows warnings in
-F9. So Nightcap turns the flag off when a game starts joining and back on when
-you return to the menus. Roblox reads the flag each time it compiles a script,
-and a game's compiled code is freed when you leave it. Games run with Roblox's
-own per-script choice, the same as without the flag.
-
-The log shows each switch:
-
-```text
-[luau-codegen] menus-only switch at +0x<offset in libroblox.so>
-[luau-codegen] native code for all scripts off
-[luau-codegen] native code for all scripts on
-```
-
-Setting `FFlagDebugLuauCodegenAll` in `fflags.json` turns the switching off
-and your value applies everywhere. To keep the interpreter in the menus too:
-
-```json
-{
-  "FFlagDebugLuauCodegenAll": false
-}
-```
-
 ## Frame rate and present mode
 
 `graphics.frame_rate_limit` (default `-1`) leaves Roblox's own in-game
@@ -287,6 +258,31 @@ override. A fixed value up to 240 forwards that number to the scheduler.
 Roblox stops the scheduler flag at 240, so `unlimited` and higher values write
 `FramerateCap` into Roblox's `GlobalBasicSettings_13.xml` at launch instead
 (`unlimited` writes 9999).
+
+In VR, `vr.frame_rate_limit` (`MOCKTAIL_VR_FRAME_RATE_LIMIT`) replaces
+`graphics.frame_rate_limit` and takes the same values. Its default is
+`unlimited`: the scheduler target goes to 240 and the headset shows the newest
+frame at each refresh, so frames past the refresh rate cost GPU time without
+being shown. Set `-1` to restore Roblox's own cap, or the headset's refresh
+rate, such as `90`, to pin it there.
+
+`MOCKTAIL_VR_RENDER_SCALE` (default `1.0`, range `0.25`–`2.0`) scales each
+axis of the OpenXR runtime's recommended eye size. SteamVR's recommendation
+already includes its own supersampling, so on a Quest 2 at 90 Hz it is about
+2244x2352 per eye. If a frame misses the 11.1 ms budget, the runtime halves
+the rate to 45 FPS; `0.75` renders about 56% of the pixels.
+
+By default (`MOCKTAIL_VR_UNPACED=1`) Roblox does not wait for the headset
+between frames. A pacer thread blocks in `xrWaitFrame`; the next present after
+it wakes begins that XR frame and submits the newest eyes at once. Every Roblox
+frame renders with a fresh head pose. `MOCKTAIL_VR_UNPACED=0` makes each Roblox
+frame wait for the headset's next frame slot, so a frame that runs a little
+over one refresh drops to half rate. To find the maximum rate, raise the
+scheduler target and turn vsync off:
+
+```bash
+MOCKTAIL_VR_FRAME_RATE_LIMIT=9999 MOCKTAIL_VSYNC=off mocktail --vr
+```
 
 `graphics.vsync` (default `auto`) selects the presentation mode. `auto` and
 `on` both pick the lowest-latency synchronized mode the driver offers, in
@@ -314,8 +310,8 @@ nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,power.draw --format=csv
 ```
 
 A thread pinned near 100% while the frame rate is steady is a busy-wait. The
-one exception is the host main thread in `tpause` mode, which the OS reports
-as busy while the core is parked (see above). Load spread across many
+one exception is the host main thread in `tpause` or `mwaitx` mode, which the OS
+reports as busy while the core is parked (see above). Load spread across many
 `RBX Worker` threads is the game's own scheduler, and its cost tracks the
 place you are in — part count, moving parts and joints all show in the
 Shift+F4 World section.

@@ -663,6 +663,23 @@ TEST_F(RobloxInputRouterTest, KeypadDivideUsesSlashUntilReleasedAfterChatOpens) 
   EXPECT_EQ(router_.Snapshot().active_keys, 1u);
 }
 
+TEST_F(RobloxInputRouterTest, KeyHeldWhenTextFocusBeginsStillReachesRobloxAsReleased) {
+  platform::KeyEvent key{true, false, SDL_SCANCODE_LEFT, SDLK_LEFT, 0};
+  ASSERT_TRUE(router_.HandleEvent(Event(key)).dispatched());
+  ASSERT_TRUE(router_.BeginTextFocusSession({42, 1, ""}).ok());
+  key.pressed = false;
+  EXPECT_TRUE(router_.HandleEvent(Event(key)).dispatched());
+  ASSERT_EQ(probe_.keys.size(), 2u);
+  EXPECT_FALSE(probe_.keys.back().pressed);
+  EXPECT_EQ(router_.Snapshot().active_keys, 0u);
+
+  key.pressed = true;
+  ASSERT_TRUE(router_.HandleEvent(Event(key)).status.ok());
+  key.pressed = false;
+  ASSERT_TRUE(router_.HandleEvent(Event(key)).status.ok());
+  EXPECT_EQ(probe_.keys.size(), 2u);
+}
+
 TEST_F(RobloxInputRouterTest, ModifiedKeypadDivideKeepsItsPhysicalBinding) {
   for (const auto mod : {SDL_KMOD_SHIFT, SDL_KMOD_CTRL, SDL_KMOD_ALT,
                          SDL_KMOD_GUI, SDL_KMOD_MODE}) {
@@ -756,6 +773,66 @@ TEST_F(RobloxInputRouterTest, FocusLossReleasesAllPressedInputs) {
   const auto motion = router_.HandleEvent(
       Event(platform::MouseMotionEvent{3.0f, 4.0f, 2.0f, 2.0f, 0}));
   EXPECT_EQ(motion.state, RobloxInputDispatchState::kDispatched);
+}
+
+TEST(RobloxInputTraceTest, NamesTouchSourcesAndTheDispatchResult) {
+  platform::TouchEvent touch{platform::TouchEvent::Action::kDown,
+                             7,
+                             8,
+                             0.25f,
+                             0.5f,
+                             0.0f,
+                             0.0f,
+                             1.0f,
+                             platform::TouchEvent::DeviceKind::kIndirectAbsolute};
+  EXPECT_EQ(FormatRobloxInputTrace(
+                {2'500'000'000, touch},
+                {RobloxInputDispatchState::kDispatched,
+                 RobloxInputEventKind::kTouch}),
+            "[input-trace] t=2.500 touch down device=touchpad-absolute "
+            "touch=7 finger=8 x=0.250 y=0.500 -> dispatched");
+
+  platform::MouseButtonEvent synthesized{true, SDL_BUTTON_LEFT, 1, 0.0f,
+                                         0.0f, false, SDL_TOUCH_MOUSEID};
+  EXPECT_NE(FormatRobloxInputTrace({0, synthesized}, {})
+                .find("mouse-button down button=1 relative=0 source=touch"),
+            std::string::npos);
+
+  EXPECT_NE(FormatRobloxInputTrace(
+                {0, platform::GamepadButtonEvent{3, SDL_GAMEPAD_BUTTON_SOUTH,
+                                                 true}},
+                {RobloxInputDispatchState::kNativeError,
+                 RobloxInputEventKind::kGamepadButton,
+                 Status::Error(StatusCode::kPlatformError, "jni failed")})
+                .find("gamepad-button down id=3 button=0 -> native-error "
+                      "(jni failed)"),
+            std::string::npos);
+  EXPECT_NE(FormatRobloxInputTrace({0, platform::WindowFocusEvent{false}}, {})
+                .find("focus lost -> state-updated"),
+            std::string::npos);
+}
+
+TEST(RobloxInputTraceTest, KeepsTypedTextOutOfTheLine) {
+  const std::string line = FormatRobloxInputTrace(
+      {0, platform::TextInputEvent{"hunter2"}}, {});
+  EXPECT_EQ(line.find("hunter2"), std::string::npos);
+  EXPECT_NE(line.find(" text -> "), std::string::npos);
+}
+
+TEST_F(RobloxInputRouterTest, TracesEachEventOnlyWhenEnabled) {
+  const auto key = Event(
+      platform::KeyEvent{true, false, SDL_SCANCODE_W, SDLK_W, 0});
+  testing::internal::CaptureStderr();
+  ASSERT_TRUE(router_.HandleEvent(key).dispatched());
+  EXPECT_EQ(testing::internal::GetCapturedStderr().find("[input-trace]"),
+            std::string::npos);
+
+  router_.SetTraceEnabled(true);
+  testing::internal::CaptureStderr();
+  router_.HandleEvent(Event(platform::WindowFocusEvent{false}));
+  const std::string traced = testing::internal::GetCapturedStderr();
+  EXPECT_NE(traced.find("[input-trace] t=0.000 focus lost -> state-updated"),
+            std::string::npos);
 }
 
 TEST_F(RobloxInputRouterTest, TextFailsClosedWithoutTextboxHandle) {
