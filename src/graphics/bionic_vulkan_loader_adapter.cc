@@ -2771,7 +2771,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     state.device_records.push_back(std::move(record));
   }
   if (!reuse_allowed) {
-    std::fprintf(stderr, "  [vulkan] host VkDevice reuse off on Haswell (#28)\n");
+    Retirement().DisableReuse(*device);
+    std::fprintf(stderr, "  [vulkan] host VkDevice and swapchain reuse off on Haswell (#28)\n");
   }
   RegisterHostDeviceDispatch(*device, physical_device,
                              host_get_device_proc_addr);
@@ -3241,6 +3242,10 @@ vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
     return;
   }
   PostSwapchainDestroy(now);
+  if (Retirement().ReuseDisabled(device)) {
+    Teardown().Drain();
+    return;
+  }
   if (Retirement().Enabled()) {
     return;
   }

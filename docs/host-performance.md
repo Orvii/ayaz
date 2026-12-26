@@ -22,7 +22,11 @@ For Intel Haswell GPUs, Ayaz defaults to CPU ETC2/EAC decoding as a
 compatibility mitigation for [#28](https://github.com/Orvii/ayaz/issues/28).
 This also suppresses optional Wave32 setup. Native ETC2 support and the
 existing BC encoder exclusion are unchanged. Other GPU families retain the
-previous decode policy. `MOCKTAIL_ETC2_GPU_DECODE=0` still forces CPU decode;
+previous decode policy. Haswell also creates fresh host VkDevice and
+swapchain objects on guest recreation, rather than retaining the old
+objects. This removes reuse as a variable in the investigation of #28;
+it may increase recreation latency and is not a proven hang fix.
+`MOCKTAIL_ETC2_GPU_DECODE=0` still forces CPU decode;
 exact `1` opts into GPU decoding on Haswell for diagnosis only and may cause
 device loss. The mitigation still needs validation on affected hardware; it
 is not a measured performance improvement or a proven driver fix.

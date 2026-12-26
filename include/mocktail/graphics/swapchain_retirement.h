@@ -101,6 +101,10 @@ class SwapchainRetirement final {
   void NotePresentResult(VkSwapchainKHR swapchain, std::uint32_t image_index,
                          VkResult result);
   void NoteResult(VkSwapchainKHR swapchain, VkResult result);
+  // A compatibility policy, not device loss: create and destroy normally,
+  // without handing the guest a previous host swapchain.
+  void DisableReuse(VkDevice device);
+  bool ReuseDisabled(VkDevice device);
   void MarkDeviceLost(VkDevice device);
   void ForgetDevice(VkDevice device);
   // A failed create still retires its oldSwapchain.
@@ -137,6 +141,7 @@ class SwapchainRetirement final {
   std::unordered_map<VkSwapchainKHR, Live> live_;
   std::unordered_set<VkSwapchainKHR> retired_;
   std::unordered_set<VkDevice> lost_devices_;
+  std::unordered_set<VkDevice> reuse_disabled_;
   std::unordered_map<VkSurfaceKHR, SurfaceUse> surfaces_;
   HeldSwapchain held_;
   std::atomic<bool> enabled_{false};
