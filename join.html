@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!-- Link handling adapted from Nightcap (https://github.com/CoderDayton/nightcap), Apache-2.0. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="theme-color" content="#0a1633">
+<title>Join a Roblox server: Ayaz</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box;margin:0}
+body{min-height:100vh;min-height:100svh;display:grid;place-content:center;justify-items:center;gap:18px;text-align:center;padding:40px 24px;color:#f6f1ea;font:1.12rem/1.6 system-ui,sans-serif;background:linear-gradient(#0a1633,#13265a 60%,#24568c)}
+img{width:150px;animation:bob 3s ease-in-out infinite}h1{font-size:clamp(1.9rem,6vw,3rem);line-height:1.1;letter-spacing:-.02em}
+a{color:inherit;text-underline-offset:.3em}#join{background:#ffb35c;color:#0a1633;font-weight:600;text-decoration:none;padding:15px 38px;border-radius:99px 99px 99px 26px;margin-top:8px}
+:focus-visible{outline:3px solid #ffb35c;outline-offset:6px}#help{max-width:38ch;font-size:.98rem}[hidden]{display:none!important}
+@keyframes bob{50%{transform:translateY(-10px)}}@media(prefers-reduced-motion:reduce){img{animation:none}}
+</style>
+</head>
+<body>
+<img src="favicon.svg" alt="">
+<h1>Join server</h1>
+<p id="status">Checking the link…</p>
+<a id="join" hidden>Join</a>
+<p id="help" hidden>Nothing opened? You need <a href="./">Ayaz</a> on Linux, or Roblox on other systems.</p>
+<noscript><p>This page needs JavaScript to open the server.</p></noscript>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+// Another link pasted into this tab changes only the '#', which loads nothing.
+addEventListener('hashchange', () => location.reload());
+// The server stays after the '#', so it is never sent to this site.
+const link = new URLSearchParams(location.hash.slice(1));
+const place = link.get('placeId') || '', server = link.get('gameInstanceId') || '';
+if (!/^[1-9][0-9]{0,18}$/.test(place) || server.length > 128) {
+  byId('status').textContent = 'This link is incomplete. Ask for a new one.';
+} else {
+  const target = 'roblox://experiences/start?placeId=' + place + (server && '&gameInstanceId=' + encodeURIComponent(server));
+  byId('status').textContent = server ? 'Opening this server in Roblox…' : 'Opening this game in Roblox…';
+  byId('join').href = target;
+  byId('join').hidden = byId('help').hidden = false;
+  location.replace(target);
+}
+</script>
+</body>
+</html>
