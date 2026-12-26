@@ -1189,6 +1189,7 @@ mocktail_apply_compile_options(etc2_decoder_test)
 
 add_executable(etc2_gpu_decoder_test
   etc2_gpu_decoder_test.cc
+  etc2_gpu_self_test_batch_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_gpu_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/bc_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_decoder.cc
