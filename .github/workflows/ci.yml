@@ -155,7 +155,8 @@ jobs:
           persist-credentials: false
 
       - name: Restore compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: compiler-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-clang-thinlto-${{ hashFiles('Dockerfile.ci') }}-${{ github.sha }}
@@ -185,10 +186,66 @@ jobs:
           fi
           test "$(docker image inspect --format '{{.Architecture}}' ayaz-ci:native)" = "$(case "$(uname -m)" in x86_64) echo amd64 ;; aarch64) echo arm64 ;; *) exit 1 ;; esac)"
 
-      - name: Build and run the complete native suite in the shared container
+      - name: Identify exact native build cache
+        id: build-cache-key
+        shell: bash
+        env:
+          VR: ${{ matrix.vr }}
+        run: |
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          if git submodule status --recursive | grep -Eq '^[-+U]'; then exit 1; fi
+          commit=$(git rev-parse HEAD)
+          image=$(docker image inspect --format '{{.Id}}' ayaz-ci:native)
+          workspace=$(pwd -P | sha256sum | cut -c1-16)
+          cpus=$(nproc)
+          echo "key=ayaz-build-v1-$(uname -m)-vr-$VR-cpu-$cpus-$workspace-${image#sha256:}-$commit" >> "$GITHUB_OUTPUT"
+          echo "path=.ci-build/container-ci/$(uname -m)/vr-$VR/clang-thinlto/build" >> "$GITHUB_OUTPUT"
+          # Equal source content must have equal mtimes across fresh checkouts.
+          # Only this ephemeral, clean workspace is normalized. No prefix
+          # restore of compiled executables from a different commit.
+          python3 scripts/ci-normalize-source-mtimes.py
+
+      - name: Restore exact native build directory
+        id: native-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.build-cache-key.outputs.path }}
+          key: ${{ steps.build-cache-key.outputs.key }}
+
+      - name: Discard any non-exact build restore
+        if: steps.native-build-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf -- ".ci-build/container-ci/$(uname -m)/vr-${{ matrix.vr }}/clang-thinlto/build"
+
+      - name: Configure and build native targets
         shell: bash
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
+          cpus=$(nproc)
+          scripts/test-ci.sh --suite native --profile ci --vr "${{ matrix.vr }}" \
+            --jobs "$cpus" --test-jobs "$cpus" --image ayaz-ci:native --thin-lto --build-only
+          out=".ci-build/container-ci/$(uname -m)/vr-${{ matrix.vr }}/clang-thinlto"
+          cp "$out/build.log" "$out/initial-build.log"
+          cp "$out/ccache-stats.txt" "$out/initial-ccache-stats.txt"
+          du -sh "$out/build"
+
+      - name: Save compiler cache after successful build
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
+
+      - name: Save exact native build directory before tests
+        if: steps.native-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.build-cache-key.outputs.path }}
+          key: ${{ steps.build-cache-key.outputs.key }}
+
+      - name: Build and run the complete native suite in the shared container
+        shell: bash
+        run: |
           cpus=$(nproc)
           scripts/test-ci.sh --suite native --profile ci --vr "${{ matrix.vr }}" \
             --jobs "$cpus" --test-jobs "$cpus" --image ayaz-ci:native --thin-lto
@@ -206,5 +263,7 @@ jobs:
             .ci-build/**/ccache-stats.txt
             .ci-build/**/configure.log
             .ci-build/**/build.log
+            .ci-build/**/initial-build.log
+            .ci-build/**/initial-ccache-stats.txt
             .ci-build/**/native-junit.xml
             .ci-build/**/native-ctest.log

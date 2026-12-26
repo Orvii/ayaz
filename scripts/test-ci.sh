@@ -9,6 +9,7 @@ Usage: scripts/test-ci.sh [options]
   --backend docker|host              Default: docker; hardware requires host
   --profile low|ci                   Low: build 2/test 1; ci: build 4/test 4
   --thin-lto                         Clang/LLD Ninja Release (native only)
+  --build-only                       Configure and build native targets, without CTest
   --vr ON|OFF                        Default: OFF
   --jobs N                           Override build parallelism
   --test-jobs N                      Override CTest parallelism
@@ -21,7 +22,7 @@ EOF
 die() { printf 'Ayaz CI: %s\n' "$*" >&2; exit 2; }
 need_value() { [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "missing value for $1"; }
 
-suite=native backend=docker profile=low vr=OFF jobs= test_jobs= test_timeout=120 filter= image= thin_lto=OFF
+suite=native backend=docker profile=low vr=OFF jobs= test_jobs= test_timeout=120 filter= image= thin_lto=OFF build_only=OFF
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
@@ -29,6 +30,7 @@ while (($#)); do
     --backend) need_value "$@"; backend=$2; shift 2 ;;
     --profile) need_value "$@"; profile=$2; shift 2 ;;
     --thin-lto) thin_lto=ON; shift ;;
+    --build-only) build_only=ON; shift ;;
     --vr) need_value "$@"; vr=$2; shift 2 ;;
     --jobs) need_value "$@"; jobs=$2; shift 2 ;;
     --test-jobs) need_value "$@"; test_jobs=$2; shift 2 ;;
@@ -49,6 +51,8 @@ esac
 [[ $jobs =~ ^[1-9][0-9]*$ && $test_jobs =~ ^[1-9][0-9]*$ && $test_timeout =~ ^[1-9][0-9]*$ ]] || die "parallelism and timeout must be positive integers"
 [[ $suite != hardware || $backend == host ]] || die "hardware suite requires --backend host"
 [[ $thin_lto == OFF || $suite == native ]] || die "--thin-lto is for native builds"
+[[ $build_only == OFF || ( $suite == native && -z $filter ) ]] ||
+  die "--build-only requires an unfiltered native suite"
 [[ $suite == native || -z $filter ]] || die "--filter is for native CTest diagnostics"
 [[ $backend == docker || -z $image ]] || die "--image requires Docker"
 
@@ -73,6 +77,7 @@ if [[ $backend == docker ]]; then
   args=(--backend host --suite "$suite" --vr "$vr" --profile "$profile"
         --jobs "$jobs" --test-jobs "$test_jobs" --timeout "$test_timeout")
   [[ $thin_lto == OFF ]] || args+=(--thin-lto)
+  [[ $build_only == OFF ]] || args+=(--build-only)
   [[ -z $filter ]] || args+=(--filter "$filter")
   printf 'CI image: %s\n' "$image_id"
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then
@@ -208,6 +213,7 @@ if [[ $suite == hardware ]]; then
 fi
 cmake --build "$out/build" --parallel "$jobs" "${build_args[@]}" 2>&1 | tee "$out/build.log"
 if command -v ccache >/dev/null; then ccache --show-stats; fi
+[[ $build_only == OFF ]] || exit 0
 ctest_args=(--test-dir "$out/build" --output-on-failure --parallel "$test_jobs"
             --timeout "$test_timeout" --no-tests=error --output-junit "$out/$suite-junit.xml")
 if [[ $suite == hardware ]]; then

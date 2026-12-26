@@ -103,6 +103,39 @@ workflow passes available logical CPU count to build and test parallelism,
 while the local low-resource defaults remain.
 [ccache](https://ccache.dev/manual/latest.html) per-run statistics are
 published even on failed builds; its cache remains limited to 1 GiB.
+The workflow saves ccache immediately after a successful build, before
+running CTest, so later test failures do not discard useful compiler work.
+
+The complete Ninja build directory is also cached using an exact key:
+source commit, actual container image ID, architecture, VR, CPU count and
+absolute workspace identity. There is no cross-commit restore prefix for
+compiled executables. Only fresh, clean GitHub Actions checkouts normalize
+tracked source timestamps to the commit time (including submodules).
+Local developer trees are not changed. This prevents an unchanged source
+file from appearing newer than its restored object. The normal CMake
+configure and Ninja build still run; all existing tests run regardless
+of cache hits. Cache saving occurs before tests can mutate build outputs.
+Compiler cache reuse remains the path for different commits. A cold
+compiler migration, cancelled build, evicted cache, or changed image/commit
+can still require recompilation. Full build caches consume extra storage
+and may be evicted; measure download/save overhead and actual no-op behavior.
+The workflow discards any non-exact restore before configure. See
+[GitHub cache matching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
+
+Local archive-restore probe, 27 December 2026: Pentium G3260, Arch Linux,
+Clang 23.1.7, Ninja 1.13.2, CMake 4.5.2, Release, two jobs. A temporary
+Git fixture with one C++ executable, a tracked symlink and a submodule
+header was built once and archived using POSIX tar. For each of three
+alternating trials, the same build archive was restored into the same
+directory, source/header/CMake input timestamps refreshed, and CMake
+rerun. Without normalization Ninja compiled and linked again (0.4212,
+0.2475, 0.4469 s; median 0.4212 s). With normalization it reported no work
+(0.0582, 0.0397, 0.0370 s; median 0.0397 s). Timings cover the build
+command only, not cache transfer, configure or normalization. The fastest
+observed no-op was 0.0370 s, leaving process and dependency-graph checking
+overhead; not a hardware lower bound. The executable passed in all six
+trials; dirty-source normalization was refused. This is a small behavior
+probe, not an Ayaz full-build or CI speedup measurement.
 ThinLTO's linker cache is local to the build directory, not uploaded to
 GitHub's compiler cache. No overall CI speedup is claimed before measuring
 real runs.
