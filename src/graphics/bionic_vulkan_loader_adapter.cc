@@ -21,6 +21,7 @@
 
 #include "etc2-submit.h"
 #include "present-profile.h"
+#include "developer-telemetry.h"
 #include "mocktail/graphics/android_vulkan_wsi_adapter.h"
 #include "mocktail/graphics/chrome_trace_writer.h"
 #include "mocktail/graphics/frame_pacer.h"
@@ -1117,6 +1118,8 @@ VkResult WaitForSemaphoresObserved(const char* call_name,
                                    const VkSemaphoreWaitInfo* wait_info,
                                    std::uint64_t timeout,
                                    VulkanCallObservation* observation) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Semaphore>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   if (host_wait == nullptr) {
     if (observation != nullptr) {
       observation->SetResult(VK_ERROR_INITIALIZATION_FAILED);
@@ -1293,6 +1296,8 @@ VkResult VKAPI_CALL ProfiledCreateGraphicsPipelines(
     VkDevice device, VkPipelineCache cache, std::uint32_t count,
     const VkGraphicsPipelineCreateInfo* infos,
     const VkAllocationCallbacks* allocator, VkPipeline* pipelines) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Pipeline, 1>
+      telemetry_pipeline(mocktail::telemetry::AdapterCounters());
   const auto host = reinterpret_cast<PFN_vkCreateGraphicsPipelines>(
       HostDeviceProc(device, "vkCreateGraphicsPipelines"));
   if (host == nullptr) {
@@ -1313,6 +1318,8 @@ VkResult VKAPI_CALL ProfiledCreateComputePipelines(
     VkDevice device, VkPipelineCache cache, std::uint32_t count,
     const VkComputePipelineCreateInfo* infos,
     const VkAllocationCallbacks* allocator, VkPipeline* pipelines) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Pipeline, 1>
+      telemetry_pipeline(mocktail::telemetry::AdapterCounters());
   const auto host = reinterpret_cast<PFN_vkCreateComputePipelines>(
       HostDeviceProc(device, "vkCreateComputePipelines"));
   if (host == nullptr) {
@@ -1332,6 +1339,8 @@ VkResult VKAPI_CALL ProfiledCreateComputePipelines(
 VkResult VKAPI_CALL ProfiledCreateShaderModule(
     VkDevice device, const VkShaderModuleCreateInfo* create_info,
     const VkAllocationCallbacks* allocator, VkShaderModule* shader_module) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Pipeline, 1>
+      telemetry_pipeline(mocktail::telemetry::AdapterCounters());
   const auto host = reinterpret_cast<PFN_vkCreateShaderModule>(
       HostDeviceProc(device, "vkCreateShaderModule"));
   if (host == nullptr) {
@@ -1350,6 +1359,8 @@ VkResult VKAPI_CALL ProfiledCreateShaderModule(
 VkResult VKAPI_CALL ProfiledCreatePipelineCache(
     VkDevice device, const VkPipelineCacheCreateInfo* create_info,
     const VkAllocationCallbacks* allocator, VkPipelineCache* cache) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Pipeline, 1>
+      telemetry_pipeline(mocktail::telemetry::AdapterCounters());
   const auto host = reinterpret_cast<PFN_vkCreatePipelineCache>(
       HostDeviceProc(device, "vkCreatePipelineCache"));
   if (host == nullptr) {
@@ -1396,9 +1407,11 @@ VkResult VKAPI_CALL ProfiledAllocateMemory(
 // These take precedence over the ETC2 wrappers, so a command both wrap is
 // timed inside its adapter function instead.
 PFN_vkVoidFunction ProfileAdapterProc(const char* name) {
-  if (name == nullptr || mocktail::graphics::ActiveProfileTrace() == nullptr) {
+  if (name == nullptr) return nullptr;
+  const bool detailed = mocktail::graphics::ActiveProfileTrace() != nullptr;
+  const auto* telemetry = mocktail::telemetry::AdapterCounters();
+  if (!detailed && !(telemetry && telemetry->active.load(std::memory_order_relaxed)))
     return nullptr;
-  }
   if (std::strcmp(name, "vkCreateGraphicsPipelines") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(
         ProfiledCreateGraphicsPipelines);
@@ -1413,7 +1426,7 @@ PFN_vkVoidFunction ProfileAdapterProc(const char* name) {
   if (std::strcmp(name, "vkCreatePipelineCache") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(ProfiledCreatePipelineCache);
   }
-  if (std::strcmp(name, "vkAllocateMemory") == 0) {
+  if (detailed && std::strcmp(name, "vkAllocateMemory") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(ProfiledAllocateMemory);
   }
   return nullptr;
@@ -2533,6 +2546,8 @@ vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
 VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(
     VkDevice device, VkSwapchainKHR swapchain, std::uint64_t timeout,
     VkSemaphore semaphore, VkFence fence, std::uint32_t* image_index) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Acquire>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkAcquireNextImageKHR");
   const PFN_vkAcquireNextImageKHR host_acquire =
@@ -2562,6 +2577,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(
 VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(
     VkDevice device, const VkAcquireNextImageInfoKHR* acquire_info,
     std::uint32_t* image_index) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Acquire>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkAcquireNextImage2KHR");
   const PFN_vkAcquireNextImage2KHR host_acquire =
@@ -2586,6 +2603,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(
     VkDevice device, std::uint32_t fence_count, const VkFence* fences,
     VkBool32 wait_all, std::uint64_t timeout) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Fence>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkWaitForFences");
   const PFN_vkWaitForFences host_wait =
@@ -2786,6 +2805,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphoresKHR(
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
     VkQueue queue, std::uint32_t submit_count, const VkSubmitInfo* submits,
     VkFence fence) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Submit>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit");
   const PFN_vkQueueSubmit host_submit =
@@ -2812,6 +2833,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
     VkQueue queue, std::uint32_t submit_count, const VkSubmitInfo2* submits,
     VkFence fence) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Submit>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit2");
   const PFN_vkQueueSubmit2 host_submit =
@@ -2838,6 +2861,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
     VkQueue queue, std::uint32_t submit_count, const VkSubmitInfo2* submits,
     VkFence fence) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Submit>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit2KHR");
   const PFN_vkQueueSubmit2KHR host_submit =
@@ -3021,6 +3046,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
 
 VKAPI_ATTR VkResult VKAPI_CALL
 vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
+  auto* telemetry = mocktail::telemetry::AdapterCounters();
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Present, 1>
+      telemetry_present(telemetry);
   mocktail::profile::PresentBoundary();
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueuePresentKHR(adapter)");
@@ -3045,8 +3073,17 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
     RecordProfiledFrame(frames, mocktail::graphics::TraceClockNanos(),
                         trace != nullptr);
   }
+  const auto telemetry_start =
+      telemetry && telemetry->active.load(std::memory_order_relaxed) &&
+          present_info && present_info->swapchainCount > 0
+          ? mocktail::telemetry::Clock() : 0;
   const VkResult result = state.text_overlay.QueuePresent(
       queue, present_info, ObservedHostQueuePresent);
+  if (telemetry_start)
+    mocktail::telemetry::RecordPresent(
+        telemetry, telemetry_start,
+        result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR,
+        result == VK_SUBOPTIMAL_KHR);
   scope.Arg("result", result);
   if (present_info != nullptr) {
     for (std::uint32_t index = 0; index < present_info->swapchainCount;
@@ -3301,6 +3338,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(
     VkCommandBuffer command_buffer, VkBuffer source, VkImage destination,
     VkImageLayout layout, std::uint32_t region_count,
     const VkBufferImageCopy* regions) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Upload>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   State().etc2.CmdCopyBufferToImage(
       HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
       source, destination, layout, region_count, regions);
@@ -3308,6 +3347,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(
 
 VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage2(
     VkCommandBuffer command_buffer, const VkCopyBufferToImageInfo2* info) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Upload>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   State().etc2.CmdCopyBufferToImage2(
       HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
       info);
@@ -3388,6 +3429,8 @@ VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSets(
     VkDevice device, std::uint32_t write_count,
     const VkWriteDescriptorSet* writes, std::uint32_t copy_count,
     const VkCopyDescriptorSet* copies) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Descriptor>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   State().etc2.UpdateDescriptorSets(device, write_count, writes, copy_count,
                                     copies);
 }
@@ -3396,6 +3439,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPushDescriptorSetKHR(
     VkCommandBuffer command_buffer, VkPipelineBindPoint bind_point,
     VkPipelineLayout layout, std::uint32_t set, std::uint32_t write_count,
     const VkWriteDescriptorSet* writes) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Descriptor>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   State().etc2.CmdPushDescriptorSet(
       HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
       bind_point, layout, set, write_count, writes);
@@ -3448,6 +3493,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
     std::uint32_t memory_count, const VkMemoryBarrier* memory,
     std::uint32_t buffer_count, const VkBufferMemoryBarrier* buffers,
     std::uint32_t image_count, const VkImageMemoryBarrier* images) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Barrier>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   State().etc2.CmdPipelineBarrier(
       HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
       source_stage, destination_stage, flags, memory_count, memory,
@@ -3456,6 +3503,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
 
 VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(
     VkCommandBuffer command_buffer, const VkDependencyInfo* dependency) {
+  mocktail::telemetry::Timer<mocktail::telemetry::Metric::Barrier>
+      telemetry_timer(mocktail::telemetry::AdapterCounters());
   State().etc2.CmdPipelineBarrier2(
       HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
       dependency);

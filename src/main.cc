@@ -60,6 +60,7 @@
 #include "runtime/runtime_config_file.h"
 #include "runtime/runtime_paths.h"
 #include "runtime/session_log.h"
+#include "mocktail/developer-telemetry.h"
 #include "runtime/running_instance.h"
 #include "runtime/settings_launcher.h"
 #include "runtime/roblox_cache.h"
@@ -1775,8 +1776,20 @@ int main(int argc, char* argv[]) {
             overlay_baseline.written),
         &memory_limit_watchdog);
   }
+  mocktail::telemetry::Session developer_telemetry;
+  if (command_line.options.mode == mocktail::runtime::CommandMode::kRun &&
+      !isolated_canary &&
+      environment.Get("AYAZ_DEVELOPER_TELEMETRY") == "1") {
+    if (developer_telemetry.Start(paths.logs_root() / "telemetry")) {
+      std::cerr << "  [telemetry] local developer record enabled: "
+                << developer_telemetry.path().filename().string() << '\n';
+    } else {
+      std::cerr << "  [telemetry] local developer record unavailable; continuing\n";
+    }
+  }
   int runtime_status =
       mocktail::legacy::Run(command_line.options, std::move(dependencies));
+  developer_telemetry.Stop(runtime_status);
   ota_restart_watch.Stop();
   background_update.Stop();
   if (command_line.options.mode == mocktail::runtime::CommandMode::kRun) {

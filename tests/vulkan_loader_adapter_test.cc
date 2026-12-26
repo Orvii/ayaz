@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <vulkan/vulkan.h>
+#include "mocktail/developer-telemetry.h"
 
 #include <dlfcn.h>
 #include <sys/wait.h>
@@ -8,6 +9,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+namespace {
+mocktail::telemetry::Counters g_test_telemetry;
+}
+
+extern "C" mocktail::telemetry::Counters* mocktail_developer_telemetry_v1() {
+  return &g_test_telemetry;
+}
 
 namespace {
 
@@ -55,6 +64,34 @@ void ExpectAdapterDispatch(bool host_first) {
   ASSERT_EQ(waitpid(child, &status, 0), child);
   ASSERT_TRUE(WIFEXITED(status));
   EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+TEST(VulkanLoaderAdapterTest, DeveloperTelemetryBridgeIsOptInAcrossElfModules) {
+  for (bool enabled : {false, true}) {
+    const pid_t child = fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+      if (setenv("AYAZ_DEVELOPER_TELEMETRY", enabled ? "1" : "0", 1) != 0)
+        std::_Exit(20);
+      g_test_telemetry.active.store(true);
+      void* adapter = dlopen(MOCKTAIL_VULKAN_ADAPTER, RTLD_NOW | RTLD_LOCAL);
+      if (!adapter) std::_Exit(21);
+      auto update = reinterpret_cast<PFN_vkUpdateDescriptorSets>(
+          dlsym(adapter, "vkUpdateDescriptorSets"));
+      if (!update) std::_Exit(22);
+      // Exercise the unregistered-device early return: no driver call or
+      // real Vulkan device is involved. The wrapper still times its own work.
+      for (unsigned i = 0; i < 1024; ++i)
+        update(VK_NULL_HANDLE, 0, nullptr, 0, nullptr);
+      const auto count = g_test_telemetry.timings[
+          static_cast<unsigned>(mocktail::telemetry::Metric::Descriptor)].samples.load();
+      std::_Exit(count == (enabled ? 16u : 0u) ? 0 : 23);
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0) << enabled;
+  }
 }
 
 TEST(VulkanLoaderAdapterTest, KeepsOwnDispatchWhenHostLoadsFirst) {

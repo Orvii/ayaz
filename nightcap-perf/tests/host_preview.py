@@ -9,6 +9,12 @@ def check_host(g, p, en, shot):
     p.workers.setCurrentIndex(0)
     p.scale.setCurrentIndex(0)
     assert p.mode() == "perf"
+    assert not p.developer.isChecked()
+    p.developer.setChecked(True)
+    assert p.mode() == "dev-perf"
+    assert p.launch_info()["developer_telemetry"]
+    assert "developer_telemetry" not in p.profile_data()
+    p.developer.setChecked(False)
     assert p.workers.itemText(0) == ("Automatic" if en else "Otomatik")
     assert [p.workers.itemText(i) for i in range(1, 9)] == [str(i) for i in range(1, 9)]
     assert [p.scale.itemText(i) for i in range(4)] == [
@@ -87,6 +93,7 @@ def check_host(g, p, en, shot):
     p.apply_profile(fallback)
     assert not p.workers.isEnabled() and not p.scale.isEnabled()
     assert not p.record.isEnabled() and not p.record.isChecked()
+    assert not p.developer.isEnabled() and not p.developer.isChecked()
     assert p.mode() == "fallback"
     assert p.launch_info()["workers"] == "auto"
     assert p.launch_info()["scale"] == "native"

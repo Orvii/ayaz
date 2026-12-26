@@ -432,6 +432,9 @@ target_link_libraries(vulkan_host_fixture PRIVATE Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_host_fixture)
 
 add_executable(vulkan_loader_adapter_test vulkan_loader_adapter_test.cc)
+target_include_directories(vulkan_loader_adapter_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_options(vulkan_loader_adapter_test PRIVATE -Wl,--export-dynamic)
 target_link_libraries(vulkan_loader_adapter_test PRIVATE
   Vulkan::Headers GTest::gtest_main ${CMAKE_DL_LIBS}
 )
@@ -1753,6 +1756,25 @@ if(MOCKTAIL_MEDIANDK_FFMPEG)
 endif()
 gtest_discover_tests(texture_resample_test)
 gtest_discover_tests(chrome_trace_writer_test)
+add_executable(developer_telemetry_test developer_telemetry_test.cc
+  ${PROJECT_SOURCE_DIR}/src/runtime/developer_telemetry.cc)
+target_include_directories(developer_telemetry_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(developer_telemetry_test PRIVATE
+  GTest::gtest_main Threads::Threads nlohmann_json::nlohmann_json dl)
+target_link_options(developer_telemetry_test PRIVATE -Wl,--export-dynamic)
+mocktail_apply_compile_options(developer_telemetry_test)
+gtest_discover_tests(developer_telemetry_test)
+
+add_executable(developer_telemetry_benchmark EXCLUDE_FROM_ALL
+  perf/developer_telemetry_benchmark.cc
+  ${PROJECT_SOURCE_DIR}/src/runtime/developer_telemetry.cc)
+target_include_directories(developer_telemetry_benchmark PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(developer_telemetry_benchmark PRIVATE
+  Threads::Threads nlohmann_json::nlohmann_json dl)
+mocktail_apply_compile_options(developer_telemetry_benchmark)
+
 gtest_discover_tests(vulkan_etc2_emulation_test)
 gtest_discover_tests(vulkan_etc2_gpu_emulation_test)
 gtest_discover_tests(deferred_teardown_test)

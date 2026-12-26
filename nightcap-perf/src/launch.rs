@@ -133,7 +133,9 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
     };
     let (mode, host) = Host::parse(mode)?;
     let login = mode.starts_with("login-");
-    let (mode, flags) = visual::split(mode.strip_prefix("login-").unwrap_or(mode))?;
+    let mode = mode.strip_prefix("login-").unwrap_or(mode);
+    let developer = mode.starts_with("dev-");
+    let (mode, flags) = visual::split(mode.strip_prefix("dev-").unwrap_or(mode))?;
     let (mode, target) = paced_mode(mode)?;
     let analysis = mode == "max-analysis";
     let record = analysis || mode == "record" || mode.ends_with("-record");
@@ -145,7 +147,9 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
         "base-record" => "base",
         other => other,
     };
-    if (mode == "fallback" && host != Host::default()) || (mode == "max" && flags.is_some()) {
+    if (mode == "fallback" && (host != Host::default() || developer))
+        || (mode == "max" && flags.is_some())
+    {
         return Err(io::Error::other(
             "Seçilen ayarlar bu profille kullanılamaz.",
         ));
@@ -177,6 +181,13 @@ pub(super) fn launch_with(mode: &str, ayaz: Target) -> io::Result<Command> {
     };
     if login {
         cmd.arg("--env=MOCKTAIL_NATIVE_LOGIN=0");
+    }
+    if local {
+        cmd.arg(if developer {
+            "--env=AYAZ_DEVELOPER_TELEMETRY=1"
+        } else {
+            "--env=AYAZ_DEVELOPER_TELEMETRY=0"
+        });
     }
     for opt in options(profile)? {
         cmd.arg(format!("--env={opt}"));

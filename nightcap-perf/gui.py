@@ -19,9 +19,11 @@ try:
         QStandardPaths,
         Qt,
         QTimer,
+        QUrl,
     )
     from PySide6.QtGui import (
         QColor,
+        QDesktopServices,
         QFont,
         QIcon,
         QLinearGradient,
@@ -77,6 +79,10 @@ def data_dir():
 
 def trace_file():
     return data_dir() / "cache/nightcap-perf.json"
+
+
+def telemetry_dir():
+    return data_dir() / ".local/state/mocktail/logs/telemetry"
 
 
 CSV_FIELDS = [
@@ -263,6 +269,10 @@ EN = {
     "FPS hedefi   ·   Sabit FPS profilinde etkin": "FPS target   ·   Used by the Fixed FPS profile",
     "Kare sürelerini kaydet": "Record frame times",
     "Sunum iş parçacığını analiz et": "Profile the present thread",
+    "Geliştirici günlüğü (yerel)": "Developer telemetry (local)",
+    "Geliştirici günlükleri": "Developer logs",
+    "5 saniyelik FPS, CPU/GPU, bellek ve host zamanlamaları. Yalnızca cihazda; ayrıntılı iz kaydından bağımsız.": "5-second FPS, CPU/GPU, memory and host timings. Local only; independent of detailed tracing.",
+    "Henüz geliştirici günlüğü yok. Bu seçeneği açarak Ayaz'ı başlat.": "No developer logs yet. Enable the option and launch Ayaz.",
     "Ölçüm merkezinde 15 saniye ölç. Analiz FPS’i etkileyebilir.": "Measure for 15 seconds in Measurements. Profiling may affect FPS.",
     "Önceki kaydın üzerine yazar.": "Overwrites the previous recording.",
     "Ölçüm için bu seçeneği aç.": "Turn this on to measure.",
@@ -727,6 +737,16 @@ class Panel(QWidget):
         self.analysis.setCursor(Qt.CursorShape.PointingHandCursor)
         a.addWidget(self.analysis)
         self.analysis.toggled.connect(self.toggle_analysis)
+        self.developer = QCheckBox(t("Geliştirici günlüğü (yerel)"))
+        self.developer.setToolTip(
+            t(
+                "5 saniyelik FPS, CPU/GPU, bellek ve host zamanlamaları. Yalnızca cihazda; ayrıntılı iz kaydından bağımsız."
+            )
+        )
+        a.addWidget(self.developer)
+        dev_logs = button(t("Geliştirici günlükleri"), self.open_developer_logs)
+        a.addWidget(dev_logs)
+        self.developer.toggled.connect(self.refresh)
         self.hint = label("", 12, muted)
         self.hint.setWordWrap(True)
         a.addWidget(self.hint)
@@ -788,8 +808,10 @@ class Panel(QWidget):
         if key != "max" or not self.record.isChecked():
             self.analysis.setChecked(False)
         self.record.setEnabled(can)
+        self.developer.setEnabled(can)
         if not can:
             self.record.setChecked(False)
+            self.developer.setChecked(False)
         host = key != "fallback"
         self.workers.setEnabled(host)
         self.scale.setEnabled(host)
@@ -852,7 +874,21 @@ class Panel(QWidget):
         )
 
     def mode(self):
-        return self.base_mode() + self.flag_suffix() + self.host_suffix()
+        prefix = (
+            "dev-" if self.developer.isChecked() and self.developer.isEnabled() else ""
+        )
+        return prefix + self.base_mode() + self.flag_suffix() + self.host_suffix()
+
+    def open_developer_logs(self):
+        path = telemetry_dir()
+        if not path.is_dir():
+            QMessageBox.information(
+                self,
+                "Ayaz",
+                t("Henüz geliştirici günlüğü yok. Bu seçeneği açarak Ayaz'ı başlat."),
+            )
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def base_mode(self):
         key = profiles[self.profile.currentIndex()][1]
@@ -1506,6 +1542,7 @@ class Panel(QWidget):
         return {
             "profile": key,
             "profile_name": name + (" · V3" if self.analysis.isChecked() else ""),
+            "developer_telemetry": self.developer.isChecked() and not host_off,
             "analysis": self.analysis.isChecked(),
             "fps_target": targets[self.fps.currentIndex()] if key == "cap" else None,
             "record": self.record.isChecked(),

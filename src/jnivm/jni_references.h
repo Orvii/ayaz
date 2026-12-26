@@ -6,6 +6,7 @@
 
 #include "jnivm/jnivm.h"
 #include "mocktail/host-profile.h"
+#include "mocktail/developer-telemetry.h"
 
 namespace jnivm::internal {
 
@@ -18,20 +19,50 @@ extern std::recursive_mutex g_jni_state_mutex;
 class JniStateGuard {
  public:
   JniStateGuard() : tracker_(mocktail::profile::Local()) {
+    // The default-disabled path has one predictable pointer check. Sample
+    // acquisition and hold together, and publish both only after unlock.
+    if (auto* telemetry = mocktail::telemetry::LocalCounters();
+        __builtin_expect(telemetry != nullptr, false) &&
+        telemetry->active.load(std::memory_order_relaxed) &&
+        mocktail::telemetry::ShouldSample<mocktail::telemetry::Metric::JniLock,
+                                           mocktail::telemetry::kJniSampleEvery>()) {
+      AcquireTelemetry();
+      return;
+    }
+    Acquire();
+  }
+  ~JniStateGuard() {
+    g_jni_state_mutex.unlock();
+    if (tracker_) FinishProfiled();
+    if (__builtin_expect(telemetry_acquired_ != 0, false)) FinishTelemetry();
+  }
+  JniStateGuard(const JniStateGuard&) = delete;
+  JniStateGuard& operator=(const JniStateGuard&) = delete;
+
+ private:
+  void Acquire() {
     if (tracker_ == nullptr) {
       g_jni_state_mutex.lock();
       return;
     }
     AcquireProfiled();
   }
-  ~JniStateGuard() {
-    g_jni_state_mutex.unlock();
-    if (tracker_) FinishProfiled();
+  [[gnu::noinline]] void AcquireTelemetry() {
+    const auto start = mocktail::telemetry::Clock();
+    Acquire();
+    telemetry_acquired_ = mocktail::telemetry::Clock();
+    telemetry_lock_ns_ = start && telemetry_acquired_ >= start
+                            ? telemetry_acquired_ - start : 0;
   }
-  JniStateGuard(const JniStateGuard&) = delete;
-  JniStateGuard& operator=(const JniStateGuard&) = delete;
-
- private:
+  [[gnu::noinline]] void FinishTelemetry() {
+    using namespace mocktail::telemetry;
+    const auto end = Clock();
+    if (auto* counters = LocalCounters()) {
+      counters->timings[static_cast<unsigned>(Metric::JniLock)].Add(telemetry_lock_ns_);
+      if (end >= telemetry_acquired_)
+        counters->timings[static_cast<unsigned>(Metric::JniState)].Add(end - telemetry_acquired_);
+    }
+  }
   // Keep the clock calls out of non-profiled JNI helpers.
   [[gnu::noinline]] void AcquireProfiled() {
     using namespace mocktail::profile;
@@ -49,6 +80,8 @@ class JniStateGuard {
     tracker_->Switch(previous_, mocktail::profile::Now());
   }
   mocktail::profile::Tracker* tracker_;
+  std::uint64_t telemetry_acquired_ = 0;
+  std::uint64_t telemetry_lock_ns_;
   mocktail::profile::Area previous_ = mocktail::profile::Area::Other;
 };
 

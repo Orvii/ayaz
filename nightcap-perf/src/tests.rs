@@ -226,3 +226,38 @@ fn analysis_only_changes_instrumentation() {
             .any(|a| a == "--env=MOCKTAIL_FRAMES_ONLY=1")
     );
 }
+
+#[test]
+fn developer_telemetry_is_opt_in_and_orthogonal_to_recording() {
+    for mode in [
+        "max",
+        "base",
+        "perf",
+        "cap-120",
+        "play-record",
+        "max-analysis",
+    ] {
+        let plain = launch_with(mode, AYAZ).unwrap();
+        let dev = launch_with(&format!("dev-{mode}"), AYAZ).unwrap();
+        let plain_args: Vec<_> = plain.get_args().map(|x| x.to_str().unwrap()).collect();
+        let dev_args: Vec<_> = dev.get_args().map(|x| x.to_str().unwrap()).collect();
+        assert!(plain_args.contains(&"--env=AYAZ_DEVELOPER_TELEMETRY=0"));
+        assert!(dev_args.contains(&"--env=AYAZ_DEVELOPER_TELEMETRY=1"));
+        assert_eq!(
+            plain_args
+                .iter()
+                .filter(|x| !x.contains("AYAZ_DEVELOPER_TELEMETRY"))
+                .collect::<Vec<_>>(),
+            dev_args
+                .iter()
+                .filter(|x| !x.contains("AYAZ_DEVELOPER_TELEMETRY"))
+                .collect::<Vec<_>>()
+        );
+    }
+    assert!(launch_with("dev-fallback", AYAZ).is_err());
+    let cmd = launch_with("login-dev-perf@2:720-fsr", AYAZ).unwrap();
+    assert!(
+        cmd.get_args()
+            .any(|x| x == "--env=AYAZ_DEVELOPER_TELEMETRY=1")
+    );
+}

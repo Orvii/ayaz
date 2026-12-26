@@ -113,7 +113,7 @@ fn run() -> io::Result<()> {
     }
     if args.len() > 1 {
         return Err(io::Error::other(
-            "Kullanım: nightcap-perf [perf|perf-record|max|max-record|base|share|play|auto|record] [--dry-run] veya nightcap-perf measure|compare veya frames DOSYA",
+            "Kullanım: nightcap-perf [perf|perf-record|max|max-record|dev-max|base|share|play|auto|record] [--dry-run] veya nightcap-perf measure|compare veya frames DOSYA",
         ));
     }
     let gui = arg.is_none();
@@ -129,6 +129,10 @@ fn run() -> io::Result<()> {
                 "Yerel performans sürümü • Yalnızca kare sürelerini kaydet",
             ),
             ("max", "Maksimum FPS • Vulkan, VSync kapalı, özel doku yok"),
+            (
+                "dev-max",
+                "Geliştirici • Maksimum FPS ve yerel performans günlüğü",
+            ),
             ("auto", "Otomatik • CPU, VRAM ve OpenH264 sürecine göre"),
             ("record", "Kayıt • Yayın profiliyle kare sürelerini kaydet"),
             ("frames", "Son kaydın FPS ve kare süresi özeti"),
