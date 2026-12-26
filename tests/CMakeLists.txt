@@ -2182,15 +2182,12 @@ add_test(
 )
 
 # Ayaz ships only its Flatpak and launcher archive, so the upstream
-# Until Ayaz publishes releases, no updater command may reach upstream's.
-add_test(NAME OwnReleaseUpdatesOff.StatusOffersNothing
-  COMMAND mocktail_updater nightcap status --force)
-set_tests_properties(OwnReleaseUpdatesOff.StatusOffersNothing PROPERTIES
-  PASS_REGULAR_EXPRESSION "\"latest\":null.*\"newer\":false.*no published releases")
-add_test(NAME OwnReleaseUpdatesOff.InstallRefuses
-  COMMAND mocktail_updater nightcap install)
-set_tests_properties(OwnReleaseUpdatesOff.InstallRefuses PROPERTIES
-  PASS_REGULAR_EXPRESSION "Ayaz has no published releases yet")
+# No updater command may reach upstream's releases.
+add_test(NAME SelfUpdateDisabledContract
+  COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/self_update_disabled_contract.py"
+    "$<TARGET_FILE:mocktail_updater>")
+set_tests_properties(SelfUpdateDisabledContract PROPERTIES TIMEOUT 60)
 
 # The deb/Arch package contract (native_packaging_test.sh) is not run.
 

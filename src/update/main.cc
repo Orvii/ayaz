@@ -163,12 +163,13 @@ void Usage(std::ostream& output) {
             "  nightcap auto\n";
 }
 
-// Ayaz has published no release yet, and the release URLs and signing key below
-// still belong to upstream Nightcap, whose AppImage would replace Ayaz. Turn
-// this on together with Ayaz's own release URLs and key.
-constexpr bool kOwnReleasesPublished = false;
-constexpr char kNoOwnReleases[] =
-    "Ayaz has no published releases yet, so it does not check for updates.";
+// The updater below only understands upstream Nightcap's releases: its URLs,
+// AppImage/deb/rpm asset names and raw Ed25519 SHA256SUMS.sig. Ayaz's release
+// workflow makes a Flatpak bundle, SHA256SUMS and an optional GPG signature,
+// which it cannot read, so new URLs and a new key alone are not enough. Keep it
+// off until an Ayaz release format is supported here and tested.
+constexpr bool kSelfUpdateSupported = false;
+constexpr char kNoSelfUpdate[] = "Ayaz does not update itself yet.";
 
 // The app's own updates; the Roblox commands above never touch it.
 int NightcapCommand(const mocktail::update::UpdatePaths& paths, int argc,
@@ -178,19 +179,28 @@ int NightcapCommand(const mocktail::update::UpdatePaths& paths, int argc,
     return 2;
   }
   const std::string_view action = argv[2];
-  if (!kOwnReleasesPublished) {
+  if (!kSelfUpdateSupported) {
     if (action == "status") {
+      for (int index = 3; index < argc; ++index) {
+        const std::string_view option = argv[index];
+        if (option != "--force" && option != "--offline") {
+          std::cerr << "[native-updater] unknown option: " << option << '\n';
+          return 2;
+        }
+      }
       mocktail::update::NightcapStatus status;
       status.installed = MOCKTAIL_PROJECT_VERSION;
-      status.note = kNoOwnReleases;
+      status.note = kNoSelfUpdate;
       std::cout << status.ToJson() << '\n';
       return 0;
     }
-    if (action == "auto") return 0;
-    if (action == "install") {
-      std::cerr << "[native-updater] " << kNoOwnReleases << '\n';
+    if (action == "auto" && argc == 3) return 0;
+    if (action == "install" && argc == 3) {
+      std::cerr << "[native-updater] " << kNoSelfUpdate << '\n';
       return 1;
     }
+    Usage(std::cerr);
+    return 2;
   }
   const auto environment = mocktail::update::SystemNightcapUpdaterEnvironment(
       paths.data_root, paths.cache_root, MOCKTAIL_PROJECT_VERSION,

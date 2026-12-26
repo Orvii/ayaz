@@ -10,8 +10,10 @@ readonly REPOSITORY="${1:?Flatpak repository path is required}"
 readonly BUNDLE="${2:?Flatpak bundle path is required}"
 readonly PUBLIC_KEY="${3:?GPG public key path is required}"
 readonly OUTPUT="${4:?Pages output path is required}"
-# The website itself, join.html included, lives on the gh-pages branch; these
-# files are added beside it.
+# Writes the Flatpak remote's files only. Nothing calls this or publishes its
+# output yet, so no remote or nightly branch exists. The website, join.html
+# included, lives on the gh-pages branch; a deployment must add these files
+# beside it, not replace it.
 readonly BASE_URL="https://orvii.github.io/ayaz"
 readonly APP_ID="io.github.Orvii.Ayaz"
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"

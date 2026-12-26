@@ -243,6 +243,19 @@ grep -Fq 'GPGKey=' "${TEMP_DIR}/public/ayaz-nightly.flatpakref" ||
 grep -Fq '"https://orvii.github.io/ayaz/join.html"' \
   "${ROOT}/include/runtime/discord_rpc.h" ||
   Fail 'server links do not open the join page on the Ayaz site'
+# Offline: adding the remote's files to the site must keep its own pages.
+mkdir -p -- "${TEMP_DIR}/site"
+for page in index.html join.html; do
+  printf 'site %s\n' "${page}" >"${TEMP_DIR}/site/${page}"
+done
+cp -a -- "${TEMP_DIR}/public/." "${TEMP_DIR}/site/"
+for page in index.html join.html; do
+  grep -Fxq "site ${page}" "${TEMP_DIR}/site/${page}" ||
+    Fail "the Flatpak remote files overwrite the site's ${page}"
+done
+grep -Fq 'https://orvii.github.io/ayaz/join.html' \
+  "${ROOT}/.github/workflows/release.yml" ||
+  Fail 'the release workflow does not check the published join page'
 [[ -f "${TEMP_DIR}/public/Ayaz-x86_64.flatpak" &&
    -f "${TEMP_DIR}/public/.nojekyll" ]] ||
   Fail 'Pages output is missing the bundle or the .nojekyll marker'
