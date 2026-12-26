@@ -1253,6 +1253,7 @@ mocktail_apply_compile_options(chrome_trace_writer_test)
 
 add_executable(vulkan_object_reuse_test
   vulkan_object_reuse_test.cc
+  texture_wave32_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_object_reuse.cc
 )
 target_include_directories(vulkan_object_reuse_test PRIVATE

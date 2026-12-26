@@ -225,6 +225,7 @@ struct HostDevice {
   VkDevice device = VK_NULL_HANDLE;
   bool emulated = false;
   bool bc_textures = false;
+  bool decode_wave32 = false;
   // BC only while video memory is low, which `bc_low_memory` tracks.
   bool bc_fallback = false;
   mutable std::atomic<bool> bc_low_memory{false};
@@ -1396,6 +1397,7 @@ struct VulkanEtc2Emulation::State {
     std::unique_ptr<Etc2GpuDecoder> gpu;
     Etc2GpuSpeed speed;
     std::uint32_t decode_family = 0;
+    bool decode_wave32 = false;
   };
   ParkedGpuDecoder parked_gpu;
   std::unordered_map<VkImage, ImageRecord> images;
@@ -4233,7 +4235,7 @@ void VulkanEtc2Emulation::RegisterDevice(
     VkDevice device, VkPhysicalDevice physical_device, bool emulated,
     const VkPhysicalDeviceMemoryProperties& memory,
     PFN_vkGetDeviceProcAddr get_device_proc_addr, bool timeline_semaphore,
-    bool bc_textures, bool bc_fallback) {
+    bool bc_textures, bool bc_fallback, bool decode_wave32) {
   static_cast<void>(physical_device);
   if (device == VK_NULL_HANDLE || get_device_proc_addr == nullptr) {
     return;
@@ -4242,6 +4244,7 @@ void VulkanEtc2Emulation::RegisterDevice(
   const auto get = get_device_proc_addr;
   dev->device = device;
   dev->emulated = emulated;
+  dev->decode_wave32 = emulated && decode_wave32;
   dev->bc_textures = emulated && bc_textures;
   dev->bc_fallback = emulated && !bc_textures && bc_fallback;
   dev->memory = memory;
@@ -4590,6 +4593,7 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
     state_->parked_gpu.gpu = std::move(building->gpu);
     state_->parked_gpu.speed = building->speed;
     state_->parked_gpu.decode_family = building->decode_family;
+    state_->parked_gpu.decode_wave32 = building->decode_wave32;
   }
   state_->devices.erase(
       std::remove_if(state_->devices.begin(), state_->devices.end(),
@@ -6402,7 +6406,8 @@ bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
   {
     std::lock_guard<std::mutex> lock(state_->devices_mutex);
     if (state_->parked_gpu.device == device &&
-        state_->parked_gpu.decode_family == queue_family) {
+        state_->parked_gpu.decode_family == queue_family &&
+        state_->parked_gpu.decode_wave32 == dev->decode_wave32) {
       dev->gpu = std::move(state_->parked_gpu.gpu);
       dev->speed = state_->parked_gpu.speed;
       dev->decode_family = queue_family;
@@ -6412,30 +6417,49 @@ bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
   if (dev->gpu != nullptr) {
     std::fprintf(stderr,
                  "  [vulkan] ETC2 GPU decode enabled; reusing the decoder%s of "
-                 "the kept device\n",
-                 dev->gpu->TranscodeBuilt() ? " and BC encoder" : "");
+                 "the kept device (%s)\n",
+                 dev->gpu->TranscodeBuilt() ? " and BC encoder" : "",
+                 dev->gpu->DecodeWave32() ? "Wave32" : "driver default");
     return enabled();
   }
   const bool any_bc = dev->bc_textures || dev->bc_fallback;
   const bool background = any_bc && state_->encoder_build_wait.has_value();
   std::string error;
-  std::unique_ptr<Etc2GpuDecoder> decoder = Etc2GpuDecoder::Create(
-      device, dev->get_device_proc_addr, &error, any_bc && !background);
+  auto make_decoder = [&](bool wave32) {
+    auto candidate = Etc2GpuDecoder::Create(
+        device, dev->get_device_proc_addr, &error, any_bc && !background,
+        wave32);
+    if (candidate != nullptr && !any_bc) candidate->DisableTranscode();
+    return candidate;
+  };
+  std::unique_ptr<Etc2GpuDecoder> decoder = make_decoder(dev->decode_wave32);
+  if (decoder && !decoder->SelfTest(queue, queue_family, dev->memory, &error)) {
+    // A valid optional pipeline that fails the existing correctness check
+    // must not be used. Try the normal GPU path before CPU fallback.
+    const bool retry = decoder->DecodeWave32();
+    decoder.reset();
+    if (retry) {
+      std::fprintf(stderr, "  [vulkan] ETC2 Wave32 self-test failed; "
+                           "retrying driver default\n");
+      error.clear();
+      decoder = make_decoder(false);
+      if (decoder && !decoder->SelfTest(queue, queue_family, dev->memory, &error))
+        decoder.reset();
+    }
+  }
   if (decoder != nullptr && !any_bc) {
-    // Create leaves an unbuilt encoder awaited; nothing will build it.
-    decoder->DisableTranscode();
     std::fprintf(stderr, "  [vulkan] BC7 encoder not built; no texture is "
                          "kept as BC on this device\n");
   }
-  if (decoder == nullptr ||
-      !decoder->SelfTest(queue, queue_family, dev->memory, &error)) {
+  if (decoder == nullptr) {
     std::fprintf(stderr,
                  "  [vulkan] ETC2 GPU decode unavailable (%s); decoding on "
                  "the CPU\n",
                  error.c_str());
     return false;
   }
-  std::fprintf(stderr, "  [vulkan] ETC2 GPU decode enabled\n");
+  std::fprintf(stderr, "  [vulkan] ETC2 GPU decode enabled (%s)\n",
+               decoder->DecodeWave32() ? "Wave32" : "driver default");
   dev->decode_family = queue_family;
   dev->gpu = std::move(decoder);
   Etc2GpuDecoder* const building = dev->gpu.get();
