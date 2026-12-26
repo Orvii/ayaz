@@ -4442,8 +4442,15 @@ void VulkanEtc2Emulation::DropParkedGpuDecoder(VkDevice device) {
 }
 
 void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
-                                        bool park_gpu_decoder) {
+                                        bool park_gpu_decoder,
+                                        bool device_lost) {
   HostDevice* const building = state_->FindMutable(device);
+  if (device_lost) {
+    park_gpu_decoder = false;
+    if (building != nullptr && building->gpu != nullptr) {
+      state_->gpu_decode_session.RecordDeviceLoss(building->physical_device);
+    }
+  }
   if (building != nullptr && building->encoder_build.valid()) {
     building->encoder_build.wait();
   }
@@ -6428,10 +6435,13 @@ bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
                  "  [vulkan] ETC2 GPU decode off (MOCKTAIL_ETC2_GPU_DECODE=0)\n");
     return false;
   }
-  if (!state_->gpu_decode_session.MayTry(dev->physical_device)) {
+  const auto reason = state_->gpu_decode_session.Reason(dev->physical_device);
+  if (reason != Etc2GpuDecodeSession::BlockReason::kNone) {
     std::fprintf(stderr,
-                 "  [vulkan] ETC2 GPU decode remains off after failed "
-                 "self-test on this physical device; decoding on the CPU\n");
+                 "  [vulkan] ETC2 GPU decode remains off after %s "
+                 "on this physical device; decoding on the CPU\n",
+                 reason == Etc2GpuDecodeSession::BlockReason::kDeviceLost
+                     ? "device loss" : "failed self-test");
     return false;
   }
   if (dev->copy_buffer == nullptr || dev->create_command_pool == nullptr ||

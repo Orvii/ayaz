@@ -1870,7 +1870,7 @@ AdapterState::DeviceRecord TakeDeviceRecord(VkDevice device) {
 
 // Check before parking ETC2 resources. Unwrapped calls can also lose a
 // device, so an idle probe must succeed even if no wrapper observed the loss.
-bool CanKeepHostDevice(VkDevice device, const AdapterState::DeviceRecord& record) {
+bool CanKeepHostDevice(VkDevice device, AdapterState::DeviceRecord& record) {
   if (record.lost || record.key.empty()) {
     return false;
   }
@@ -1883,7 +1883,13 @@ bool CanKeepHostDevice(VkDevice device, const AdapterState::DeviceRecord& record
   }
   const auto wait_idle = reinterpret_cast<PFN_vkDeviceWaitIdle>(
       HostDeviceProc(device, "vkDeviceWaitIdle"));
-  return wait_idle != nullptr && wait_idle(device) == VK_SUCCESS;
+  if (wait_idle == nullptr) return false;
+  const VkResult idle = wait_idle(device);
+  if (idle == VK_ERROR_DEVICE_LOST) {
+    record.lost = true;
+    Retirement().MarkDeviceLost(device);
+  }
+  return idle == VK_SUCCESS;
 }
 
 bool KeepHostDevice(VkDevice device, AdapterState::DeviceRecord record,
@@ -2926,8 +2932,9 @@ vkDestroyDevice(VkDevice device, const VkAllocationCallbacks* allocator) {
     RemoveHostDeviceDispatch(device);
     void* const library =
         HoldLibraryOf(reinterpret_cast<const void*>(host_destroy));
-    Teardown().Post([device, allocator, host_destroy, library] {
-      State().etc2.DestroyDevice(device);
+    Teardown().Post([device, allocator, host_destroy, library,
+                     lost = device_record.lost] {
+      State().etc2.DestroyDevice(device, /*park_gpu_decoder=*/false, lost);
       State().etc2.DropParkedGpuDecoder(device);
       if (host_destroy != nullptr) {
         host_destroy(device, allocator);
@@ -2936,7 +2943,8 @@ vkDestroyDevice(VkDevice device, const VkAllocationCallbacks* allocator) {
     });
   } else {
     const bool keep = CanKeepHostDevice(device, device_record);
-    State().etc2.DestroyDevice(device, /*park_gpu_decoder=*/keep);
+    State().etc2.DestroyDevice(device, /*park_gpu_decoder=*/keep,
+                               device_record.lost);
     if (keep) RemoveHostDeviceDispatch(device);
     if (keep && KeepHostDevice(device, std::move(device_record), host_destroy)) {
       std::fprintf(stderr,

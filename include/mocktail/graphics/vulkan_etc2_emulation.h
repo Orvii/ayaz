@@ -173,7 +173,10 @@ class VulkanEtc2Emulation final {
   // `park_gpu_decoder` keeps a ready decoder for the next EnableGpuDecode on
   // the same kept VkDevice. It owns objects on that device, so
   // DropParkedGpuDecoder must run before the device is destroyed.
-  void DestroyDevice(VkDevice device, bool park_gpu_decoder = false);
+  // A lost device with an active GPU decoder is not eligible for GPU decode
+  // again on this physical device during this emulation session.
+  void DestroyDevice(VkDevice device, bool park_gpu_decoder = false,
+                     bool device_lost = false);
   void DropParkedGpuDecoder(VkDevice device);
 
   void RegisterQueue(VkDevice device, VkQueue queue,
