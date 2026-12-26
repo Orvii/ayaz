@@ -246,6 +246,13 @@ been ported to the native UI. Archived logos and illustrations are in
 [`assets/ayaz/screenshots/`](assets/ayaz/screenshots/) are historical references,
 not previews of the current UI.
 
+## Shared developer tests
+
+Run `./scripts/test-ci.sh --suite contracts` or `./scripts/test-ci.sh --suite native`
+from a checkout with initialized submodules. GitHub Actions uses the same
+Docker test entry point. See [CI testing](docs/ci-testing.md) for low-resource
+settings, GPU checks, logs, and environment comparison.
+
 ## Building
 
 CI uses Ninja with both VR-enabled and VR-disabled configurations and builds
