@@ -26,6 +26,7 @@
     <linearGradient id="ribbon" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#f6f1ea"/><stop offset=".62" stop-color="#f6f1ea"/><stop offset="1" stop-color="#8fded0"/></linearGradient>
     <radialGradient id="ray0" cx=".5" cy=".5" r=".5" fy=".76"><stop stop-color="#b6f2df"/><stop offset=".35" stop-color="#6fdcc0" stop-opacity=".55"/><stop offset="1" stop-color="#4fb9c9" stop-opacity="0"/></radialGradient>
     <radialGradient id="ray1" cx=".5" cy=".5" r=".5" fy=".74"><stop stop-color="#9be0e8"/><stop offset=".4" stop-color="#7f8cf0" stop-opacity=".5"/><stop offset="1" stop-color="#8b6fe0" stop-opacity="0"/></radialGradient>
+    <linearGradient id="frost" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="125"><stop offset=".12" stop-color="#f6f1ea"/><stop offset=".5" stop-color="#bfe9e4"/><stop offset="1" stop-color="#8fded0"/></linearGradient>
     <radialGradient id="sunglow"><stop stop-color="#ffd9a0"/><stop offset=".3" stop-color="#ffb27d" stop-opacity=".75"/><stop offset="1" stop-color="#ff8f7a" stop-opacity="0"/></radialGradient>
   </defs>
 </svg>
@@ -41,7 +42,7 @@
 
 <header>
   <a class="mark" href="#top" aria-label="Ayaz, back to top"><svg viewBox="40 90 840 730"><use href="#fox" x="40" y="90" width="840" height="730"/></svg></a>
-  <a href="https://github.com/Orvii/ayaz">GitHub</a>
+  <a class="gh" href="https://github.com/Orvii/ayaz">GitHub</a>
 </header>
 
 <main>
@@ -57,15 +58,18 @@
   </svg>
   <div class="intro">
     <p>Roblox on Linux, tuned for desktop play.</p>
+    <p class="mean">In Turkish, ayaz is the still, biting cold of a clear winter night.</p>
     <p class="links"><a class="go" href="https://github.com/Orvii/ayaz">Get the source</a><a href="#run">Follow the fox</a></p>
   </div>
   <svg id="runner" viewBox="40 90 840 730" role="img" aria-label="A white fox with a mint tail, mid-leap"><use href="#fox" x="40" y="90" width="840" height="730"/></svg>
   <svg class="hills" viewBox="0 0 1440 320" preserveAspectRatio="none" aria-hidden="true"><path fill="#16275a"/><path fill="#1e3a74"/><path fill="#f6f1ea"/></svg>
+  <svg class="ice" viewBox="0 0 1440 130" preserveAspectRatio="none" aria-hidden="true"><path fill="url(#frost)"/></svg><svg class="drips" aria-hidden="true"></svg>
 </section>
 
 <section id="run" class="scene run">
   <div class="head"><h2>It starts as a phone app</h2>
   <p>Ayaz takes Roblox's Android client and leads it, step by step, to your desktop.</p></div>
+  <svg id="morph" viewBox="-300 -240 600 480" aria-hidden="true"><defs><clipPath id="glass"><path class="m-in"/></clipPath></defs><path class="m-stand" fill="#c9d6e6"/><path class="m-out" fill="#f6f1ea"/><path class="m-in" fill="#0a1633"/><g clip-path="url(#glass)"><circle class="m-sun" r="30" fill="#ffb35c"/><path class="m-h1" fill="#24568c"/><path class="m-h2" fill="#8fded0"/><svg class="m-fox" x="-75" y="-75" width="150" height="130" viewBox="40 90 840 730" overflow="visible"><use href="#fox" x="40" y="90" width="840" height="730"/></svg></g><circle class="m-tap" fill="none" stroke="#ffb35c" stroke-width="6"/><path class="m-cur" d="M0 0L6 58L20 44L32 68L44 62L33 38L52 36Z" fill="#f6f1ea" stroke="#0a1633" stroke-width="7" stroke-linejoin="round"/></svg>
   <svg id="trail" aria-hidden="true"><path class="ghost"/><path class="live"/><g class="prints"></g><svg id="guide" viewBox="40 90 840 730" width="96" height="84" overflow="visible"><use href="#fox" x="40" y="90" width="840" height="730"/></svg></svg>
   <ol>
     <li><svg class="ic" viewBox="-100 -100 200 200" aria-hidden="true"><path class="seal" fill="#8fded0"/><path class="tick" pathLength="1" d="M-34 4L-10 28L38 -26" fill="none" stroke="#0a1633" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -101,6 +105,8 @@
     </div>
     <p id="forecast" aria-live="polite"></p></div>
   <svg id="forest" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><g class="gusts" fill="none" stroke="#f6f1ea" stroke-linecap="round"></g><path class="ground2" fill="#1e3a74"/><g class="trees"></g><path class="ground" fill="#f6f1ea"/></svg>
+  <svg id="windfox" viewBox="40 90 840 730" aria-hidden="true"><use href="#fox" x="40" y="90" width="840" height="730"/><path class="scarf" fill="#e8874a"/><path class="scarf" fill="#ffb35c"/><path class="wrap" fill="none" stroke="#ffb35c" stroke-width="40" stroke-linecap="round"/></svg>
+  <svg class="ice" viewBox="0 0 1440 130" preserveAspectRatio="none" aria-hidden="true"><path fill="url(#frost)"/></svg><svg class="drips" aria-hidden="true"></svg>
 </section>
 
 <section id="yours" class="scene yours">
