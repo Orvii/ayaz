@@ -1,0 +1,35 @@
+name: Roblox compatibility watch
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'Orvii/ayaz'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out Ayaz
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare upstream supported version
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location --max-time 30 --max-filesize 4194304 \
+            https://raw.githubusercontent.com/CoderDayton/nightcap/main/config/roblox_compatibility.json \
+            -o "$RUNNER_TEMP/upstream-compatibility.json"
+          python3 scripts/check_payload_source_drift.py \
+            --upstream-catalog "$RUNNER_TEMP/upstream-compatibility.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare published APK metadata
+        if: success() || failure()
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check requests==2.34.2
+          "$RUNNER_TEMP/venv/bin/python3" scripts/check_payload_source_drift.py --check-latest | tee -a "$GITHUB_STEP_SUMMARY"

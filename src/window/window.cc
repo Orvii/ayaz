@@ -1647,6 +1647,9 @@ std::atomic<std::uint64_t> g_nightcap_worst_frame_ns{0};
 NightcapDrawingGate g_nightcap_drawing_gate;
 std::atomic<int> g_nightcap_render_tid{0};
 
+void LogVulkanPresentStall(const VulkanPresentStallReport& report,
+                          uint64_t now_ticks_ns, const char* source);
+
 void WatchForStalls() {
   pthread_setname_np(pthread_self(), "nightcap-stall");
   NightcapStallTrigger trigger;
@@ -1658,6 +1661,11 @@ void WatchForStalls() {
     if (!trigger.ShouldReport(
             last_ns, g_nightcap_drawing_gate.IsDrawing(last_ns), now_ns)) {
       continue;
+    }
+    VulkanPresentStallReport vulkan_report;
+    if (g_vulkan_present_progress_gate.SnapshotStall(
+            now_ns, NightcapStallTrigger::kStallNs, &vulkan_report)) {
+      LogVulkanPresentStall(vulkan_report, now_ns, "stall_thread");
     }
     const std::string threads = DescribeNightcapThreads(
         g_nightcap_render_tid.load(std::memory_order_relaxed));
@@ -2522,10 +2530,15 @@ void MaybeReportVulkanPresentStall() {
       (flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0;
   VulkanPresentStallReport report;
   if (!g_vulkan_present_progress_gate.Poll(SDL_GetTicksNS(), window_can_present,
-                                           &report)) {
+                                          &report)) {
     return;
   }
-  const uint64_t now_ticks_ns = SDL_GetTicksNS();
+  LogVulkanPresentStall(report, SDL_GetTicksNS(), "event_thread");
+}
+
+namespace {
+void LogVulkanPresentStall(const VulkanPresentStallReport& report,
+                          uint64_t now_ticks_ns, const char* source) {
   const uint64_t completed_ago_ms =
       report.last_completed_call_completed_ns != 0 &&
               now_ticks_ns >= report.last_completed_call_completed_ns
@@ -2553,7 +2566,7 @@ void MaybeReportVulkanPresentStall() {
       "primary_id=%llu primary_tid=%llu last_snapshot=%s last_call=%s "
       "last_id=%llu last_tid=%llu last_result=%d last_duration=%llu ms "
       "completed_ago=%llu ms secondary_call=%s secondary_id=%llu "
-      "secondary_tid=%llu secondary_for=%llu ms\n",
+       "secondary_tid=%llu secondary_for=%llu ms source=%s\n",
       stage, static_cast<unsigned long long>(report.elapsed_ns / 1000000ULL),
       static_cast<unsigned long long>(report.frame_count),
       static_cast<unsigned long long>(report.host_present_count),
@@ -2570,13 +2583,15 @@ void MaybeReportVulkanPresentStall() {
       report.last_completed_call_result,
       static_cast<unsigned long long>(completed_duration_ms),
       static_cast<unsigned long long>(completed_ago_ms),
-      report.oldest_active_call_name != nullptr ? report.oldest_active_call_name
-                                                : "none",
-      static_cast<unsigned long long>(report.oldest_active_call_sequence),
-      static_cast<unsigned long long>(report.oldest_active_call_thread_id),
-      static_cast<unsigned long long>(report.oldest_active_call_elapsed_ns /
-                                      1000000ULL));
+       report.oldest_active_call_name != nullptr ? report.oldest_active_call_name
+                                                 : "none",
+       static_cast<unsigned long long>(report.oldest_active_call_sequence),
+       static_cast<unsigned long long>(report.oldest_active_call_thread_id),
+       static_cast<unsigned long long>(report.oldest_active_call_elapsed_ns /
+                                       1000000ULL),
+       source);
 }
+}  // namespace
 
 void NotifyPointerRecenter() {
   if (g_pointer_capture_owner == nullptr ||

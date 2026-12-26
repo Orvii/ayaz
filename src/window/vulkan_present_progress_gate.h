@@ -219,8 +219,23 @@ class VulkanPresentProgressGate final {
 
   bool Poll(uint64_t now_ticks_ns, bool window_can_present,
             VulkanPresentStallReport* report) {
-    if (report == nullptr || !window_can_present ||
-        !IsActive() ||
+    return window_can_present &&
+           ReadStall(now_ticks_ns, kStallThresholdNs, report, true);
+  }
+
+  // A second reader (the stall sampling thread) can observe progress without
+  // consuming the event thread's deduplication state or touching SDL windows.
+  // Only the frame gap must reach threshold_ns: the one-shot sample also
+  // identifies calls that entered later and reports their actual age.
+  bool SnapshotStall(uint64_t now_ticks_ns, uint64_t threshold_ns,
+                     VulkanPresentStallReport* report) const {
+    return ReadStall(now_ticks_ns, threshold_ns, report, false);
+  }
+
+ private:
+  bool ReadStall(uint64_t now_ticks_ns, uint64_t threshold_ns,
+                VulkanPresentStallReport* report, bool deduplicate) const {
+    if (report == nullptr || !IsActive() ||
         !has_presented_frame_.load(std::memory_order_acquire)) {
       return false;
     }
@@ -237,13 +252,14 @@ class VulkanPresentProgressGate final {
         last_progress_ns_.load(std::memory_order_acquire);
     if (present_generation == 0 || last_progress_ns == 0 ||
         now_ticks_ns < last_progress_ns ||
-        now_ticks_ns - last_progress_ns < kStallThresholdNs) {
+        now_ticks_ns - last_progress_ns < threshold_ns) {
       return false;
     }
     const uint64_t render_thread_id =
         last_present_thread_id_.load(std::memory_order_acquire);
     const uint64_t frame_count =
         frame_count_.load(std::memory_order_acquire);
+    const uint64_t min_call_age_ns = deduplicate ? threshold_ns : 0;
 
     const bool host_present_in_flight =
         host_present_in_flight_.load(std::memory_order_acquire);
@@ -264,7 +280,7 @@ class VulkanPresentProgressGate final {
               lifecycle_epoch &&
           host_present_started_ns >= last_progress_ns &&
           now_ticks_ns >= host_present_started_ns &&
-          now_ticks_ns - host_present_started_ns >= kStallThresholdNs;
+           now_ticks_ns - host_present_started_ns >= min_call_age_ns;
       blocked_host_present =
           stalled_host_present &&
           (render_thread_id == 0 ||
@@ -301,7 +317,7 @@ class VulkanPresentProgressGate final {
       if (slot.sequence.load(std::memory_order_acquire) == sequence &&
           candidate_lifecycle_epoch == lifecycle_epoch &&
           candidate_name != nullptr && now_ticks_ns >= started_ns &&
-          now_ticks_ns - started_ns >= kStallThresholdNs &&
+          now_ticks_ns - started_ns >= min_call_age_ns &&
           (oldest_active_call_sequence == 0 ||
            started_ns < oldest_active_call_started_ns)) {
         oldest_active_call_name = candidate_name;
@@ -313,7 +329,7 @@ class VulkanPresentProgressGate final {
           slot.sequence.load(std::memory_order_acquire) != sequence ||
           candidate_lifecycle_epoch != lifecycle_epoch ||
           started_ns < last_progress_ns || now_ticks_ns < started_ns ||
-          now_ticks_ns - started_ns < kStallThresholdNs ||
+           now_ticks_ns - started_ns < min_call_age_ns ||
           candidate_name == nullptr ||
           (render_thread_id != 0 &&
            candidate_thread_id != render_thread_id) ||
@@ -425,6 +441,9 @@ class VulkanPresentProgressGate final {
         return false;
       }
     }
+    if (!deduplicate) {
+      return true;
+    }
     if (blocked_host_present) {
       if (reported_host_present_count_.exchange(
               host_present_count, std::memory_order_acq_rel) ==
@@ -449,7 +468,6 @@ class VulkanPresentProgressGate final {
     return true;
   }
 
- private:
   static constexpr std::size_t kCallSlotCount = 32;
   static constexpr uint64_t kReservedCallSequence =
       std::numeric_limits<uint64_t>::max();
@@ -484,9 +502,9 @@ class VulkanPresentProgressGate final {
   std::atomic<bool> has_presented_frame_{false};
   std::atomic<bool> host_present_in_flight_{false};
   std::atomic<uint64_t> present_generation_{0};
-  std::atomic<uint64_t> reported_stall_generation_{0};
-  std::atomic<uint64_t> reported_call_sequence_{0};
-  std::atomic<uint64_t> reported_host_present_count_{0};
+  mutable std::atomic<uint64_t> reported_stall_generation_{0};
+  mutable std::atomic<uint64_t> reported_call_sequence_{0};
+  mutable std::atomic<uint64_t> reported_host_present_count_{0};
   std::atomic<uint64_t> host_present_started_ns_{0};
   std::atomic<uint64_t> host_present_thread_id_{0};
   std::atomic<uint64_t> host_present_lifecycle_epoch_{0};

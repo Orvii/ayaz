@@ -1,12 +1,69 @@
 #include "window/vulkan_present_progress_gate.h"
+#include "window/nightcap_stall_report.h"
 
 #include <gtest/gtest.h>
+
+#include <thread>
 
 namespace mocktail {
 namespace window {
 namespace {
 
 constexpr uint64_t kFirstFrameTicksNs = 1000;
+
+TEST(VulkanPresentProgressGateTest, OneShotSnapshotReportsLaterEnteredCall) {
+  VulkanPresentProgressGate gate;
+  ASSERT_TRUE(gate.Activate());
+  gate.NotifyFramePresented(kFirstFrameTicksNs, 1, 42);
+  constexpr uint64_t kStarted = kFirstFrameTicksNs + 100'000'000;
+  constexpr uint64_t kSampled = kFirstFrameTicksNs + 420'000'000;
+  const auto sequence = gate.NotifyCallBegin("vkWaitForFences", kStarted, 42);
+  ASSERT_NE(sequence, 0u);
+  NightcapStallTrigger trigger;
+  ASSERT_TRUE(trigger.ShouldReport(kFirstFrameTicksNs, true, kSampled));
+  VulkanPresentStallReport report;
+  ASSERT_TRUE(gate.SnapshotStall(kSampled, trigger.kStallNs, &report));
+  EXPECT_EQ(report.stage, VulkanPresentStallStage::kInsideVulkanCall);
+  EXPECT_EQ(report.call_sequence, sequence);
+  EXPECT_EQ(report.elapsed_ns, 320'000'000u);
+  EXPECT_FALSE(trigger.ShouldReport(kFirstFrameTicksNs, true,
+                                    kStarted + trigger.kStallNs));
+}
+
+TEST(VulkanPresentProgressGateTest, StallThreadSnapshotDoesNotConsumeEventReport) {
+  VulkanPresentProgressGate gate;
+  ASSERT_TRUE(gate.Activate());
+  gate.NotifyFramePresented(kFirstFrameTicksNs, 1, 42);
+  constexpr uint64_t kStarted = kFirstFrameTicksNs + 100;
+  constexpr uint64_t kLegacyThreshold = 400000000;
+  constexpr uint64_t kEventTime = kStarted + gate.kStallThresholdNs;
+  const auto sequence = gate.NotifyCallBegin("vkWaitForFences", kStarted, 42);
+  ASSERT_NE(sequence, 0u);
+  VulkanPresentStallReport snapshot;
+  EXPECT_FALSE(gate.SnapshotStall(kFirstFrameTicksNs + kLegacyThreshold - 1,
+                                  kLegacyThreshold, &snapshot));
+  bool sampled = false;
+  std::thread sampler([&] {
+    sampled = gate.SnapshotStall(kEventTime, kLegacyThreshold, &snapshot);
+  });
+  VulkanPresentStallReport event;
+  const bool polled = gate.Poll(kEventTime, true, &event);
+  sampler.join();
+  ASSERT_TRUE(sampled);
+  ASSERT_TRUE(polled);
+  EXPECT_EQ(snapshot.call_sequence, sequence);
+  EXPECT_EQ(event.call_sequence, sequence);
+  EXPECT_FALSE(gate.Poll(kEventTime, true, &event));
+
+  gate.NotifyCallEnd(sequence, -4, kEventTime, 42);
+  ASSERT_TRUE(gate.SnapshotStall(kEventTime + 1, kLegacyThreshold, &snapshot));
+  EXPECT_EQ(snapshot.call_sequence, 0u);
+  EXPECT_EQ(snapshot.oldest_active_call_sequence, 0u);
+  EXPECT_EQ(snapshot.last_completed_call_sequence, sequence);
+  EXPECT_EQ(snapshot.last_completed_call_result, -4);
+  gate.Deactivate();
+  EXPECT_FALSE(gate.SnapshotStall(kEventTime + 1, kLegacyThreshold, &snapshot));
+}
 
 TEST(VulkanPresentProgressGateTest, IgnoresProgressOutsideActiveLifetime) {
   VulkanPresentProgressGate gate;
