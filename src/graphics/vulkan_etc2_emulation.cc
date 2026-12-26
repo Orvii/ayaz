@@ -3331,7 +3331,8 @@ struct VulkanEtc2Emulation::State {
 
   VkCommandBuffer RecordDecodeCommands(const HostDevice& dev,
                                        std::uint32_t family,
-                                       const std::vector<GpuUpload>& uploads) {
+                                       const std::vector<GpuUpload>& uploads,
+                                       VkResult& status) {
     std::lock_guard<std::mutex> lock(pool_mutex);
     VkCommandPool& pool = pools[{dev.device, family}];
     if (pool == VK_NULL_HANDLE) {
@@ -3339,8 +3340,8 @@ struct VulkanEtc2Emulation::State {
       pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
       pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
       pool_info.queueFamilyIndex = family;
-      if (dev.create_command_pool(dev.device, &pool_info, nullptr, &pool) !=
-          VK_SUCCESS) {
+      status = dev.create_command_pool(dev.device, &pool_info, nullptr, &pool);
+      if (status != VK_SUCCESS) {
         pool = VK_NULL_HANDLE;
         return VK_NULL_HANDLE;
       }
@@ -3351,14 +3352,15 @@ struct VulkanEtc2Emulation::State {
     allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     allocate.commandBufferCount = 1;
     VkCommandBuffer command_buffer = VK_NULL_HANDLE;
-    if (dev.allocate_command_buffers(dev.device, &allocate, &command_buffer) !=
-        VK_SUCCESS) {
+    status = dev.allocate_command_buffers(dev.device, &allocate, &command_buffer);
+    if (status != VK_SUCCESS) {
       return VK_NULL_HANDLE;
     }
     VkCommandBufferBeginInfo begin{};
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
-    bool ok = dev.begin_command_buffer(command_buffer, &begin) == VK_SUCCESS;
+    status = dev.begin_command_buffer(command_buffer, &begin);
+    bool ok = status == VK_SUCCESS;
     const auto barrier = [&](VkPipelineStageFlags source_stage,
                              VkAccessFlags source_access,
                              VkPipelineStageFlags destination_stage,
@@ -3450,10 +3452,13 @@ struct VulkanEtc2Emulation::State {
       }
       barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-      ok = dev.end_command_buffer(command_buffer) == VK_SUCCESS && ok;
+      status = dev.end_command_buffer(command_buffer);
+      ok = status == VK_SUCCESS && ok;
     }
     if (!ok) {
       dev.free_command_buffers(dev.device, pool, 1, &command_buffer);
+      // A local recording/validation failure cannot safely be submitted.
+      if (status == VK_SUCCESS) status = VK_ERROR_UNKNOWN;
       return VK_NULL_HANDLE;
     }
     return command_buffer;
@@ -3464,7 +3469,7 @@ struct VulkanEtc2Emulation::State {
   // while a different thread still owns staged texture uploads.
   bool CollectGpuDecodesLocked(
       const VkCommandBuffer* command_buffers, std::uint32_t count,
-      VkQueue queue, std::vector<VkCommandBuffer>& out) {
+      VkQueue queue, std::vector<VkCommandBuffer>& out, VkResult& status) {
     bool cpu_work = false;
     ChromeTraceWriter* const trace = ActiveProfileTrace();
     const std::uint64_t start_ns = trace != nullptr ? TraceClockNanos() : 0;
@@ -3478,8 +3483,10 @@ struct VulkanEtc2Emulation::State {
     const auto add = [&](CommandRecord& record) {
       cpu_work |= !record.uploads.empty() || !record.block_copies.empty();
       if (record.gpu_uploads.empty()) return;
-      if (queue_record == queue_families.end()) {
-        LogFailure("GPU-decoded upload submitted to an unknown queue");
+      if (queue_record == queue_families.end() ||
+          queue_record->second.device != record.device) {
+        LogFailure("GPU-decoded upload submitted to an unknown or mismatched queue");
+        status = VK_ERROR_UNKNOWN;
         return;
       }
       if (trace != nullptr || dev_record) {
@@ -3499,10 +3506,12 @@ struct VulkanEtc2Emulation::State {
       ++recorded_buffers;
       const VkDevice device = record.gpu_uploads.front().device;
       const HostDevice* dev = Find(device);
-      const VkCommandBuffer recorded =
-          dev == nullptr ? VK_NULL_HANDLE
-                         : RecordDecodeCommands(*dev, family,
-                                                record.gpu_uploads);
+      if (dev == nullptr || dev->gpu == nullptr) {
+        status = VK_ERROR_UNKNOWN;
+        return;
+      }
+      const VkCommandBuffer recorded = RecordDecodeCommands(
+          *dev, family, record.gpu_uploads, status);
       if (recorded == VK_NULL_HANDLE) {
         LogFailure("could not record the GPU decode commands");
         return;
@@ -3514,9 +3523,11 @@ struct VulkanEtc2Emulation::State {
       const auto record = commands.find(command_buffers[index]);
       if (record == commands.end()) continue;
       add(record->second);
+      if (status != VK_SUCCESS) return false;
       for (VkCommandBuffer secondary : record->second.secondaries) {
         const auto child = commands.find(secondary);
         if (child != commands.end()) add(child->second);
+        if (status != VK_SUCCESS) return false;
       }
     }
     if (dev_record && uploads > 0) {
@@ -6671,7 +6682,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
   {
     std::lock_guard<std::mutex> lock(state_->mutex);
     if (!state_->CollectGpuDecodesLocked(command_buffers, count, queue,
-                                         result.decode_commands)) {
+                                         result.decode_commands, result.status)) {
       return result;
     }
     // A secondary's orders sit where vkCmdExecuteCommands recorded it.

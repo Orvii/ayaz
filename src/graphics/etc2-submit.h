@@ -233,11 +233,17 @@ Etc2SubmitWait DecodeWait(Emulation& etc2, VkQueue queue,
 template <class Emulation, class Submit, class GetScratch>
 const Submit* PrepareEtc2SubmitImpl(Emulation& etc2, VkQueue queue,
                                     std::uint32_t count, const Submit* submits,
-                                    GetScratch get_scratch, bool allow_async) {
+                                    GetScratch get_scratch, bool allow_async,
+                                    VkResult* status) {
+  if (status) *status = VK_SUCCESS;
   if (submits == nullptr || count == 0 || !etc2.HasCommands()) return submits;
   SubmitScratch<Submit>* scratch = nullptr;
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto wait = DecodeWait(etc2, queue, submits[i], allow_async);
+    if (wait.status != VK_SUCCESS) {
+      if (status) *status = wait.status;
+      return nullptr;
+    }
     if (wait.semaphore == VK_NULL_HANDLE && wait.decode_commands.empty())
       continue;
     if (!scratch) {
@@ -255,19 +261,21 @@ template <class Emulation, class Submit>
 const Submit* PrepareEtc2Submit(Emulation& etc2, VkQueue queue,
                                 std::uint32_t count, const Submit* submits,
                                 SubmitScratch<Submit>& scratch,
-                                bool allow_async = true) {
+                                bool allow_async = true,
+                                VkResult* status = nullptr) {
   scratch.rewritten.clear();
   return PrepareEtc2SubmitImpl(etc2, queue, count, submits,
-                              [&]() -> auto& { return scratch; }, allow_async);
+                              [&]() -> auto& { return scratch; }, allow_async, status);
 }
 
 template <class Emulation, class Submit>
 const Submit* PrepareEtc2Submit(Emulation& etc2, VkQueue queue,
                                 std::uint32_t count, const Submit* submits,
                                 SubmitScratchLease<Submit>& scratch,
-                                bool allow_async = true) {
+                                bool allow_async = true,
+                                VkResult* status = nullptr) {
   return PrepareEtc2SubmitImpl(etc2, queue, count, submits,
-                              [&]() -> auto& { return scratch.Get(); }, allow_async);
+                              [&]() -> auto& { return scratch.Get(); }, allow_async, status);
 }
 
 }  // namespace mocktail::graphics::detail

@@ -3551,10 +3551,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
   SubmitScratchLease<VkSubmitInfo> scratch;
+  VkResult prepare_status = VK_SUCCESS;
   const VkSubmitInfo* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch,
-                        AsyncEtc2SubmitEnabled());
+                        AsyncEtc2SubmitEnabled(), &prepare_status);
   preparation.Finish();
+  if (prepare_status != VK_SUCCESS) {
+    observation.SetResult(prepare_status, HostDispatchForQueue(queue).device);
+    return prepare_status;
+  }
   const VkResult result = State().text_overlay.QueueSubmit(
       queue, submit_count, prepared, fence, LockedHostSubmit);
   if (result == VK_SUCCESS)
@@ -3582,10 +3587,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
   SubmitScratchLease<VkSubmitInfo2> scratch;
+  VkResult prepare_status = VK_SUCCESS;
   const VkSubmitInfo2* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch,
-                        AsyncEtc2SubmitEnabled());
+                        AsyncEtc2SubmitEnabled(), &prepare_status);
   preparation.Finish();
+  if (prepare_status != VK_SUCCESS) {
+    observation.SetResult(prepare_status, HostDispatchForQueue(queue).device);
+    return prepare_status;
+  }
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2);
   if (result == VK_SUCCESS)
@@ -3613,10 +3623,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
   SubmitScratchLease<VkSubmitInfo2> scratch;
+  VkResult prepare_status = VK_SUCCESS;
   const VkSubmitInfo2* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch,
-                        AsyncEtc2SubmitEnabled());
+                        AsyncEtc2SubmitEnabled(), &prepare_status);
   preparation.Finish();
+  if (prepare_status != VK_SUCCESS) {
+    observation.SetResult(prepare_status, HostDispatchForQueue(queue).device);
+    return prepare_status;
+  }
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2KHR);
   if (result == VK_SUCCESS)

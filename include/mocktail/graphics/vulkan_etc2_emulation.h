@@ -119,6 +119,7 @@ struct Etc2SubmitWait {
   VkSemaphore semaphore = VK_NULL_HANDLE;
   std::uint64_t value = 0;
   std::vector<VkCommandBuffer> decode_commands;
+  VkResult status = VK_SUCCESS;
 };
 
 // How many times this process has hit the ETC2 failure `message`, including
