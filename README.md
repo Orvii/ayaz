@@ -26,8 +26,8 @@ not bundle or distribute the Roblox client.
   raw mouse input, and your own cursor theme. The launcher and settings are
   built with the player; no separate Rust or Python launcher is needed.
 - **Tune the player.** Choose a performance profile, set an independent host
-  FPS cap, or adjust texture quality, ETC2 workers and CPU waiting. Use the
-  FPS, ping and server location overlays to see what's happening in game.
+  FPS cap on Vulkan, or adjust texture quality, ETC2 workers and CPU waiting.
+  Use the FPS, ping and server location overlays to see what's happening in game.
 - **Make it yours.** Swap cursors, fonts, sounds and textures, share your
   current game through Discord Rich Presence, or add a permission-scoped
   [plugin](#plugins).
@@ -85,7 +85,9 @@ effect the next time the game starts.
   rate as the cap. `graphics.vsync: off` can reduce latency at the risk of tearing.
 - **Performance:** Start with **Existing settings**, **Streaming / low CPU**,
   **Competitive / VSync off**, or **Maximum FPS**. Saved setting values override
-  profile defaults. Adaptive texture workers and ETC2 Wave32 are off by default;
+  profile defaults. The **Host FPS limit** does not apply to OpenGL. Adaptive
+  texture workers are off by default. Ayaz leaves its GPU ETC2 decoder at the
+  driver's default subgroup size unless you explicitly request Wave32;
   see [host performance controls](docs/host-performance.md) and the
   [Wave32 notes](docs/ayaz-wave32.md). [Developer telemetry](docs/developer-telemetry.md)
   is opt-in and local only.
@@ -137,6 +139,23 @@ The old launcher's measurement history, guided Discord A/B reports, and
 Gamescope scaling panel were not ported to the native UI. Old
 [artwork](assets/ayaz/art/) and [launcher screenshots](assets/ayaz/screenshots/)
 are kept as historical references.
+
+## Roblox compatibility watch
+
+A daily GitHub Actions workflow, `Roblox compatibility watch`, compares the
+supported Roblox version in `config/roblox_compatibility.json` with upstream
+Nightcap's catalog and with the version the APK provider publishes. The run
+fails when a newer version exists or a source cannot be read. It has read-only
+access, downloads no APK and changes no code.
+
+To run the provider check yourself (needs Python's `requests`):
+
+```bash
+python3 scripts/check_payload_source_drift.py --check-latest
+```
+
+A new compatibility profile is added only after signature verification, native
+CI and a test in a real game.
 
 ## Building
 
