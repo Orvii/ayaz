@@ -610,7 +610,10 @@ add_library(vulkan_host_fixture SHARED fixtures/vulkan_host_fixture.cc)
 target_link_libraries(vulkan_host_fixture PRIVATE Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_host_fixture)
 
-add_executable(vulkan_loader_adapter_test vulkan_loader_adapter_test.cc)
+add_executable(vulkan_loader_adapter_test
+  vulkan_loader_adapter_test.cc
+  command_reset_retirement_test.cc
+)
 target_include_directories(vulkan_loader_adapter_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include)
 target_link_options(vulkan_loader_adapter_test PRIVATE -Wl,--export-dynamic)

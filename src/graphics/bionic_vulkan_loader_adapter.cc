@@ -40,6 +40,7 @@
 #include "mocktail/graphics/sdl_vulkan_wsi.h"
 #include "mocktail/graphics/vulkan_etc2_emulation.h"
 #include "mocktail/graphics/vulkan_text_overlay_compositor.h"
+#include "command_reset_retirement.h"
 
 extern "C" {
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -3389,8 +3390,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  ReleaseEtc2PoolCommandBuffers(device, command_pool);
-  const VkResult result = host_reset(device, command_pool, flags);
+  const VkResult result = mocktail::graphics::detail::ResetThenRetire(
+      [&] { return host_reset(device, command_pool, flags); },
+      [&] { ReleaseEtc2PoolCommandBuffers(device, command_pool); });
   static const auto note = ResolveProcessFunction<void (*)(VkCommandPool)>(
       "mocktail_vr_xr_reset_pool");
   if (result == VK_SUCCESS && note)
@@ -3503,8 +3505,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  State().etc2.ReleaseCommandBuffer(command_buffer);
-  const VkResult result = host_begin(command_buffer, begin_info);
+  const VkResult result = mocktail::graphics::detail::ResetThenRetire(
+      [&] { return host_begin(command_buffer, begin_info); },
+      [&] { State().etc2.ReleaseCommandBuffer(command_buffer); });
   static const auto note = ResolveProcessFunction<void (*)(VkCommandBuffer)>(
       "mocktail_vr_xr_reset_command");
   if (result == VK_SUCCESS && note)
@@ -3536,8 +3539,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  State().etc2.ReleaseCommandBuffer(command_buffer);
-  const VkResult result = host_reset(command_buffer, flags);
+  const VkResult result = mocktail::graphics::detail::ResetThenRetire(
+      [&] { return host_reset(command_buffer, flags); },
+      [&] { State().etc2.ReleaseCommandBuffer(command_buffer); });
   static const auto note = ResolveProcessFunction<void (*)(VkCommandBuffer)>(
       "mocktail_vr_xr_reset_command");
   if (result == VK_SUCCESS && note)
