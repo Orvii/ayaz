@@ -188,9 +188,18 @@ cmake -S . -B "$out/build" "${cmake_args[@]}" 2>&1 | tee "$out/configure.log"
 grep -Fx 'CMAKE_GENERATOR:INTERNAL=Ninja' "$out/build/CMakeCache.txt"
 grep '^MOCKTAIL_NINJA_THINLTO_ACTIVE:INTERNAL=' "$out/build/CMakeCache.txt" |
   tee -a "$out/environment.txt"
-if [[ ${AYAZ_CI_EPHEMERAL:-} == 1 && $thin_lto == ON ]]; then
-  grep -Fx 'MOCKTAIL_NINJA_THINLTO_ACTIVE:INTERNAL=ON' "$out/build/CMakeCache.txt" ||
-    die "ThinLTO CI requires at least four available logical CPUs"
+if [[ $thin_lto == ON ]]; then
+  cpu_count=$(sed -n 's/^MOCKTAIL_NINJA_THINLTO_CPUS:INTERNAL=//p' "$out/build/CMakeCache.txt")
+  [[ $cpu_count =~ ^[0-9]+$ ]] || die "missing ThinLTO CPU detection result"
+  printf 'thin_lto_detected_cpus=%s\n' "$cpu_count" | tee -a "$out/environment.txt"
+  if (( cpu_count >= 4 )); then
+    grep -Fx 'MOCKTAIL_NINJA_THINLTO_ACTIVE:INTERNAL=ON' "$out/build/CMakeCache.txt" ||
+      die "ThinLTO must be active with at least four available logical CPUs"
+  else
+    grep -Fx 'MOCKTAIL_NINJA_THINLTO_ACTIVE:INTERNAL=OFF' "$out/build/CMakeCache.txt" ||
+      die "ThinLTO must be disabled below four available logical CPUs"
+    printf 'Testing Clang O3 fallback (ThinLTO disabled)\n'
+  fi
 fi
 ninja --version
 build_args=()

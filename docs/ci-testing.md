@@ -53,8 +53,9 @@ not container parity.
 
 ## Ninja Release with ThinLTO
 
-The default native build remains GCC Release (already optimized with O3 on
-the CI compiler). The optional Linux Clang/LLD profile uses O3 and
+GitHub Actions uses Clang Release for all three existing native matrix
+entries. Local builds and package builds retain their existing defaults.
+The Linux Clang/LLD profile uses O3 and
 [ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) at compile and link time.
 ThinLTO automatically turns off below four available logical CPUs (or if
 CPU detection fails). O3 remains enabled. At four or more CPUs Ninja and
@@ -70,14 +71,15 @@ cmake -S . -B .ci-build/local-thinlto -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build .ci-build/local-thinlto --parallel 2
 ```
 
-The additional x86_64, VR OFF native CI job runs the complete existing test
-suite with this profile. Existing GCC matrix entries remain. The compiler
-cache is separated by architecture, VR configuration, compiler profile and
-Dockerfile hash in GitHub Actions. Restore prefixes also search the same
-compiler/VR profile across Dockerfile revisions and the old architecture-only
-GCC keys. ccache still validates compiler contents and inputs. CI uses stable
-build paths on fresh hosted runners and records the actual image ID.
-The ThinLTO job must report effective ThinLTO ON, never a fallback success.
+The existing x86_64 VR ON/OFF and aarch64 VR ON native CI jobs all run the
+complete existing suite with this profile. No extra job or compiler matrix
+dimension is added. Cache keys use architecture, VR configuration, the
+Clang ThinLTO profile and Dockerfile hash. Restore prefixes search the same
+Clang/VR profile across Dockerfile revisions; old GCC caches cannot satisfy
+Clang compilation. ccache still validates compiler contents and inputs.
+CI uses stable build paths on fresh hosted runners and records the actual
+image ID and effective ThinLTO state. Below four available CPUs the suite
+runs the O3 fallback and reports it as such, not as ThinLTO coverage.
 
 Docker BuildKit layer caches are scoped by target and architecture, using
 [the GitHub Actions cache backend](https://docs.docker.com/build/cache/backends/gha/).
@@ -89,8 +91,8 @@ build and test parallelism, while the local low-resource defaults remain.
 [ccache](https://ccache.dev/manual/latest.html) per-run statistics are
 published even on failed builds; its cache remains limited to 1 GiB.
 ThinLTO's linker cache is local to the build directory, not uploaded to
-GitHub's compiler cache. An extra CI matrix job consumes runner time;
-no overall CI speedup is claimed before measuring real runs.
+GitHub's compiler cache. No overall CI speedup is claimed before measuring
+real runs.
 
 ### Initial matched probe (27 December 2026)
 
@@ -148,8 +150,8 @@ order. Each invocation reports the median of three internal repetitions.
 The CPU metric improved about 3.8%, binary size about 5.9%, but the
 session wall-time median increased about 6.0%. This small simulation
 does not establish a gameplay or complete build performance improvement.
-No GPU was exercised. Keep the profile opt-in until the full CI matrix,
-runtime compatibility and representative measurements are reviewed.
+No GPU was exercised. The CI compiler change still requires full matrix
+validation and independent review; release defaults remain unchanged.
 
 ## Diagnosing differences
 

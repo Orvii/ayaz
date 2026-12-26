@@ -105,7 +105,7 @@ jobs:
             .ci-build/**/contracts.log
 
   native-build:
-    name: Native build (${{ matrix.arch }}, VR ${{ matrix.vr }}${{ matrix.compiler == 'clang-thinlto' && ', clang-thinlto' || '' }})
+    name: Native build (${{ matrix.arch }}, VR ${{ matrix.vr }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -116,20 +116,13 @@ jobs:
           - arch: x86_64
             runner: ubuntu-26.04
             vr: 'ON'
-            compiler: gcc
           - arch: aarch64
             runner: ubuntu-26.04-arm
             vr: 'ON'
-            compiler: gcc
           # Keep the non-VR configuration compiling and passing on its own.
           - arch: x86_64
             runner: ubuntu-26.04
             vr: 'OFF'
-            compiler: gcc
-          - arch: x86_64
-            runner: ubuntu-26.04
-            vr: 'OFF'
-            compiler: clang-thinlto
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -141,11 +134,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}-${{ hashFiles('Dockerfile.ci') }}-${{ github.sha }}
+          key: ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-clang-thinlto-${{ hashFiles('Dockerfile.ci') }}-${{ github.sha }}
           restore-keys: |
-            ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}-${{ hashFiles('Dockerfile.ci') }}-
-            ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}-
-            ${{ matrix.compiler == 'gcc' && format('ccache-{0}-', matrix.arch) || '' }}
+            ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-clang-thinlto-${{ hashFiles('Dockerfile.ci') }}-
+            ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-clang-thinlto-
 
       - name: Set dependency refresh epoch
         id: package-epoch
@@ -166,25 +158,21 @@ jobs:
           pull: true
           build-args: AYAZ_CI_PACKAGE_EPOCH=${{ steps.package-epoch.outputs.week }}
           cache-from: type=gha,scope=ayaz-ci-native-${{ matrix.arch }}
-          # One writer per architecture; VR and compiler share the same image.
-          cache-to: ${{ (matrix.arch == 'aarch64' || (matrix.vr == 'OFF' && matrix.compiler == 'gcc')) && format('type=gha,scope=ayaz-ci-native-{0},mode=min,ignore-error=true', matrix.arch) || '' }}
+          # One writer per architecture; both VR configurations share the image.
+          cache-to: ${{ (matrix.arch == 'aarch64' || matrix.vr == 'OFF') && format('type=gha,scope=ayaz-ci-native-{0},mode=min,ignore-error=true', matrix.arch) || '' }}
 
       - name: Build and run the complete native suite in the shared container
         shell: bash
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
-          args=()
-          if [[ "${{ matrix.compiler }}" == clang-thinlto ]]; then
-            args+=(--thin-lto)
-          fi
           cpus=$(nproc)
           scripts/test-ci.sh --suite native --profile ci --vr "${{ matrix.vr }}" \
-            --jobs "$cpus" --test-jobs "$cpus" --image ayaz-ci:native "${args[@]}"
+            --jobs "$cpus" --test-jobs "$cpus" --image ayaz-ci:native --thin-lto
       - name: Save native test evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: native-evidence-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}
+          name: native-evidence-${{ matrix.arch }}-vr-${{ matrix.vr }}
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
