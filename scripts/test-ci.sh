@@ -75,6 +75,9 @@ if [[ $backend == docker ]]; then
   [[ $thin_lto == OFF ]] || args+=(--thin-lto)
   [[ -z $filter ]] || args+=(--filter "$filter")
   printf 'CI image: %s\n' "$image_id"
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    mounts+=(--env AYAZ_CI_EPHEMERAL=1)
+  fi
   # No host home, display socket, credentials, Docker socket or /dev/dri mount.
   # Source and out-of-tree build/cache files are owned by the invoking user.
   docker run --rm --init --user "$(id -u):$(id -g)" "${mounts[@]}" \
@@ -98,6 +101,9 @@ export PYTHONDONTWRITEBYTECODE=1
 platform=host
 if [[ -n ${AYAZ_CI_IMAGE_ID:-} ]]; then
   platform="container-${AYAZ_CI_IMAGE_ID#sha256:}"
+  # GitHub-hosted jobs start with a fresh workspace. Stable paths avoid
+  # embedding a changing image ID in generated includes and debug paths.
+  if [[ ${AYAZ_CI_EPHEMERAL:-} == 1 ]]; then platform=container-ci; fi
 fi
 arch=$(uname -m)
 out="$root/.ci-build/$platform/$arch"
@@ -115,7 +121,7 @@ worktree=clean
   printf 'commit=%s\nworktree=%s\nsuite=%s\nimage=%s\narch=%s\nvr=%s\nbuild_jobs=%s\ntest_jobs=%s\ntimeout=%s\nfilter=%s\n' \
     "$commit" "$worktree" "$suite" "${AYAZ_CI_IMAGE_ID:-host (not container parity)}" \
     "$arch" "$vr" "$jobs" "$test_jobs" "$test_timeout" "$filter"
-  printf 'thin_lto=%s\n' "$thin_lto"
+  printf 'thin_lto_requested=%s\navailable_cpus=%s\n' "$thin_lto" "$(nproc)"
   uname -sr
   cat /etc/os-release
   python3 --version
@@ -180,6 +186,12 @@ if command -v ccache >/dev/null; then
 fi
 cmake -S . -B "$out/build" "${cmake_args[@]}" 2>&1 | tee "$out/configure.log"
 grep -Fx 'CMAKE_GENERATOR:INTERNAL=Ninja' "$out/build/CMakeCache.txt"
+grep '^MOCKTAIL_NINJA_THINLTO_ACTIVE:INTERNAL=' "$out/build/CMakeCache.txt" |
+  tee -a "$out/environment.txt"
+if [[ ${AYAZ_CI_EPHEMERAL:-} == 1 && $thin_lto == ON ]]; then
+  grep -Fx 'MOCKTAIL_NINJA_THINLTO_ACTIVE:INTERNAL=ON' "$out/build/CMakeCache.txt" ||
+    die "ThinLTO CI requires at least four available logical CPUs"
+fi
 ninja --version
 build_args=()
 if [[ $suite == hardware ]]; then

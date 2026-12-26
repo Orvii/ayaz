@@ -65,9 +65,30 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Set dependency refresh epoch
+        id: package-epoch
+        shell: bash
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+
+      - name: Build or restore contracts image
+        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
+        with:
+          context: .
+          file: Dockerfile.ci
+          target: contracts
+          tags: ayaz-ci:contracts
+          load: true
+          pull: true
+          build-args: AYAZ_CI_PACKAGE_EPOCH=${{ steps.package-epoch.outputs.week }}
+          cache-from: type=gha,scope=ayaz-ci-contracts
+          cache-to: type=gha,scope=ayaz-ci-contracts,mode=min,ignore-error=true
+
       - name: Run repository contracts in the shared container
         shell: bash
-        run: scripts/test-ci.sh --suite contracts --profile ci
+        run: scripts/test-ci.sh --suite contracts --profile ci --image ayaz-ci:contracts
 
       - name: Save contract evidence
         if: always()
@@ -121,7 +142,32 @@ jobs:
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}-${{ hashFiles('Dockerfile.ci') }}-${{ github.sha }}
-          restore-keys: ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}-${{ hashFiles('Dockerfile.ci') }}-
+          restore-keys: |
+            ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}-${{ hashFiles('Dockerfile.ci') }}-
+            ccache-v2-${{ matrix.arch }}-vr-${{ matrix.vr }}-${{ matrix.compiler }}-
+            ${{ matrix.compiler == 'gcc' && format('ccache-{0}-', matrix.arch) || '' }}
+
+      - name: Set dependency refresh epoch
+        id: package-epoch
+        shell: bash
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+
+      - name: Build or restore native image
+        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
+        with:
+          context: .
+          file: Dockerfile.ci
+          target: native
+          tags: ayaz-ci:native
+          load: true
+          pull: true
+          build-args: AYAZ_CI_PACKAGE_EPOCH=${{ steps.package-epoch.outputs.week }}
+          cache-from: type=gha,scope=ayaz-ci-native-${{ matrix.arch }}
+          # One writer per architecture; VR and compiler share the same image.
+          cache-to: ${{ (matrix.arch == 'aarch64' || (matrix.vr == 'OFF' && matrix.compiler == 'gcc')) && format('type=gha,scope=ayaz-ci-native-{0},mode=min,ignore-error=true', matrix.arch) || '' }}
 
       - name: Build and run the complete native suite in the shared container
         shell: bash
@@ -131,7 +177,9 @@ jobs:
           if [[ "${{ matrix.compiler }}" == clang-thinlto ]]; then
             args+=(--thin-lto)
           fi
-          scripts/test-ci.sh --suite native --profile ci --vr "${{ matrix.vr }}" "${args[@]}"
+          cpus=$(nproc)
+          scripts/test-ci.sh --suite native --profile ci --vr "${{ matrix.vr }}" \
+            --jobs "$cpus" --test-jobs "$cpus" --image ayaz-ci:native "${args[@]}"
       - name: Save native test evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

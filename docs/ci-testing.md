@@ -56,8 +56,10 @@ not container parity.
 The default native build remains GCC Release (already optimized with O3 on
 the CI compiler). The optional Linux Clang/LLD profile uses O3 and
 [ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) at compile and link time.
-It uses one Ninja link job and two ThinLTO backend threads, with a
-1 GiB linker-cache size limit. Debug, ordinary GCC and packaging defaults
+ThinLTO automatically turns off below four available logical CPUs (or if
+CPU detection fails). O3 remains enabled. At four or more CPUs Ninja and
+LLD retain their normal parallelism; the local linker cache has a 1 GiB
+size limit. Debug, ordinary GCC and packaging defaults
 are unchanged. Use a separate build directory when changing toolchains.
 
 ```sh
@@ -71,7 +73,19 @@ cmake --build .ci-build/local-thinlto --parallel 2
 The additional x86_64, VR OFF native CI job runs the complete existing test
 suite with this profile. Existing GCC matrix entries remain. The compiler
 cache is separated by architecture, VR configuration, compiler profile and
-Dockerfile hash in GitHub Actions. The new cache keys start cold once.
+Dockerfile hash in GitHub Actions. Restore prefixes also search the same
+compiler/VR profile across Dockerfile revisions and the old architecture-only
+GCC keys. ccache still validates compiler contents and inputs. CI uses stable
+build paths on fresh hosted runners and records the actual image ID.
+The ThinLTO job must report effective ThinLTO ON, never a fallback success.
+
+Docker BuildKit layer caches are scoped by target and architecture, using
+[the GitHub Actions cache backend](https://docs.docker.com/build/cache/backends/gha/).
+One native job per architecture exports the common dependency image cache.
+The UTC week build argument refreshes apt dependencies weekly; a changed
+base image also invalidates layers. Cache eviction, cold starts and transfer
+costs still apply. The CI workflow passes available logical CPU count to
+build and test parallelism, while the local low-resource defaults remain.
 [ccache](https://ccache.dev/manual/latest.html) per-run statistics are
 published even on failed builds; its cache remains limited to 1 GiB.
 ThinLTO's linker cache is local to the build directory, not uploaded to
@@ -82,8 +96,9 @@ no overall CI speedup is claimed before measuring real runs.
 
 Pentium G3260, Arch Linux, Clang/LLD 23.1.7, ccache 4.14.1,
 Ninja 1.13.2, CMake 4.5.2, Release, VR OFF, two build jobs.
-Both profiles built the same `jnivm_session_benchmark` target from the
-same source (base `f1bd4f08` plus this build configuration), using Clang
+This historical measurement predates the four-CPU gate and used the
+previous two-thread ThinLTO backend limit. Both profiles built the same
+`jnivm_session_benchmark` target from the same source (base `f1bd4f08` plus this build configuration), using Clang
 and LLD. The baseline already uses O3. Build timings exclude configuration.
 
 | Metric | O3 | O3 + ThinLTO |
@@ -103,8 +118,10 @@ remain on a cached rebuild. These are observed floors, not proven hardware
 limits. The lowest sampled ThinLTO frame CPU median was 5207 ns; no decoder,
 scheduler or JNI code was changed to establish a lower bound.
 
-To reproduce the small probe, use fresh build directories and distinct
-empty ccache directories. Run the following for `mode=OFF` and `mode=ON`.
+To reproduce the historical small probe exactly, use commit
+`0a6b1503` and fresh build directories and distinct empty ccache directories.
+On the current profile, a machine with fewer than four available CPUs
+will instead exercise the O3 fallback. Run the following for `mode=OFF` and `mode=ON`.
 Keep the compiler, machine, Release settings and job count fixed.
 
 ```sh
@@ -141,7 +158,8 @@ configuration, and test output under `.ci-build/`. GitHub Actions publishes its 
 for seven days. The script preserves
 configure/build/test logs and JUnit results; CTest also writes its own
 Testing directory. The compiler cache under `.ccache/` is limited to 1 GiB.
-The CI parallelism profile uses four build and four test jobs. Both profiles
+The local CI parallelism profile defaults to four build and four test jobs;
+GitHub Actions explicitly passes its available CPU count. Both profiles
 run the same test set; resource limits do not disable tests.
 
 Ubuntu tags and unpinned apt package versions change. This is a shared
