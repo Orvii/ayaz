@@ -2,6 +2,7 @@
 #include "developer-telemetry.h"
 
 #include "vulkan_etc2_policy.h"
+#include "etc2_checked_sizes.h"
 #include "etc2_gpu_decode_session.h"
 #include "mocktail/graphics/bc_decoder.h"
 #include "mocktail/graphics/chrome_trace_writer.h"
@@ -1208,13 +1209,16 @@ bool SplitForStaging(const ImageRecord& record, std::uint32_t count,
     const Region& region = regions[index];
     const std::uint32_t width = region.imageExtent.width;
     const std::uint32_t height = region.imageExtent.height;
-    const VkDeviceSize row_texels =
-        region.bufferRowLength != 0 ? region.bufferRowLength : width;
-    const VkDeviceSize layer_rows =
-        region.bufferImageHeight != 0 ? region.bufferImageHeight : height;
-    const VkDeviceSize row_stride = (row_texels + 3) / 4 * block_bytes;
-    const VkDeviceSize layer_stride = row_stride * ((layer_rows + 3) / 4);
-    const std::uint32_t blocks_high = (height + 3) / 4;
+    VkDeviceSize row_stride = 0, layer_stride = 0, span = 0;
+    if (!detail::CompressedSourceLayout(
+            width, height, region.imageSubresource.layerCount,
+            region.bufferRowLength, region.bufferImageHeight, block_bytes,
+            &row_stride, &layer_stride, &span) ||
+        span > std::numeric_limits<VkDeviceSize>::max() - region.bufferOffset) {
+      return false;
+    }
+    const std::uint32_t blocks_high =
+        static_cast<std::uint32_t>((VkDeviceSize{height} + 3) / 4);
     const auto need = [&](std::uint32_t rows, std::uint32_t layers) {
       Etc2GpuJob job;
       job.format = format;
@@ -1299,25 +1303,13 @@ bool PlanRegions(const ImageRecord& record, VkDevice device, VkBuffer source,
     upload.target_bytes = upload.decoded;
     upload.region_x = static_cast<std::uint32_t>(region.imageOffset.x);
     upload.region_y = static_cast<std::uint32_t>(region.imageOffset.y);
-    const VkDeviceSize row_texels =
-        region.bufferRowLength != 0 ? region.bufferRowLength : upload.width;
-    const VkDeviceSize layer_rows =
-        region.bufferImageHeight != 0 ? region.bufferImageHeight
-                                      : upload.height;
-    if (row_texels < upload.width || layer_rows < upload.height) {
+    if (!detail::CompressedSourceLayout(
+            upload.width, upload.height, upload.layers, region.bufferRowLength,
+            region.bufferImageHeight, EtcBlockBytes(upload.format),
+            &upload.source_row_stride, &upload.source_layer_stride,
+            &upload.source_span)) {
       return false;
     }
-    const VkDeviceSize block_bytes = EtcBlockBytes(record.format.etc_format);
-    const VkDeviceSize block_rows =
-        (static_cast<VkDeviceSize>(upload.height) + 3) / 4;
-    const VkDeviceSize packed_row =
-        ((static_cast<VkDeviceSize>(upload.width) + 3) / 4) * block_bytes;
-    upload.source_row_stride = ((row_texels + 3) / 4) * block_bytes;
-    upload.source_layer_stride =
-        upload.source_row_stride * ((layer_rows + 3) / 4);
-    upload.source_span = (upload.layers - 1) * upload.source_layer_stride +
-                         (block_rows - 1) * upload.source_row_stride +
-                         packed_row;
     Region copy = region;
     copy.bufferOffset = *total;
     copy.bufferRowLength = 0;
@@ -1350,9 +1342,11 @@ bool PlanRegions(const ImageRecord& record, VkDevice device, VkBuffer source,
                 &copy.imageExtent.height)) {
         return false;
       }
-      upload.target_bytes = static_cast<VkDeviceSize>(upload.target_width) *
-                            upload.target_height *
-                            EtcDecodedTexelBytes(record.format.etc_format);
+      if (!detail::MulSize(upload.target_width, upload.target_height,
+                           &upload.target_bytes) ||
+          !detail::MulSize(upload.target_bytes,
+                           EtcDecodedTexelBytes(upload.format),
+                           &upload.target_bytes)) return false;
       upload.full_mip =
           region.imageOffset.x == 0 && region.imageOffset.y == 0 &&
           upload.source_width == std::max<std::uint32_t>(1, record.width >> mip) &&
@@ -1368,7 +1362,7 @@ bool PlanRegions(const ImageRecord& record, VkDevice device, VkBuffer source,
     upload.top_level = record.mip_offset < record.top;
     rewritten->push_back(copy);
     uploads->push_back(upload);
-    *total += upload.target_bytes;
+    if (!detail::AddSize(*total, upload.target_bytes, total)) return false;
   }
   return true;
 }
@@ -3047,13 +3041,16 @@ struct VulkanEtc2Emulation::State {
                       &start, &host_high)) {
         continue;
       }
+      VkDeviceSize widened_bytes = 0;
+      if (!detail::MulSize(host_wide, host_high, &widened_bytes) ||
+          !detail::MulSize(widened_bytes, EtcDecodedTexelBytes(upload.format),
+                           &widened_bytes)) continue;
       upload.widened = true;
       upload.source_width = wide;
       upload.source_height = high;
       upload.target_width = host_wide;
       upload.target_height = host_high;
-      upload.target_bytes = VkDeviceSize{host_wide} * host_high *
-                            EtcDecodedTexelBytes(upload.format);
+      upload.target_bytes = widened_bytes;
       Region& region = (*rewritten)[index];
       region.imageOffset.x = 0;
       region.imageOffset.y = 0;
@@ -3189,7 +3186,10 @@ struct VulkanEtc2Emulation::State {
     for (std::size_t index = 0; index < uploads.size(); ++index) {
       uploads[index].target_offset = total;
       rewritten[index].bufferOffset = total;
-      total += uploads[index].target_bytes;
+      if (!detail::AddSize(total, uploads[index].target_bytes, &total)) {
+        LogFailure("CPU staging size overflows");
+        return;
+      }
     }
     if (!AcquireStaging(dev, total, &staging)) {
       LogFailure("could not allocate a host-visible staging buffer");
@@ -6973,8 +6973,12 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     uploads.push_back(upload);
     sources.push_back(source);
     all_cached = all_cached && item.host_cached && item.source != nullptr;
-    compressed_total += upload.compressed;
-    decoded_total += upload.decoded;
+    if (!detail::AddSize(compressed_total, upload.compressed, &compressed_total) ||
+        !detail::AddSize(decoded_total, upload.decoded, &decoded_total)) {
+      LogFailure("CPU decode batch size overflows");
+      result.status = VK_ERROR_UNKNOWN;
+      break;
+    }
   }
   if (result.status != VK_SUCCESS) {
     for (const auto& [memory, mapping] : temporary) {

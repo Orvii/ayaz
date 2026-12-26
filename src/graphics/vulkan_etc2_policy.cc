@@ -1,4 +1,5 @@
 #include "vulkan_etc2_policy.h"
+#include "etc2_checked_sizes.h"
 
 #include "mocktail/graphics/texture_override.h"
 #include "mocktail/graphics/vulkan_etc2_emulation.h"
@@ -92,10 +93,12 @@ bool Etc2UploadByteCounts(EtcFormat format, const VkExtent3D& extent,
   const VkDeviceSize blocks =
       ((static_cast<VkDeviceSize>(extent.width) + 3) / 4) *
       ((static_cast<VkDeviceSize>(extent.height) + 3) / 4);
-  *compressed = blocks * EtcBlockBytes(format) * layer_count;
-  *decoded = static_cast<VkDeviceSize>(extent.width) * extent.height *
-             EtcDecodedTexelBytes(format) * layer_count;
-  return true;
+  VkDeviceSize packed = 0, texels = 0, bytes = 0;
+  return detail::MulSize(blocks, EtcBlockBytes(format), &packed) &&
+         detail::MulSize(packed, layer_count, compressed) &&
+         detail::MulSize(extent.width, extent.height, &texels) &&
+         detail::MulSize(texels, EtcDecodedTexelBytes(format), &bytes) &&
+         detail::MulSize(bytes, layer_count, decoded);
 }
 
 std::uint32_t TopLevelCount(std::uint32_t scale) {
