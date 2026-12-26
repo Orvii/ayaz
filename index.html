@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ayaz: Roblox on Linux, by Orvii</title>
+<meta name="description" content="Ayaz is an open-source way to play Roblox on Linux, made by Orvii.">
+<meta property="og:title" content="Ayaz">
+<meta property="og:description" content="Roblox on Linux, tuned for desktop play. Open source, by Orvii.">
+<meta property="og:image" content="https://orvii.github.io/ayaz/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0a1633">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Onest:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="fox" viewBox="40 90 840 730" overflow="visible">
+      <path class="f-tail" fill="#8fded0"/><path class="f-body" fill="#f6f1ea" fill-rule="evenodd"/><path class="f-dark" fill="#1b2a4c"/>
+    </symbol>
+    <filter id="goo" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="7"/><feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 22 -9"/></filter>
+    <linearGradient id="ribbon" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#f6f1ea"/><stop offset=".62" stop-color="#f6f1ea"/><stop offset="1" stop-color="#8fded0"/></linearGradient>
+    <radialGradient id="ray0" cx=".5" cy=".5" r=".5" fy=".76"><stop stop-color="#b6f2df"/><stop offset=".35" stop-color="#6fdcc0" stop-opacity=".55"/><stop offset="1" stop-color="#4fb9c9" stop-opacity="0"/></radialGradient>
+    <radialGradient id="ray1" cx=".5" cy=".5" r=".5" fy=".74"><stop stop-color="#9be0e8"/><stop offset=".4" stop-color="#7f8cf0" stop-opacity=".5"/><stop offset="1" stop-color="#8b6fe0" stop-opacity="0"/></radialGradient>
+    <radialGradient id="sunglow"><stop stop-color="#ffd9a0"/><stop offset=".3" stop-color="#ffb27d" stop-opacity=".75"/><stop offset="1" stop-color="#ff8f7a" stop-opacity="0"/></radialGradient>
+  </defs>
+</svg>
+
+<div id="sky" aria-hidden="true">
+  <svg id="heaven" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+    <g id="stars"></g>
+    <g id="aurora"></g>
+  </svg>
+  <svg id="moon" viewBox="-60 -60 120 120"><circle r="44" fill="#f6f1ea"/><path id="shade" fill="#0a1633"/></svg>
+  <svg id="snow" preserveAspectRatio="none"></svg>
+</div>
+
+<header>
+  <a class="mark" href="#top" aria-label="Ayaz, back to top"><svg viewBox="40 90 840 730"><use href="#fox" x="40" y="90" width="840" height="730"/></svg></a>
+  <a href="https://github.com/Orvii/ayaz">GitHub</a>
+</header>
+
+<main>
+<section id="top" class="scene cover">
+  <h1 class="sr">Ayaz</h1>
+  <svg id="word" viewBox="-40 -30 1010 400" aria-hidden="true">
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="50" stroke="url(#ribbon)">
+      <path pathLength="1" d="M190 105A85 85 0 1 0 20 105A85 85 0 1 0 190 105L190 28L190 188"/>
+      <path pathLength="1" d="M270 24V104A85 85 0 0 0 440 104V24V214C440 318 330 338 230 316C150 298 70 300 0 336"/>
+      <path pathLength="1" d="M690 105A85 85 0 1 0 520 105A85 85 0 1 0 690 105L690 28L690 188"/>
+      <path pathLength="1" d="M768 30C820 14 868 44 924 28C880 88 816 124 766 186C820 166 870 204 934 180"/>
+    </g>
+  </svg>
+  <div class="intro">
+    <p>Roblox on Linux, tuned for desktop play.</p>
+    <p class="links"><a class="go" href="https://github.com/Orvii/ayaz">Get the source</a><a href="#run">Follow the fox</a></p>
+  </div>
+  <svg id="runner" viewBox="40 90 840 730" role="img" aria-label="A white fox with a mint tail, mid-leap"><use href="#fox" x="40" y="90" width="840" height="730"/></svg>
+  <svg class="hills" viewBox="0 0 1440 320" preserveAspectRatio="none" aria-hidden="true"><path fill="#16275a"/><path fill="#1e3a74"/><path fill="#f6f1ea"/></svg>
+</section>
+
+<section id="run" class="scene run">
+  <div class="head"><h2>It starts as a phone app</h2>
+  <p>Ayaz takes Roblox's Android client and leads it, step by step, to your desktop.</p></div>
+  <svg id="trail" aria-hidden="true"><path class="ghost"/><path class="live"/><g class="prints"></g><svg id="guide" viewBox="40 90 840 730" width="96" height="84" overflow="visible"><use href="#fox" x="40" y="90" width="840" height="730"/></svg></svg>
+  <ol>
+    <li><svg class="ic" viewBox="-100 -100 200 200" aria-hidden="true"><path class="seal" fill="#8fded0"/><path class="tick" pathLength="1" d="M-34 4L-10 28L38 -26" fill="none" stroke="#0a1633" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div><h3>Checked</h3><p>The package's signature and architecture are verified before anything runs.</p></div></li>
+    <li><svg class="ic" viewBox="-100 -100 200 200" aria-hidden="true"><g filter="url(#goo)"><circle cx="-46" r="38" fill="#ffb35c"/><circle cx="46" r="38" fill="#ffb35c"/><circle class="hop" r="17" fill="#ffb35c"/><circle class="hop h2" r="13" fill="#ffb35c"/></g></svg>
+      <div><h3>Translated</h3><p>A Bionic and JNI layer answers every call the client would make on Android.</p></div></li>
+    <li><svg class="ic" viewBox="-100 -100 200 200" aria-hidden="true"><circle r="82" fill="#f6f1ea"/><circle class="tinysun" cx="24" cy="-22" r="17" fill="#ffb35c"/><path class="sketch" pathLength="1" d="M-74 34C-52 20 -42 -26 -22 -28C-4 -30 2 14 18 12C32 10 34 -6 44 -4C58 -2 62 26 75 32" fill="none" stroke="#1e3a74" stroke-width="10" stroke-linecap="round"/><path class="sketch s2" pathLength="1" d="M-62 54C-30 44 20 62 60 52" fill="none" stroke="#8fded0" stroke-width="10" stroke-linecap="round"/></svg>
+      <div><h3>Drawn</h3><p>SDL3 with Vulkan or OpenGL puts it on your screen, with mouse, keyboard and gamepad.</p></div></li>
+    <li><svg class="ic" viewBox="-100 -100 200 200" aria-hidden="true"><g class="spin" fill="none" stroke="#8fded0" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"><path d="M-70 -14A71 71 0 0 1 56 -44M58 -74L58 -42L26 -42"/><path d="M70 14A71 71 0 0 1 -56 44M-58 74L-58 42L-26 42"/></g><circle class="beat" r="19" fill="#ffb35c"/></svg>
+      <div><h3>Kept working</h3><p>When a Roblox update fails, the last version that ran stays in place.</p></div></li>
+  </ol>
+</section>
+
+<section id="textures" class="scene orbit">
+  <svg id="rings" viewBox="-330 -330 660 660" role="img" aria-label="Four comets circling at the relative speeds of four texture conversion methods"></svg>
+  <div class="say"><h2>Textures, 1000 times slower</h2>
+    <p>Roblox's mobile textures come packed in a format cards like the RX 560 can't read, so Ayaz converts them on the GPU. Each lap here is one 1024×1024 texture, slowed a thousandfold.</p>
+    <ul id="laps">
+      <li data-i="3"><i style="background:#ffb35c"></i>Upscaled, uncompressed <b>3.0 ms</b></li>
+      <li data-i="2"><i style="background:#8fded0"></i>Compressed, fast <b>3.4 ms</b></li>
+      <li data-i="1"><i style="background:#ff9c8a"></i>Upscaled, compressed <b>6.2 ms</b></li>
+      <li data-i="0"><i style="background:#f6f1ea"></i>Compressed, full quality <b>7.2 ms</b></li>
+    </ul>
+    <p class="fine">Radeon RX 560, Mesa 26.2.3, median of 3 synthetic runs, 26 December 2026. GPU time, not frame rate. Uncompressed textures take more video memory.</p></div>
+</section>
+
+<section id="profiles" class="scene wind">
+  <div class="head"><h2>Choose your weather</h2>
+    <p>Four profiles set the balance. Anything you change yourself wins over them.</p>
+    <div class="tabs" role="group" aria-label="Performance profile">
+      <button type="button" aria-pressed="true">Base</button><button type="button" aria-pressed="false">Streaming</button><button type="button" aria-pressed="false">Competitive</button><button type="button" aria-pressed="false">Maximum FPS</button>
+      <svg id="under" aria-hidden="true"><path fill="none" stroke="#ffb35c" stroke-width="5" stroke-linecap="round"/></svg>
+    </div>
+    <p id="forecast" aria-live="polite"></p></div>
+  <svg id="forest" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><g class="gusts" fill="none" stroke="#f6f1ea" stroke-linecap="round"></g><path class="ground2" fill="#1e3a74"/><g class="trees"></g><path class="ground" fill="#f6f1ea"/></svg>
+</section>
+
+<section id="yours" class="scene yours">
+  <h2>Make it yours</h2>
+  <div class="blobs">
+    <figure><svg viewBox="-150 -150 300 300" aria-hidden="true"><path class="blob" fill="#8fded0"/><path class="swirl" pathLength="1" d="M-86 34C-70 -60 20 -70 10 0C2 50 -50 20 -20 -20C16 -66 84 -30 70 40" fill="none" stroke="#0a1633" stroke-opacity=".28" stroke-width="9" stroke-linecap="round"/><path class="cursor" d="M0 0L6 58L20 44L32 68L44 62L33 38L52 36Z" fill="#f6f1ea" stroke="#0a1633" stroke-width="7" stroke-linejoin="round"/></svg>
+      <figcaption><b>Your look, your sounds</b>Cursors, fonts, and the death, jump and other character sounds.</figcaption></figure>
+    <figure><svg viewBox="-150 -150 300 300" aria-hidden="true"><path class="blob" fill="#ffb35c"/><g class="ping" fill="none" stroke="#0a1633" stroke-width="8"><circle r="20"/><circle r="20"/><circle r="20"/></g><path d="M0 34C-34 -8 -26 -52 0 -52C26 -52 34 -8 0 34Z" fill="#0a1633"/><circle cy="-22" r="11" fill="#ffb35c"/></svg>
+      <figcaption><b>Know the server</b>Frame rate, ping, and where the server is when you join.</figcaption></figure>
+    <figure><svg viewBox="-150 -150 300 300" aria-hidden="true"><path class="blob" fill="#ff9c8a"/><g class="goo3" filter="url(#goo)" fill="#0a1633"><circle r="30"/><circle r="22"/><circle r="22"/><circle r="22"/></g></svg>
+      <figcaption><b>Small plugins</b>JavaScript add-ons, each in its own sandbox with only the permissions you accept.</figcaption></figure>
+    <figure><svg viewBox="-150 -150 300 300" aria-hidden="true"><defs><clipPath id="lens"><path d="M-72 -34C-72 -48 72 -48 72 -34V20C72 46 26 44 16 28C8 16 -8 16 -16 28C-26 44 -72 46 -72 20Z"/></clipPath></defs><path class="blob" fill="#f6f1ea"/><path d="M-104 -14C-104 -26 104 -26 104 -14V6C104 16 -104 16 -104 6Z" fill="#8fded0"/><path d="M-84 -38C-84 -62 84 -62 84 -38V24C84 60 22 58 10 40C4 32 -4 32 -10 40C-22 58 -84 60 -84 24Z" fill="#0a1633"/><g clip-path="url(#lens)"><g class="pan"><path d="M-240 60C-200 -20 -170 -30 -140 10C-110 -40 -80 -30 -40 14C-10 -34 20 -30 50 10C80 -40 120 -34 150 14C180 -30 210 -20 240 60Z" fill="#8fded0"/><circle cx="-94" cy="-30" r="10" fill="#ffb35c"/><circle cx="96" cy="-32" r="10" fill="#ffb35c"/></g></g></svg>
+      <figcaption><b>VR and voice</b>OpenXR headsets and voice chat. VR still needs time on real headsets.</figcaption></figure>
+  </div>
+</section>
+
+<section id="fair" class="scene fair">
+  <div><h2>What the fox won't do</h2>
+    <ul>
+      <li><s>See through walls</s></li><li><s>Highlight players</s></li><li><s>Aim for you</s></li><li><s>Promise speed it hasn't measured</s></li>
+    </ul>
+    <p>The first three are cheating and put your account at risk. The last one is just rude.</p></div>
+  <svg id="face" viewBox="30 100 380 330" aria-hidden="true"><g transform="translate(880) scale(-1 1)"><use href="#fox" x="40" y="90" width="840" height="730"/><path id="lid" fill="#f6f1ea" d="M704 218C718 208 744 222 750 244C740 254 712 246 704 232Z"/></g></svg>
+</section>
+
+<section id="orvii" class="scene dawn">
+  <div class="sun"><svg viewBox="-300 -300 600 600" aria-hidden="true"><circle r="300" fill="url(#sunglow)"/><circle r="96" fill="#ffd9a0"/></svg></div>
+  <div class="text"><h2>Made at Orvii</h2>
+    <svg id="loop" viewBox="0 0 1000 300" role="img" aria-label="The letters O R V I I threaded by one continuous loop"><g class="back"></g><g class="ltr" font-family="Unbounded, sans-serif" font-weight="700" font-size="170" text-anchor="middle" fill="#f6f1ea"><text x="130" y="212">O</text><text x="345" y="212">R</text><text x="560" y="212">V</text><text x="735" y="212">I</text><text x="870" y="212">I</text></g><g class="front"></g></svg>
+    <p>Open, Research, Vision, Innovation, Ideas. Three developers in Türkiye building useful, experimental software in the open, and publishing the measurements and the dead ends along with it.</p>
+    <p class="crew"><a href="https://github.com/KaramelliS">KaramelliS</a><a href="https://github.com/nixaut-codelabs">nixaut-codelabs</a><a href="https://github.com/vrdons">vrdons</a></p>
+    <p class="links"><a class="go" href="https://github.com/Orvii">Meet Orvii</a><a href="https://discord.gg/DbAUG9hBFU">Join the Discord</a></p></div>
+  <svg class="hills" viewBox="0 0 1440 320" preserveAspectRatio="none" aria-hidden="true"><path fill="#5a4a86"/><path fill="#2a2f66"/><path fill="#0a1633"/></svg>
+  <svg id="home" viewBox="40 90 840 730" aria-hidden="true"><use href="#fox" x="40" y="90" width="840" height="730"/></svg>
+  <footer>The first Ayaz release isn't out yet. The native launcher, profiles and VR shown here are being merged now. Ayaz is a fork of <a href="https://github.com/CoderDayton/nightcap">Nightcap</a>, Apache 2.0. It isn't affiliated with Roblox Corporation and doesn't distribute the Roblox client.</footer>
+</section>
+</main>
+<script src="fox.js"></script>
+<script src="main.js"></script>
+</body>
+</html>
