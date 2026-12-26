@@ -3867,15 +3867,18 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
     for (std::uint32_t index = 0; index < present_info->swapchainCount;
          ++index) {
       const VkSwapchainKHR presented = present_info->pSwapchains[index];
-      const VkResult swapchain_result = present_info->pResults != nullptr
+      // A failed enqueue or an adapter-side failure need not populate
+      // pResults. Conservatively invalidate every member of that present.
+      const bool completed = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+      const VkResult swapchain_result = completed && present_info->pResults != nullptr
                                             ? present_info->pResults[index]
                                             : result;
       if (swapchain_result == VK_ERROR_DEVICE_LOST) {
         ObserveDeviceResult(HostDispatchForQueue(queue).device, swapchain_result);
       }
-      Retirement().NotePresented(presented,
-                                 present_info->pImageIndices[index]);
-      Retirement().NoteResult(presented, swapchain_result);
+      Retirement().NotePresentResult(presented,
+                                     present_info->pImageIndices[index],
+                                     swapchain_result);
     }
   }
   const VkResult normalized_result = NormalizeSwapchainResult(result);

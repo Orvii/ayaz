@@ -150,6 +150,21 @@ void SwapchainRetirement::NotePresented(VkSwapchainKHR swapchain,
   }
 }
 
+void SwapchainRetirement::NotePresentResult(VkSwapchainKHR swapchain,
+                                             std::uint32_t image_index,
+                                             VkResult result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto found = live_.find(swapchain);
+  if (found == live_.end()) return;
+  Live& live = found->second;
+  if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+    if (image_index < 64) {
+      live.acquired &= ~(std::uint64_t{1} << image_index);
+    }
+  }
+  if (result != VK_SUCCESS) live.stale = true;
+}
+
 void SwapchainRetirement::NoteResult(VkSwapchainKHR swapchain,
                                      VkResult result) {
   if (result != VK_SUBOPTIMAL_KHR && result != VK_ERROR_OUT_OF_DATE_KHR &&

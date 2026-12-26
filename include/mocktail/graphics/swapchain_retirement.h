@@ -96,6 +96,10 @@ class SwapchainRetirement final {
   bool DropReference(VkSwapchainKHR swapchain);
   void NoteAcquired(VkSwapchainKHR swapchain, std::uint32_t image_index);
   void NotePresented(VkSwapchainKHR swapchain, std::uint32_t image_index);
+  // Only a successful present proves this image was released for reuse.
+  // Conservatively invalidate reuse after any other present failure.
+  void NotePresentResult(VkSwapchainKHR swapchain, std::uint32_t image_index,
+                         VkResult result);
   void NoteResult(VkSwapchainKHR swapchain, VkResult result);
   void MarkDeviceLost(VkDevice device);
   void ForgetDevice(VkDevice device);

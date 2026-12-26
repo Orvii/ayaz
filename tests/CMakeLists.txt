@@ -1266,6 +1266,7 @@ mocktail_apply_compile_options(vulkan_object_reuse_test)
 
 add_executable(swapchain_retirement_test
   swapchain_retirement_test.cc
+  swapchain_present_failure_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/swapchain_retirement.cc
 )
 target_include_directories(swapchain_retirement_test PRIVATE
