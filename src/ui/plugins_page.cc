@@ -266,7 +266,7 @@ void OnNewResponse(AdwAlertDialog* dialog, const char* response, gpointer) {
 void OnNewPlugin(GtkButton*, gpointer data) {
   auto* page = static_cast<Page*>(data);
   AdwDialog* dialog = nightcap::ui::NewAlertDialog(
-      "New plugin", "Nightcap writes the TypeScript starter into its own folder.",
+      "New plugin", "Ayaz writes the TypeScript starter into its own folder.",
       "cancel", "Cancel", "create", "Create", ADW_RESPONSE_SUGGESTED, "create");
   auto* form = new NewPlugin{page, adw_entry_row_new(), adw_entry_row_new()};
   g_object_set_data_full(G_OBJECT(dialog), "form", form,

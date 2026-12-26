@@ -1173,7 +1173,7 @@ GtkWidget* BuildBanner(Launcher* launcher) {
   gtk_widget_set_hexpand(words, TRUE);
   gtk_widget_set_valign(words, GTK_ALIGN_CENTER);
   GtkWidget* name = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-  gtk_box_append(GTK_BOX(name), Label("Nightcap", "home-wordmark"));
+  gtk_box_append(GTK_BOX(name), Label("Ayaz", "home-wordmark"));
   launcher->version_slot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_widget_set_valign(launcher->version_slot, GTK_ALIGN_CENTER);
   gtk_box_append(GTK_BOX(name), launcher->version_slot);
@@ -1298,7 +1298,7 @@ void OnClearResponse(AdwAlertDialog*, const char* response, gpointer user_data) 
 void OnClearClicked(GtkButton* button, gpointer user_data) {
   AdwDialog* question = NewAlertDialog(
       "Clear server history?",
-      "Nightcap forgets every server in the list, with the codes of private "
+      "Ayaz forgets every server in the list, with the codes of private "
       "servers.",
       "cancel", "Cancel", "clear", "Clear", ADW_RESPONSE_DESTRUCTIVE, "cancel");
   g_signal_connect(question, "response", G_CALLBACK(OnClearResponse), user_data);
@@ -1584,7 +1584,7 @@ void OnPlayVr(GtkButton* button, gpointer user_data) {
 // Why Play is grayed, or null.
 const char* PlayBlocked(const Launcher& launcher) {
   if (launcher.game_starting) return "Roblox is starting";
-  if (launcher.game_running) return "Nightcap is already running";
+  if (launcher.game_running) return "Ayaz is already running";
   return launcher.updating ? "Roblox is updating" : nullptr;
 }
 

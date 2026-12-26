@@ -808,7 +808,7 @@ int main(int argc, char* argv[]) {
     return EXIT_SUCCESS;
   }
   if (command_line.options.mode == mocktail::runtime::CommandMode::kVersion) {
-    std::cout << "Nightcap "
+    std::cout << "Ayaz "
               << mocktail::runtime::FormatBuildVersion(
                      mocktail::runtime::CurrentSessionBuildInformation())
               << '\n';

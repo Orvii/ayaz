@@ -82,9 +82,9 @@ Status ResolveServerShareLink(std::string_view code, const PostSignedIn& post,
   if (reply && reply->status == 403 && !reply->csrf_token.empty()) {
     reply = post(kResolveUrl, body, reply->csrf_token);
   }
-  if (!reply) return Fail("Nightcap couldn't reach Roblox to open the share link.");
+  if (!reply) return Fail("Ayaz couldn't reach Roblox to open the share link.");
   if (reply->status == 401) {
-    return Fail("Sign in to Roblox in Nightcap to join from a share link.");
+    return Fail("Sign in to Roblox in Ayaz to join from a share link.");
   }
   if (reply->status != 200) {
     return Fail("Roblox didn't open the share link (HTTP " +
@@ -128,7 +128,7 @@ Status ResolveServerShareLink(std::string_view code, const PostSignedIn& post,
 Status ResolveServerShareLink(std::string_view code, std::string* link) {
   std::string cookie = mocktail::runtime::ReadStoredRoblosecurityCookie();
   if (cookie.empty()) {
-    return Fail("Sign in to Roblox in Nightcap to join from a share link.");
+    return Fail("Sign in to Roblox in Ayaz to join from a share link.");
   }
   const Status status = ResolveServerShareLink(
       code,

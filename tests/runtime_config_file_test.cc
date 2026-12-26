@@ -437,7 +437,7 @@ TEST(RuntimeConfigBootstrapTest,
            "startup.\n  output_device: default",
            "# between boots; prefer the exact device name when it is unique.\n"
            "  input_device: default",
-           "# Boolean (default: true): publish Nightcap activity to Discord "
+           "# Boolean (default: true): publish Ayaz activity to Discord "
            "Desktop.\n    # This never signs in to Discord and never reads an "
            "account token.\n    enabled: true",
            "# Boolean (default: true): show the current Roblox experience "
@@ -476,10 +476,10 @@ TEST(RuntimeConfigBootstrapTest,
            "starts with\n  "
            "# APKPure. Supported values: auto, apk-pure.\n  "
            "source: apk-pure",
-           "# String (default: auto): Nightcap's own updates. auto checks "
+           "# String (default: auto): Ayaz's own updates. auto checks "
            "GitHub at\n  # most every 6 hours and an AppImage installs a new "
            "release by itself;\n  # notify only checks; off never asks "
-           "GitHub. A Roblox build that needs\n  # a newer Nightcap still "
+           "GitHub. A Roblox build that needs\n  # a newer Ayaz still "
            "shows the update dialog.\n  nightcap: auto",
        }) {
     EXPECT_NE(defaults.find(documented_setting), std::string::npos)

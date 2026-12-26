@@ -568,7 +568,7 @@ const std::vector<SettingsPage>& SettingsPages() {
            {"Leaving a game",
             {
                 {"window.close_on_leave",
-                 "Close Nightcap",
+                 "Close Ayaz",
                  "Instead of going back to the Roblox home screen. Switching "
                  "games does not count.",
                  SettingKind::kToggle,
@@ -901,7 +901,7 @@ const std::vector<SettingsPage>& SettingsPages() {
                  {}},
                 {"vr.desktop_mirror",
                  "Show on desktop",
-                 "Copy the left eye to the Nightcap window. Off saves a "
+                 "Copy the left eye to the Ayaz window. Off saves a "
                  "little GPU time.",
                  SettingKind::kToggle,
                  {},
@@ -999,7 +999,7 @@ const std::vector<SettingsPage>& SettingsPages() {
             {},
             false,
             "Click one to pick a PNG, right-click it for Roblox's. A new pick "
-            "shows the next time Nightcap starts."},
+            "shows the next time Ayaz starts."},
            {"Launcher",
             {
                 {"launcher.home_background",
@@ -1458,7 +1458,7 @@ const std::vector<SettingsPage>& SettingsPages() {
             {},
             false,
             "Leave the Roblox library empty to run the verified build "
-            "Nightcap downloads."},
+            "Ayaz downloads."},
            {"Launcher",
             {
                 {"launcher.open_game_directly",
@@ -1493,7 +1493,7 @@ const std::vector<SettingsPage>& SettingsPages() {
                  "Servers to remember",
                  "Kept in servers.json in the state folder, with the codes "
                  "of private servers. Off keeps none and empties the list "
-                 "when Nightcap next starts.",
+                 "when Ayaz next starts.",
                  SettingKind::kNumber,
                  {},
                  "20",
@@ -1513,7 +1513,7 @@ const std::vector<SettingsPage>& SettingsPages() {
                 {"roblox_links",
                  "Open Roblox links",
                  "Play buttons and server links on the Roblox website open "
-                 "Nightcap. Off gives them back to the desktop's default.",
+                 "Ayaz. Off gives them back to the desktop's default.",
                  SettingKind::kLinkHandler,
                  {},
                  "",
