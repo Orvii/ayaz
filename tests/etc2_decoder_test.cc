@@ -94,6 +94,35 @@ TEST(Etc2DecoderTest, DecodesIndividualMode) {
   ExpectRgba(texels, 4, 2, 0, {2, 2, 2, 255});
 }
 
+TEST(Etc2DecoderTest, SaturatesOpaquePalettesForEveryTableAndOrientation) {
+  constexpr int modifiers[8][4] = {
+      {2, 8, -2, -8}, {5, 17, -5, -17}, {9, 29, -9, -29}, {13, 42, -13, -42},
+      {18, 60, -18, -60}, {24, 80, -24, -80}, {33, 106, -33, -106},
+      {47, 183, -47, -183}};
+  for (int table = 0; table < 8; ++table) {
+    for (int flip = 0; flip < 2; ++flip) {
+      for (int index = 0; index < 4; ++index) {
+        const auto control = static_cast<std::uint8_t>(
+            (table << 5) | ((7 - table) << 2) | flip);
+        const std::uint8_t high = (index & 2) ? 255 : 0;
+        const std::uint8_t low = (index & 1) ? 255 : 0;
+        const auto pixels = Decode(EtcFormat::kEtc2Rgb8,
+            {0x0f, 0x78, 0xf0, control, high, high, low, low}, 4, 4);
+        for (int y = 0; y < 4; ++y) {
+          for (int x = 0; x < 4; ++x) {
+            const bool second = (flip ? y : x) >= 2;
+            const int d = modifiers[second ? 7 - table : table][index];
+            ExpectRgba(pixels, 4, x, y,
+                       {std::clamp((second ? 255 : 0) + d, 0, 255),
+                        std::clamp((second ? 136 : 119) + d, 0, 255),
+                        std::clamp((second ? 0 : 255) + d, 0, 255), 255});
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(Etc2DecoderTest, DecodesDifferentialMode) {
   // R/G/B = 16 with delta +1: base colours 132 and 140, modifier +2.
   const Block8 block = {0x81, 0x81, 0x81, 0x02, 0x00, 0x00, 0x00, 0x00};
