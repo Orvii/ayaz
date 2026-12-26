@@ -2621,12 +2621,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
 
   const VkDeviceCreateInfo without_wave32 = host_info;
   mocktail::graphics::TextureWave32Request wave32_request;
-  const char* gpu_decode = std::getenv("MOCKTAIL_ETC2_GPU_DECODE");
-  const bool wave32_requested = etc2_emulated &&
-      !vr_handled &&
+  const auto gpu_decode_policy = mocktail::graphics::SelectEtc2GpuDecodePolicy(
+      properties, std::getenv("MOCKTAIL_ETC2_GPU_DECODE"));
+  const bool gpu_decode_allowed =
+      etc2_emulated && gpu_decode_policy ==
+                           mocktail::graphics::Etc2GpuDecodePolicy::kEnabled;
+  const bool wave32_requested = gpu_decode_allowed && !vr_handled &&
       mocktail::graphics::TextureWave32Requested(
-          std::getenv("AYAZ_ETC2_WAVE_SIZE")) &&
-      !(gpu_decode && std::strcmp(gpu_decode, "0") == 0);
+          std::getenv("AYAZ_ETC2_WAVE_SIZE"));
   bool decode_wave32 = wave32_requested && wave32_request.Prepare(
       host_info, physical_device, instance_api, properties.apiVersion,
       reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
@@ -2640,6 +2642,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   auto make_device_key = [&] {
     auto key = mocktail::graphics::VulkanDeviceKey(physical_device, host_info);
     key.push_back(decode_wave32 ? '\1' : '\0');
+    // Do not reuse a parked GPU decoder after switching to CPU decode.
+    key.push_back(gpu_decode_allowed ? '\1' : '\0');
     return key;
   };
 
@@ -2835,7 +2839,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
       host_get_queue(*device, graphics_family, 0, &decode_queue);
     }
     State().etc2.SetEncoderBuildWait(std::chrono::milliseconds(200));
-    State().etc2.EnableGpuDecode(*device, decode_queue, graphics_family);
+    State().etc2.EnableGpuDecode(*device, decode_queue, graphics_family,
+                                  gpu_decode_policy);
   }
 
   const bool registered =

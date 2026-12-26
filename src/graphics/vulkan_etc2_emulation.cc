@@ -6374,8 +6374,9 @@ void EndEncoder(HostDevice& dev, bool passed) {
 
 }
 
-bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
-                                          std::uint32_t queue_family) {
+bool VulkanEtc2Emulation::EnableGpuDecode(
+    VkDevice device, VkQueue queue, std::uint32_t queue_family,
+    Etc2GpuDecodePolicy policy) {
   HostDevice* dev = state_->FindMutable(device);
   if (dev == nullptr || !dev->emulated || queue == VK_NULL_HANDLE) {
     return false;
@@ -6390,9 +6391,15 @@ bool VulkanEtc2Emulation::EnableGpuDecode(VkDevice device, VkQueue queue,
     premake_staging(true);
     return true;
   };
-  if (GpuDecodeDisabledByEnvironment()) {
+  if (policy == Etc2GpuDecodePolicy::kDisabledByEnvironment ||
+      GpuDecodeDisabledByEnvironment()) {
     std::fprintf(stderr,
                  "  [vulkan] ETC2 GPU decode off (MOCKTAIL_ETC2_GPU_DECODE=0)\n");
+    return false;
+  }
+  if (policy == Etc2GpuDecodePolicy::kHaswellCpuFallback) {
+    std::fprintf(stderr, "  [vulkan] ETC2 GPU decode off on Haswell; "
+                         "decoding on the CPU (#28)\n");
     return false;
   }
   if (dev->copy_buffer == nullptr || dev->create_command_pool == nullptr ||
