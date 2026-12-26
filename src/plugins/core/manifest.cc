@@ -150,7 +150,7 @@ bool ParseHotkey(const nlohmann::json& value, Hotkey* out, std::string* error) {
         return false;
       }
       if (number == 11) {
-        *error = "the panel's hotkey can't use F11, Nightcap's fullscreen key";
+        *error = "the panel's hotkey can't use F11, Ayaz's fullscreen key";
         return false;
       }
       hotkey.function_key = number;

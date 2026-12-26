@@ -87,6 +87,9 @@ class WindowPointerCaptureOwner final {
   // is none, and capturing there freezes the cursor over Roblox's own UI.
   // Starts false: the app surface is what the client shows first.
   void SetGameSessionActive(bool active);
+  // In VR the controllers aim and the desktop window only mirrors the left
+  // eye, so neither Roblox's mouse lock nor RMB drag may trap the pointer.
+  void SetVrActive(bool active);
   // Shift can enable Roblox's persistent mouse lock while a transient RMB
   // camera drag is active. Refresh the native state after dispatching that
   // key so the subsequent RMB release preserves the intentional lock.
@@ -145,6 +148,9 @@ class WindowPointerCaptureOwner final {
   static constexpr std::uint64_t kNativeUnlockMs = 250;
   static constexpr std::uint64_t kPositionLockFrames = 10;
   static constexpr std::uint64_t kPositionLockMs = 150;
+  // A camera drag stays captured this long after the release, so a flick that
+  // ends mid-motion does not throw the cursor across the window.
+  static constexpr std::uint64_t kRightDragReleaseHoldMs = 50;
 
   std::uint64_t PresentedFrames() const;
   std::uint64_t NowMs() const;
@@ -163,8 +169,12 @@ class WindowPointerCaptureOwner final {
   bool focused_ = true;
   bool right_button_held_ = false;
   bool right_drag_panning_ = false;
+  bool right_drag_capturing_ = false;
+  bool right_release_hold_ = false;
+  std::uint64_t right_release_ms_ = 0;
   // Written by the experience composition, read on the SDL thread.
   std::atomic<bool> game_session_active_{false};
+  std::atomic<bool> vr_active_{false};
   bool capture_release_motion_pending_ = false;
   std::uint64_t capture_release_ms_ = 0;
   bool native_unlock_pending_ = false;
@@ -222,6 +232,7 @@ class SdlPointerCaptureBackend final : public PointerCaptureBackend {
   float capture_anchor_y_ = 0.0f;
   std::optional<PointerPosition> press_anchor_;
   bool relative_mode_ = false;
+  bool center_wait_spent_ = false;
   bool pointer_centered_ = false;
   bool capture_anchor_valid_ = false;
   bool anchor_centered_ = false;

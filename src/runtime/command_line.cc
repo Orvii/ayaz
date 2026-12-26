@@ -8,6 +8,7 @@
 
 #include "compat/guest_abi.h"
 #include "runtime/roblox_launch_uri.h"
+#include "runtime/roblox_share_link.h"
 
 namespace mocktail {
 namespace runtime {
@@ -57,9 +58,42 @@ bool HasRobloxScheme(std::string_view argument) {
   return scheme == "roblox" || scheme == "roblox-player";
 }
 
+bool ParseLaunchLink(const std::string& argument,
+                     const ShareLinkResolver& resolve_share_link,
+                     RobloxExperienceLaunchRequest* request,
+                     std::string* error) {
+  std::string resolved;
+  std::string_view link = argument;
+  if (const auto code = nightcap::share_links::ServerShareLinkCode(argument)) {
+    const Status resolve_status = resolve_share_link(*code, &resolved);
+    if (!resolve_status.ok()) {
+      *error = "cannot open Roblox share link: " + resolve_status.message();
+      return false;
+    }
+    link = resolved;
+  }
+  const Status status = ParseRobloxLaunchUri(link, request);
+  // The resolved link carries the private server's code.
+  SecureErase(resolved.data(), resolved.size());
+  if (!status.ok()) {
+    *error = "invalid Roblox launch URI: " + status.message();
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 CommandLineParseResult ParseCommandLine(int argc, const char* const argv[]) {
+  return ParseCommandLine(
+      argc, argv, [](std::string_view code, std::string* link) {
+        return nightcap::share_links::ResolveServerShareLink(code, link);
+      });
+}
+
+CommandLineParseResult ParseCommandLine(
+    int argc, const char* const argv[],
+    const ShareLinkResolver& resolve_share_link) {
   CommandLineParseResult result;
   if (argc > 0 && argv != nullptr && argv[0] != nullptr && argv[0][0] != '\0') {
     result.options.program_name = argv[0];
@@ -86,6 +120,10 @@ CommandLineParseResult ParseCommandLine(int argc, const char* const argv[]) {
       }
     } else if (argument == "--settings") {
       result.options.mode = CommandMode::kSettings;
+    } else if (argument == "--show-location") {
+      result.options.mode = CommandMode::kShowLocation;
+    } else if (argument == "--play") {
+      result.options.play = true;
     } else if (argument == "--headless") {
       result.options.window_mode = WindowMode::kHeadless;
     } else if (argument == "--windowed") {
@@ -95,6 +133,8 @@ CommandLineParseResult ParseCommandLine(int argc, const char* const argv[]) {
                            &result.options.graphics_backend, &result.error)) {
         return result;
       }
+    } else if (argument == "--vr" || argument == "-vr" || argument == "--no-vr") {
+      result.options.vr_enabled = argument != "--no-vr";
     } else if (argument == "--allow-unverified-build") {
       result.options.allow_unverified_build = true;
     } else if (argument == "--force-run-latest") {
@@ -116,11 +156,11 @@ CommandLineParseResult ParseCommandLine(int argc, const char* const argv[]) {
         return result;
       }
       RobloxExperienceLaunchRequest launch_request;
-      const Status launch_status = ParseRobloxLaunchUri(
-          result.options.raw_launch_argument, &launch_request);
-      if (!launch_status.ok()) {
+      if (!ParseLaunchLink(result.options.raw_launch_argument,
+                           resolve_share_link, &launch_request,
+                           &result.error)) {
         result.options.raw_launch_argument.clear();
-        result.error = "invalid Roblox launch URI: " + launch_status.message();
+        result.launch_link_rejected = true;
         return result;
       }
       result.options.launch_request_json = launch_request.canonical_json;
@@ -147,14 +187,14 @@ CommandLineParseResult ParseCommandLine(int argc, const char* const argv[]) {
       result.options.launch_argument_index = index;
     } else if (!argument.empty() && argument.front() != '-' &&
                result.options.launch_request_json.empty()) {
+      if (!HasRobloxScheme(argument)) {
+        result.error = "unknown argument";
+        return result;
+      }
       RobloxExperienceLaunchRequest launch_request;
-      const Status launch_status =
-          ParseRobloxLaunchUri(argument, &launch_request);
-      if (!launch_status.ok()) {
-        result.error = HasRobloxScheme(argument)
-                           ? "invalid Roblox launch URI: " +
-                                 launch_status.message()
-                           : "unknown argument";
+      if (!ParseLaunchLink(argument, resolve_share_link, &launch_request,
+                           &result.error)) {
+        result.launch_link_rejected = true;
         return result;
       }
       result.options.raw_launch_argument = argument;
@@ -171,10 +211,15 @@ CommandLineParseResult ParseCommandLine(int argc, const char* const argv[]) {
     result.error = "--settings must be used on its own";
     return result;
   }
+  if (result.options.mode == CommandMode::kShowLocation && argc != 2) {
+    result.error = "--show-location must be used on its own";
+    return result;
+  }
   if (result.options.force_run_latest &&
       (!result.options.roblox_library_path.empty() ||
        result.options.window_mode != WindowMode::kUnspecified ||
        !result.options.graphics_backend.empty() ||
+       result.options.vr_enabled.has_value() ||
        result.options.allow_unverified_build ||
        !result.options.launch_request_json.empty())) {
     result.error = "--force-run-latest must be used on its own";
@@ -201,6 +246,11 @@ void ScrubCommandLineLaunchArguments(CommandLineOptions* options, int argc,
 
 bool ApplyCommandLineEnvironment(const CommandLineOptions& options,
                                  std::string* error) {
+  if (options.vr_enabled.has_value() &&
+      !SetEnvironment("MOCKTAIL_VR_ENABLED", *options.vr_enabled ? "1" : "0",
+                      error)) {
+    return false;
+  }
   if (!options.roblox_library_path.empty() &&
       !SetEnvironment("ROBLOX_LIB_PATH", options.roblox_library_path, error)) {
     return false;
@@ -246,6 +296,9 @@ std::string CommandLineUsage(const std::string& program_name) {
       << compat::kGuestAbi << " libroblox.so\n"
       << "  --headless               Run without creating an SDL window\n"
       << "  --windowed               Force windowed startup (default)\n"
+      << "  -vr / --vr / --no-vr     Launch Roblox via OpenXR (WiVRn) or "
+         "disable vr.enabled\n"
+      << "                          VR builds enable VR by default; use --no-vr to opt out.\n"
       << "  --graphics <backend>     direct-vulkan | opengl | system | "
          "angle-vulkan (default: direct-vulkan)\n"
       << "  --allow-unverified-build Run a known but unverified Build-ID "
@@ -256,7 +309,10 @@ std::string CommandLineUsage(const std::string& program_name) {
          "website link\n"
       << "  --profile <file>         Write a Chrome trace of Vulkan adapter "
          "work for ui.perfetto.dev\n"
-      << "  --settings               Open the settings window\n"
+      << "  --settings               Open the launcher on its settings\n"
+      << "  --show-location          Show the server location in the running "
+         "game again\n"
+      << "  --play                   Start the game without the launcher\n"
       << "  --version                Show the version and exit\n"
       << "  --help, -h               Show this help\n\n"
       << "Auth:\n"

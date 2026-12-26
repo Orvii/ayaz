@@ -292,6 +292,27 @@ TEST(Etc2DecoderTest, TextureWorkerCapsRespectAffinityAndPhysicalCores) {
   EXPECT_EQ(DetectTextureWorkers("unknown"), DetectTextureWorkers("auto"));
 }
 
+TEST(Etc2DecoderTest, PressureFeedbackIsBoundedAndHysteretic) {
+  EXPECT_EQ(CpuPressurePercent("some avg10=27.39 avg60=4.00 total=1"), 27);
+  EXPECT_EQ(CpuPressurePercent("some avg10=0.00 avg60=0.00 total=0"), 0);
+  EXPECT_EQ(CpuPressurePercent("full avg10=90.00"), -1);
+  EXPECT_EQ(CpuPressurePercent("some avg10=broken"), -1);
+  EXPECT_EQ(CpuPressurePercent("some avg10=101.00"), -1);
+  EXPECT_EQ(CpuPressurePercent("some avg10=1x"), -1);
+  EXPECT_EQ(CpuPressurePercent("some avg10=1.bad"), -1);
+  TexturePressureBudget budget;
+  EXPECT_EQ(budget.Update(5, 30), 5u);
+  EXPECT_EQ(budget.Update(5, 30), 4u);
+  EXPECT_EQ(budget.Update(5, 15), 4u);
+  EXPECT_EQ(budget.Update(5, 0), 4u);
+  EXPECT_EQ(budget.Update(5, 0), 4u);
+  EXPECT_EQ(budget.Update(5, 0), 5u);
+  for (int i = 0; i < 30; ++i) EXPECT_GE(budget.Update(2, 90), 1u);
+  EXPECT_EQ(budget.Update(2, 90), 1u);
+  EXPECT_EQ(budget.Update(2, -1), 2u);
+  EXPECT_EQ(budget.Update(1, 100), 1u);
+}
+
 void ExpectBatchLikeSerial(std::size_t kJobs, std::uint32_t kWidth,
                            std::uint32_t kHeight) {
   std::vector<std::vector<std::uint8_t>> sources;

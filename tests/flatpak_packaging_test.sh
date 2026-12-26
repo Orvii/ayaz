@@ -41,6 +41,10 @@ required_permissions = {
     "--socket=pulseaudio",
     "--device=dri",
     "--filesystem=xdg-run/discord-ipc-0:rw",
+    # Flathub WiVRn is the only OpenXR runtime the sandbox can load.
+    "--filesystem=xdg-run/wivrn:ro",
+    "--filesystem=xdg-data/flatpak/app/io.github.wivrn.wivrn:ro",
+    "--filesystem=/var/lib/flatpak/app/io.github.wivrn.wivrn:ro",
 }
 assert required_permissions <= finish_args
 # X11 is only a fallback; Wayland sessions get no X11 socket.
@@ -102,6 +106,7 @@ assert project_sources == [
 mocktail_options = set(modules["mocktail"]["config-opts"])
 assert "-DBUILD_TESTING=OFF" in mocktail_options
 assert "-DMOCKTAIL_BUILD_FREEBSD_SOCKET_HELPER=OFF" in mocktail_options
+assert "-DMOCKTAIL_ENABLE_VR=ON" in mocktail_options
 assert "-DCMAKE_INSTALL_LIBDIR=lib" in mocktail_options
 assert (
     "-DMOCKTAIL_DEFAULT_COMPATIBILITY_MANIFEST="
@@ -214,30 +219,44 @@ grep -Fq -- '--no-install' <<<"${dry_run}" ||
   Fail 'make flatpak-build installs the Flatpak'
 
 mkdir -p -- "${TEMP_DIR}/repo/objects"
-printf 'bundle\n' >"${TEMP_DIR}/Nightcap-x86_64.flatpak"
-printf 'public-key\n' >"${TEMP_DIR}/nightcap-flatpak.gpg"
+printf 'bundle\n' >"${TEMP_DIR}/Ayaz-x86_64.flatpak"
+printf 'public-key\n' >"${TEMP_DIR}/ayaz-flatpak.gpg"
 "${PAGES_HELPER}" \
   "${TEMP_DIR}/repo" \
-  "${TEMP_DIR}/Nightcap-x86_64.flatpak" \
-  "${TEMP_DIR}/nightcap-flatpak.gpg" \
+  "${TEMP_DIR}/Ayaz-x86_64.flatpak" \
+  "${TEMP_DIR}/ayaz-flatpak.gpg" \
   "${TEMP_DIR}/public"
-grep -Fq 'Url=https://coderdayton.github.io/nightcap/repo/' \
-  "${TEMP_DIR}/public/nightcap.flatpakrepo" ||
+grep -Fq 'Url=https://orvii.github.io/ayaz/repo/' \
+  "${TEMP_DIR}/public/ayaz.flatpakrepo" ||
   Fail 'published Flatpak repository URL is incorrect'
 grep -Fq 'Name=io.github.Orvii.Ayaz' \
-  "${TEMP_DIR}/public/nightcap.flatpakref" ||
+  "${TEMP_DIR}/public/ayaz.flatpakref" ||
   Fail 'published Flatpak ref has the wrong application ID'
-grep -Fq 'GPGKey=' "${TEMP_DIR}/public/nightcap.flatpakref" ||
+grep -Fq 'GPGKey=' "${TEMP_DIR}/public/ayaz.flatpakref" ||
   Fail 'published Flatpak ref is not pinned to the signing key'
-grep -Fxq 'Branch=stable' "${TEMP_DIR}/public/nightcap.flatpakref" ||
+grep -Fxq 'Branch=stable' "${TEMP_DIR}/public/ayaz.flatpakref" ||
   Fail 'the main Flatpak ref does not install the stable branch'
-grep -Fxq 'Branch=nightly' "${TEMP_DIR}/public/nightcap-nightly.flatpakref" ||
+grep -Fxq 'Branch=nightly' "${TEMP_DIR}/public/ayaz-nightly.flatpakref" ||
   Fail 'the nightly Flatpak ref does not install the nightly branch'
-grep -Fq 'GPGKey=' "${TEMP_DIR}/public/nightcap-nightly.flatpakref" ||
+grep -Fq 'GPGKey=' "${TEMP_DIR}/public/ayaz-nightly.flatpakref" ||
   Fail 'the nightly Flatpak ref is not pinned to the signing key'
-grep -Fq 'flatpak install --user' "${TEMP_DIR}/public/index.html" ||
-  Fail 'Pages landing page has no direct installation command'
-[[ -f "${TEMP_DIR}/public/Nightcap-x86_64.flatpak" &&
+grep -Fq '"https://orvii.github.io/ayaz/join.html"' \
+  "${ROOT}/include/runtime/discord_rpc.h" ||
+  Fail 'server links do not open the join page on the Ayaz site'
+# Offline: adding the remote's files to the site must keep its own pages.
+mkdir -p -- "${TEMP_DIR}/site"
+for page in index.html join.html; do
+  printf 'site %s\n' "${page}" >"${TEMP_DIR}/site/${page}"
+done
+cp -a -- "${TEMP_DIR}/public/." "${TEMP_DIR}/site/"
+for page in index.html join.html; do
+  grep -Fxq "site ${page}" "${TEMP_DIR}/site/${page}" ||
+    Fail "the Flatpak remote files overwrite the site's ${page}"
+done
+grep -Fq 'https://orvii.github.io/ayaz/join.html' \
+  "${ROOT}/.github/workflows/release.yml" ||
+  Fail 'the release workflow does not check the published join page'
+[[ -f "${TEMP_DIR}/public/Ayaz-x86_64.flatpak" &&
    -f "${TEMP_DIR}/public/.nojekyll" ]] ||
   Fail 'Pages output is missing the bundle or the .nojekyll marker'
 

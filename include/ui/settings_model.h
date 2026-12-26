@@ -39,12 +39,12 @@ enum class SettingKind {
   kCache,
   // This Nightcap's version and the newest release, with Check or Update.
   kNightcapRelease,
-  // Installs a sky pack into the asset overlay, or removes it.
-  kSky,
   // Picks the font that replaces Roblox's, or goes back to Roblox's.
   kFont,
   kCursor,
   kSound,
+  // On when the desktop's default apps send Roblox links to Nightcap.
+  kLinkHandler,
 };
 
 struct SettingChoice {
@@ -70,6 +70,8 @@ struct Setting {
   // What a kNumber row shows in place of 0, when 0 turns the setting off.
   std::string_view zero_label = {};
   bool live = false;
+  // Changes only this window, which applies it on save, Roblox running or not.
+  bool applies_here = false;
   // A kToggle that asks before it is turned off. Empty for no question.
   std::string_view confirm_off_title = {};
   std::string_view confirm_off_body = {};
@@ -128,28 +130,6 @@ bool ToggleState(const Setting& setting, std::string_view value);
 std::string PresentModeDefaultLabel(std::string_view vsync,
                                     std::string_view frame_rate_limit);
 
-// What the Fleasion switch's badge shows. Only Proxy routing ("env") can be
-// checked from here.
-enum class FleasionState {
-  kOff,
-  kRunning,
-  kNotRunning,
-  kNeedsSober,
-  kNotChecked,
-};
-
-// `mode` is "env" or "hosts"; anything else, like Fleasion being off, is kOff.
-// `proxy_reachable` is what a connect to Fleasion's proxy port found.
-// `sober_missing` is true only when Sober is known not to be installed.
-FleasionState GetFleasionState(bool enabled, std::string_view mode,
-                               bool proxy_reachable, bool sober_missing = false);
-
-// "Running", "Not running", "Needs Sober" or "Not checked". Empty for kOff.
-std::string FleasionBadge(FleasionState state);
-
-// The badge's tooltip. Empty for kOff.
-std::string FleasionStatus(FleasionState state, int port);
-
 enum class FrameRateMode {
   kRoblox,
   kDisplay,
@@ -166,14 +146,18 @@ struct FrameRate {
 inline constexpr int kDefaultCustomFrameRate = 120;
 inline constexpr int kMaximumCustomFrameRate = 9999;
 
-// The file's value for what a number row holds.
-std::string NumberValue(double number);
+// The file's value for what a number row holds, rounded to its step.
+std::string NumberValue(double number, double step = 1);
 
 // Reads graphics.frame_rate_limit. Empty, "-1", and anything that is not a
 // limit mean Roblox's own setting decides.
 FrameRate ParseFrameRate(std::string_view value);
 // The file's value for `rate`. Empty means the key is left unset.
 std::string FrameRateValue(const FrameRate& rate);
+
+FrameRate FrameRateSettingState(const Setting& setting, std::string_view value);
+std::string FrameRateSettingValue(const Setting& setting,
+                                  const FrameRate& rate);
 
 // The config file as the window edits it. Every change is saved at once.
 class SettingsDocument {
@@ -204,8 +188,7 @@ class SettingsDocument {
 
   // False while an `enabled` switch of a block `key` is in, such as
   // integrations.discord_rpc.enabled, is off. The switch itself stays active.
-  // An empty fixed proxy is inactive while the system proxy is on, and the
-  // Fleasion port while Fleasion routes through the hosts file.
+  // An empty fixed proxy is inactive while the system proxy is on.
   bool IsActive(std::string_view key) const;
 
   std::string DefaultChoiceLabel(const Setting& setting) const;

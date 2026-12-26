@@ -13,11 +13,15 @@
 #include <tuple>
 
 #include "window/host_surface_commit_gate.h"
+#include "window/wayland_commit_wait.h"
 
 namespace mocktail {
 namespace window {
 
 namespace {
+
+// Ends when the queued frames do. 250 ms was too short for four 66 ms frames.
+constexpr std::chrono::milliseconds kCenterWarpWait{500};
 
 // ClearQuery may be called by teardown reached from the native query itself.
 // Such a call owns the in-flight marker and must not wait for its own stack to
@@ -151,7 +155,7 @@ void WindowPointerCaptureOwner::ClearQuery() {
 }
 
 bool WindowPointerCaptureOwner::Pump(bool text_input_active) {
-  if (!focused_) {
+  if (!focused_ || vr_active_) {
     desktop_shows_roblox_cursor_.store(false, std::memory_order_relaxed);
     return Apply(false, CursorShape::kArrow, nullptr, false, false);
   }
@@ -209,11 +213,17 @@ bool WindowPointerCaptureOwner::Pump(bool text_input_active) {
   }
   const bool roblox_pans = !query_ok || !mouse_lock.reports_current_position ||
                            mouse_lock.current_position;
-  const bool right_drag_active = right_button_held_ && game_session_active_ &&
+  if (right_release_hold_ &&
+      (right_button_held_ || NowMs() - right_release_ms_ >= kRightDragReleaseHoldMs)) {
+    right_release_hold_ = false;
+  }
+  const bool right_drag_active = (right_button_held_ || right_release_hold_) &&
+                                 game_session_active_ &&
                                  (roblox_pans || right_drag_panning_);
   right_drag_panning_ =
       right_drag_active && !text_input_active &&
       (right_drag_panning_ || (query_ok && mouse_lock.current_position));
+  right_drag_capturing_ = right_drag_active && !text_input_active;
   // Roblox can keep Shift Lock active while chat has text focus. Honor that
   // native lock so camera motion stays relative and cannot leave the window.
   // Text editing only suppresses the host's fallback RMB camera capture.
@@ -318,6 +328,10 @@ bool WindowPointerCaptureOwner::OnRightButton(
   const bool anchor =
       pressed && backend_ != nullptr && !right_button_held_ && !captured_;
   if (anchor) backend_->SetPressAnchor(position);
+  if (!pressed && right_button_held_ && right_drag_capturing_) {
+    right_release_hold_ = true;
+    right_release_ms_ = NowMs();
+  }
   right_button_held_ = pressed;
   const bool applied = Pump(text_input_active);
   if (anchor) backend_->SetPressAnchor(std::nullopt);
@@ -326,6 +340,10 @@ bool WindowPointerCaptureOwner::OnRightButton(
 
 void WindowPointerCaptureOwner::SetGameSessionActive(bool active) {
   game_session_active_ = active;
+}
+
+void WindowPointerCaptureOwner::SetVrActive(bool active) {
+  vr_active_ = active;
 }
 
 bool WindowPointerCaptureOwner::OnShiftKeyPressed(bool text_input_active) {
@@ -342,6 +360,7 @@ bool WindowPointerCaptureOwner::OnFocusLost() {
   focused_ = false;
   desktop_shows_roblox_cursor_.store(false, std::memory_order_relaxed);
   right_button_held_ = false;
+  right_release_hold_ = false;
   position_lock_pending_ = false;
   position_lock_active_ = false;
   // The pointer now belongs to whichever window took focus.
@@ -353,6 +372,7 @@ bool WindowPointerCaptureOwner::Shutdown() {
   focused_ = false;
   desktop_shows_roblox_cursor_.store(false, std::memory_order_relaxed);
   right_button_held_ = false;
+  right_release_hold_ = false;
   position_lock_pending_ = false;
   position_lock_active_ = false;
   return Apply(false, CursorShape::kArrow);
@@ -480,13 +500,32 @@ bool SdlPointerCaptureBackend::Apply(bool relative_mode, CursorShape cursor,
     return false;
   }
 
+  // Only for centering: any other warp goes where the locked pointer already is.
+  const bool wait_to_center = relative_mode && center_pointer &&
+                              !pointer_centered_ && !center_wait_spent_ &&
+                              ShowsCursorWhileCaptured() &&
+                              NightcapRunsOnNiri();
+  const auto wait_deadline = std::chrono::steady_clock::now() + kCenterWarpWait;
   // Leaving relative mode makes SDL warp the pointer, which commits the
   // window surface on Wayland compositors without wp_pointer_warp_v1.
   HostSurfaceCommitGate::MainThreadScope commit_scope(
-      ProcessHostSurfaceCommitGate());
+      ProcessHostSurfaceCommitGate(),
+      wait_to_center ? kCenterWarpWait
+                     : HostSurfaceCommitGate::kMainThreadWait);
   // Read whenever relative mode or the cursor changes, so it is set first.
   SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_CURSOR_VISIBLE,
               relative_mode && cursor != CursorShape::kHidden ? "1" : "0");
+  if (wait_to_center) {
+    // A refused lock is retried on every pump; those retries must not wait.
+    center_wait_spent_ = true;
+    if (commit_scope.owns_lock()) {
+      NightcapWaitForSurfaceCommits(
+          window, std::chrono::duration_cast<std::chrono::milliseconds>(
+                      wait_deadline - std::chrono::steady_clock::now()));
+    } else {
+      std::fprintf(stderr, "[cursor] centering without waiting: present stuck\n");
+    }
+  }
   if (relative_mode && !relative_mode_) {
     // The press point, not the current state: later motion in the same event
     // batch has already moved SDL's pointer.
@@ -573,7 +612,9 @@ bool SdlPointerCaptureBackend::Apply(bool relative_mode, CursorShape cursor,
     SDL_PushEvent(&motion);
   }
   relative_mode_ = relative_mode;
-  if (!relative_mode_) {
+  if (relative_mode_) {
+    center_wait_spent_ = false;
+  } else {
     capture_anchor_valid_ = false;
   }
   if (cursor == CursorShape::kHidden) {

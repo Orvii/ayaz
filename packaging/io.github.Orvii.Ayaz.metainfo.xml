@@ -56,6 +56,46 @@
     <binary>mocktail</binary>
   </provides>
   <releases>
+    <release version="0.7.3" date="2026-12-24">
+      <description>
+        <ul>
+          <li>Roblox starts sooner, and the launcher stays open while you play.</li>
+          <li>Copy a link to a server for friends, and join from private server share links.</li>
+          <li>The server location can show the country's flag.</li>
+          <li>Fixes for launcher crashes, a stuck arrow key and interrupted Roblox updates.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.7.2" date="2026-12-22">
+      <description>
+        <ul>
+          <li>Runs Roblox 2.750, and automatic updates now install without clicking Update.</li>
+          <li>Rejoin joins another server if the one you left has shut down.</li>
+          <li>Smoother frame pacing with vsync off, and faster texture loading.</li>
+          <li>Signing in no longer freezes the window or fails after starting signed out.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.7.1" date="2026-12-20">
+      <description>
+        <ul>
+          <li>Show Server Location brings the location popup back during a game.</li>
+          <li>Roblox gets its desktop tuning, and fewer stalls from networking and logging.</li>
+          <li>The launcher no longer crashes on some Intel and labwc setups.</li>
+          <li>Protection against tampering with the game while it runs.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.7.0" date="2026-12-18">
+      <description>
+        <ul>
+          <li>Every package includes experimental VR, with a VR settings page and a Play VR button.</li>
+          <li>A new launcher Home with quick settings, your last servers and joining by link or place ID.</li>
+          <li>The server overlay shows the server's location, ping and FPS again.</li>
+          <li>Fewer texture stutters, and fixes for voice chat, the mic and game sound.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-12-08">
       <description>
         <ul>

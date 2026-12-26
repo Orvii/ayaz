@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <gtest/gtest.h>
 #include <vulkan/vulkan.h>
+#include "mocktail/graphics/texture_wave32.h"
 
 #include <cstdint>
 #include <string>
@@ -25,6 +26,7 @@ struct VulkanTestDevice {
   bool bc_textures = false;
   // The device was created with timelineSemaphore.
   bool timeline = false;
+  bool decode_wave32 = false;
 
   template <typename T>
   T Instance(const char* proc) const {
@@ -68,7 +70,7 @@ inline VkInstance CreateTestInstance(PFN_vkGetInstanceProcAddr* get) {
   return instance;
 }
 
-inline std::vector<VulkanTestDevice> OpenTestDevices() {
+inline std::vector<VulkanTestDevice> OpenTestDevices(bool request_wave32 = false) {
   std::vector<VulkanTestDevice> devices;
   VulkanTestDevice base;
   base.instance = CreateTestInstance(&base.get_instance_proc_addr);
@@ -139,8 +141,21 @@ inline std::vector<VulkanTestDevice> OpenTestDevices() {
     device_info.queueCreateInfoCount = 1;
     device_info.pQueueCreateInfos = &queue_info;
     device_info.pEnabledFeatures = &features;
-    if (vk.Instance<PFN_vkCreateDevice>("vkCreateDevice")(
-            candidate, &device_info, nullptr, &vk.device) != VK_SUCCESS) {
+    const auto original_info = device_info;
+    mocktail::graphics::TextureWave32Request wave32;
+    vk.decode_wave32 = request_wave32 && wave32.Prepare(
+        device_info, candidate, VK_API_VERSION_1_2, properties.apiVersion,
+        vk.Instance<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2"),
+        vk.Instance<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2"),
+        vk.Instance<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties"));
+    const auto create_device = vk.Instance<PFN_vkCreateDevice>("vkCreateDevice");
+    auto result = create_device(candidate, &device_info, nullptr, &vk.device);
+    if (vk.decode_wave32 && wave32.injected() &&
+        mocktail::graphics::CanRetryWithoutTextureWave32(result)) {
+      vk.decode_wave32 = false;
+      result = create_device(candidate, &original_info, nullptr, &vk.device);
+    }
+    if (result != VK_SUCCESS) {
       continue;
     }
     vk.get_device_proc_addr =

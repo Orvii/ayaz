@@ -4,6 +4,8 @@
 
 extern "C" mocktail::profile::Tracker* mocktail_host_profile_v1();
 
+#include "compat/bionic_pthread_key_runtime.h"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -580,6 +582,27 @@ TEST_F(JniVmTest, DiscardedTemporaryVmKeepsOriginalUsable) {
     EXPECT_EQ(java_vm->DetachCurrentThread(), JNI_OK);
   });
   worker.join();
+}
+
+TEST_F(JniVmTest, DetachFromAThreadKeyDestructorReleasesLocalReferences) {
+  static JavaVM* java_vm;
+  java_vm = vm_->GetJavaVM();
+  static jint detach_result;
+  detach_result = JNI_ERR;
+  pthread_key_t key{};
+  ASSERT_EQ(mocktail_bionic_pthread_key_create(
+                &key, [](void*) { detach_result = java_vm->DetachCurrentThread(); }),
+            0);
+  std::thread worker([key] {
+    // Set before the first local reference, so it is destroyed after it.
+    ASSERT_EQ(mocktail_bionic_pthread_setspecific(key, java_vm), 0);
+    void* env = nullptr;
+    ASSERT_EQ(java_vm->AttachCurrentThread(&env, nullptr), JNI_OK);
+    EXPECT_NE(static_cast<JNIEnv*>(env)->NewByteArray(16), nullptr);
+  });
+  worker.join();
+  EXPECT_EQ(detach_result, JNI_OK);
+  EXPECT_EQ(mocktail_bionic_pthread_key_delete(key), 0);
 }
 
 TEST_F(JniVmTest, SurvivingVmReattachesAfterTemporaryVmUsedTheThread) {
@@ -1672,9 +1695,14 @@ TEST_F(JniVmTest, JniStringsPreserveUtf16SurrogatePairsAndModifiedUtf8) {
   EXPECT_EQ(std::string(modified_utf8, 8), expected_modified_utf8);
   env->ReleaseStringUTFChars(value, modified_utf8);
 
-  char region[9] = {};
+  char region[9];
+  std::memset(region, 'x', sizeof(region));
   env->GetStringUTFRegion(value, 0, 3, region);
   EXPECT_EQ(std::string(region, 8), expected_modified_utf8);
+  EXPECT_EQ(region[8], '\0');
+  char empty_tail[2] = {'x', 'x'};
+  env->GetStringUTFRegion(value, 3, 0, empty_tail);
+  EXPECT_EQ(empty_tail[0], '\0');
   jchar utf16_region[3] = {};
   env->GetStringRegion(value, 0, 3, utf16_region);
   EXPECT_EQ(std::vector<jchar>(utf16_region, utf16_region + 3),
@@ -2567,6 +2595,31 @@ TEST_F(JniVmTest, DidLogOutAsGuestDoesNotNotifyHost) {
 
   env->CallVoidMethod(helper, did_log_out);
   EXPECT_EQ(switch_probe.calls, 0);
+}
+
+TEST_F(JniVmTest, DidLogOutBeforeTheIdentityArrivesNotifiesHostSignedOut) {
+  const std::string guest;
+  vm_->SetRobloxCredentialProvider(&guest, &TestCredentialProvider);
+  auto credential_probe = std::make_shared<CredentialSinkProbe>();
+  vm_->SetRobloxCredentialSink(
+      credential_probe, RobloxCredentialSinkCallbacks{&ProbeCredentialStore});
+  AccountSwitchProbe switch_probe;
+  switch_probe.credential = credential_probe.get();
+  vm_->SetRobloxAccountSwitchHandler(&switch_probe, &ProbeAccountSwitch);
+  const std::string cookie = ".ROBLOSECURITY=_|just-signed-in";
+  ASSERT_TRUE(vm_->DispatchRobloxCredential(cookie.data(), cookie.size()));
+
+  JNIEnv* env = vm_->GetJNIEnv();
+  jclass helper_class =
+      env->FindClass("com/roblox/client/startup/NativeHelper");
+  jobject helper = env->AllocObject(helper_class);
+  jmethodID did_log_out = env->GetMethodID(
+      helper_class, "gameActivity_onDidLogOutReceived", "()V");
+  ASSERT_NE(did_log_out, nullptr);
+
+  env->CallVoidMethod(helper, did_log_out);
+  EXPECT_EQ(switch_probe.calls, 1);
+  EXPECT_FALSE(switch_probe.signed_in);
 }
 
 TEST_F(JniVmTest, LuaDidLogOutBroadcastNotifiesHostSignedOut) {

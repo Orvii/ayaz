@@ -85,13 +85,6 @@ size_t HostAbiProfile::ConstructorRangeBegin() const noexcept {
   return HasValidConstructorRanges() ? constructor_run_ranges[0].begin : 0;
 }
 
-size_t HostAbiProfile::ConstructorRangeEndExclusive() const noexcept {
-  return HasValidConstructorRanges()
-             ? constructor_run_ranges[constructor_run_range_count - 1]
-                   .end_exclusive
-             : 0;
-}
-
 bool HostAbiProfile::HasValidNativeMimallocConstructorRanges() const noexcept {
   if (native_mimalloc_constructor_run_range_count == 0 ||
       native_mimalloc_constructor_run_range_count >
@@ -196,17 +189,6 @@ bool HostAbiProfile::HasVerifiedConstructorPolicy(
 
 bool HostAbiProfile::HasValidNativePreJniBootstrap() const noexcept {
   return native_pre_jni_bootstrap.IsValid();
-}
-
-HostAllocatorStrategy HostAbiProfile::ResolveAllocatorStrategy(
-    bool host_bridges_override_present,
-    bool host_bridges_override_enabled) const noexcept {
-  if (!host_bridges_override_present) {
-    return default_allocator_strategy;
-  }
-  return host_bridges_override_enabled
-             ? HostAllocatorStrategy::kHostBridges
-             : HostAllocatorStrategy::kNativeMimalloc;
 }
 
 } // namespace mocktail::compat

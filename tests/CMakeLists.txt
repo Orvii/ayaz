@@ -3,10 +3,145 @@
 #
 # Licensed under the Apache License, Version 2.0 (the "License")
 
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+# Test-only implicit Vulkan layer that captures GPU-level native stereo
+# evidence (eye render-pass counts and per-eye pixel readback).
+# Never linked into production code.
+add_library(mocktail_vr_evidence_layer MODULE vr/vr_evidence_layer.cc)
+target_link_libraries(mocktail_vr_evidence_layer PRIVATE Vulkan::Headers
+  ${CMAKE_DL_LIBS})
+mocktail_apply_compile_options(mocktail_vr_evidence_layer)
+set_target_properties(mocktail_vr_evidence_layer PROPERTIES
+  PREFIX "lib" OUTPUT_NAME "mocktail_vr_evidence_layer")
+file(GENERATE
+  OUTPUT "${CMAKE_BINARY_DIR}/tests/vr/VkLayer_mocktail_vr_evidence.json"
+  CONTENT [=[{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_MOCKTAIL_vr_evidence",
+    "type": "GLOBAL",
+    "library_path": "$<TARGET_FILE:mocktail_vr_evidence_layer>",
+    "api_version": "1.3.280",
+    "implementation_version": "1",
+    "description": "Mocktail VR native stereo evidence capture (test-only)",
+    "disable_environment": {"MOCKTAIL_VR_EVIDENCE_LAYER_DISABLE": "1"}
+  }
+}
+]=])
+
+add_executable(vr_mirror_test vr/vr_mirror_test.cc vr/runtime_detection_test.cc)
+target_link_libraries(vr_mirror_test PRIVATE Mocktail::VR GTest::gtest_main)
+mocktail_apply_compile_options(vr_mirror_test)
+add_executable(vr_pose_math_test vr/vr_pose_math_test.cc)
+target_include_directories(vr_pose_math_test PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_link_libraries(vr_pose_math_test PRIVATE GTest::gtest_main)
+mocktail_apply_compile_options(vr_pose_math_test)
+add_executable(xr_controller_test vr/xr_controller_test.cc)
+target_link_libraries(xr_controller_test PRIVATE Mocktail::VR GTest::gtest_main)
+mocktail_apply_compile_options(xr_controller_test)
+add_executable(virtual_keyboard_test vr/virtual_keyboard_test.cc)
+target_link_libraries(virtual_keyboard_test PRIVATE Mocktail::VR GTest::gtest_main)
+mocktail_apply_compile_options(virtual_keyboard_test)
+add_executable(emoji_catalog_test vr/emoji_catalog_test.cc)
+target_link_libraries(emoji_catalog_test PRIVATE Mocktail::VR GTest::gtest_main)
+mocktail_apply_compile_options(emoji_catalog_test)
+gtest_discover_tests(emoji_catalog_test)
+add_executable(vr_evidence_layer_test vr/vr_evidence_layer_test.cc)
+target_link_libraries(vr_evidence_layer_test PRIVATE Vulkan::Headers
+  ${CMAKE_DL_LIBS} GTest::gtest_main)
+mocktail_apply_compile_options(vr_evidence_layer_test)
+
+add_executable(roblox_vr_device_bridge_test vr/roblox_vr_device_bridge_test.cc)
+target_include_directories(roblox_vr_device_bridge_test PRIVATE
+  "${PROJECT_SOURCE_DIR}/src")
+target_compile_definitions(roblox_vr_device_bridge_test PRIVATE
+  "MOCKTAIL_TEST_BINARY_DIRECTORY=\"${CMAKE_CURRENT_BINARY_DIR}\"")
+target_link_libraries(roblox_vr_device_bridge_test PRIVATE
+  Mocktail::VR
+  Mocktail::Compat
+  GTest::gtest_main
+)
+mocktail_apply_compile_options(roblox_vr_device_bridge_test)
+
+add_executable(roblox_vr_address_resolver_test
+  vr/roblox_vr_address_resolver_test.cc)
+target_include_directories(roblox_vr_address_resolver_test PRIVATE
+  "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(roblox_vr_address_resolver_test PRIVATE
+  Mocktail::VR
+  Mocktail::Compat
+  GTest::gtest_main
+)
+mocktail_apply_compile_options(roblox_vr_address_resolver_test)
+if(MOCKTAIL_ENABLE_VR)
+  add_executable(openxr_backend_test vr/openxr_backend_test.cc)
+  target_include_directories(openxr_backend_test PRIVATE "${PROJECT_SOURCE_DIR}/third_party/OpenXR-SDK/include")
+  target_link_libraries(openxr_backend_test PRIVATE Mocktail::VR GTest::gtest_main)
+  gtest_discover_tests(openxr_backend_test)
+  add_executable(virtual_keyboard_raster_test
+    vr/virtual_keyboard_raster_test.cc)
+  target_link_libraries(virtual_keyboard_raster_test PRIVATE
+    Mocktail::VR GTest::gtest_main)
+  mocktail_apply_compile_options(virtual_keyboard_raster_test)
+  gtest_discover_tests(virtual_keyboard_raster_test)
+  add_executable(vr_queue_submission_test vr/queue_submission_test.cc)
+  target_link_libraries(vr_queue_submission_test PRIVATE
+    Mocktail::VR stub_vulkan GTest::gtest_main)
+  # The adapter looks up the backend's exported symbols at run time.
+  set_target_properties(vr_queue_submission_test PROPERTIES ENABLE_EXPORTS ON)
+  gtest_discover_tests(vr_queue_submission_test)
+  # Loads the adapter with dlopen() like the runtime does, so it must not
+  # link it; the adapter finds the backend through the exported symbols.
+  add_executable(vr_queue_sharing_load_test vr/queue_sharing_load_test.cc)
+  target_link_libraries(vr_queue_sharing_load_test PRIVATE
+    Mocktail::VR ${CMAKE_DL_LIBS} GTest::gtest_main)
+  target_compile_definitions(vr_queue_sharing_load_test PRIVATE
+    "MOCKTAIL_TEST_VULKAN_ADAPTER=\"$<TARGET_FILE:stub_vulkan>\"")
+  set_target_properties(vr_queue_sharing_load_test PROPERTIES
+    ENABLE_EXPORTS ON)
+  add_dependencies(vr_queue_sharing_load_test stub_vulkan)
+  gtest_discover_tests(vr_queue_sharing_load_test)
+  add_executable(gles_vr_transport_test vr/gles_transport_test.cc)
+  target_include_directories(gles_vr_transport_test PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/third_party/OpenXR-SDK/include" ${MOCKTAIL_GLES3_INCLUDE_DIR})
+  target_link_libraries(gles_vr_transport_test PRIVATE Mocktail::VR SDL3::SDL3 GTest::gtest_main)
+  gtest_discover_tests(gles_vr_transport_test PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
+
+  add_library(mocktail_test_openxr_runtime MODULE
+    vr/fake_openxr_runtime.cc vr/fake_openxr_preview.cc)
+  target_link_libraries(mocktail_test_openxr_runtime PRIVATE
+    OpenXR::headers Vulkan::Headers)
+  target_compile_definitions(mocktail_test_openxr_runtime PRIVATE
+    XR_USE_GRAPHICS_API_VULKAN)
+  set_target_properties(mocktail_test_openxr_runtime PROPERTIES
+    CXX_VISIBILITY_PRESET hidden)
+  mocktail_apply_compile_options(mocktail_test_openxr_runtime)
+  add_test(NAME OpenXrProbeContract
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/vr/probe_contract_test.py"
+      "$<TARGET_FILE:mocktail_vr_probe>" "$<TARGET_FILE:mocktail_test_openxr_runtime>")
+  add_test(NAME OpenXrPreviewContract
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/vr/preview_contract_test.py"
+      "$<TARGET_FILE:mocktail_vr_probe>" "$<TARGET_FILE:mocktail_test_openxr_runtime>"
+      "$<TARGET_FILE:mocktail>")
+  set_tests_properties(OpenXrPreviewContract PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+  # The checked-in SPIR-V must come from the current shaders/vr.
+  add_test(NAME VrShaders.SpirvMatchesSources
+    COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/scripts/generate_vr_shaders.py" --check)
+  target_compile_definitions(openxr_backend_test PRIVATE
+    "MOCKTAIL_TEST_OPENXR_RUNTIME=\"$<TARGET_FILE:mocktail_test_openxr_runtime>\"")
+  add_dependencies(openxr_backend_test mocktail_test_openxr_runtime)
+else()
+  add_test(NAME OpenXrProbeDisabled
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/vr/probe_contract_test.py"
+      --disabled "$<TARGET_FILE:mocktail>")
+endif()
+
 add_executable(jnivm_test
   jnivm_test.cc
 )
 target_link_libraries(jnivm_test PRIVATE
+  Mocktail::Compat
   Mocktail::LegacyJni
   GTest::gtest_main
 )
@@ -32,9 +167,6 @@ target_link_libraries(runtime_config_test PRIVATE
   GTest::gtest_main
 )
 
-add_executable(fleasion_probe fleasion_probe.cc)
-target_link_libraries(fleasion_probe PRIVATE Mocktail::Services libc_shim)
-mocktail_apply_compile_options(fleasion_probe)
 find_program(MOCKTAIL_TEST_PYTHON python3)
 find_program(MOCKTAIL_TEST_OPENSSL openssl)
 if(MOCKTAIL_TEST_PYTHON)
@@ -43,12 +175,6 @@ if(MOCKTAIL_TEST_PYTHON)
             ${CMAKE_CURRENT_SOURCE_DIR}/payload_import_rollback_test.py)
   set_tests_properties(PayloadImportRollbackTest.PreservesPreviousInstallation
     PROPERTIES TIMEOUT 180)
-endif()
-if(MOCKTAIL_TEST_PYTHON AND MOCKTAIL_TEST_OPENSSL)
-  add_test(NAME FleasionIntegrationTest.ProxyAndTrust
-    COMMAND ${MOCKTAIL_TEST_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/fleasion_integration_test.py
-            $<TARGET_FILE:fleasion_probe> ${MOCKTAIL_TEST_OPENSSL})
-  set_tests_properties(FleasionIntegrationTest.ProxyAndTrust PROPERTIES TIMEOUT 45)
 endif()
 
 add_executable(settings_model_test settings_model_test.cc)
@@ -76,6 +202,21 @@ target_link_libraries(sound_slots_test PRIVATE
   GTest::gtest_main
 )
 
+add_executable(launcher_model_test launcher_model_test.cc)
+target_link_libraries(launcher_model_test PRIVATE
+  Mocktail::SettingsModel
+  GTest::gtest_main
+)
+gtest_discover_tests(launcher_model_test)
+
+add_executable(link_handler_test link_handler_test.cc)
+target_link_libraries(link_handler_test PRIVATE
+  Mocktail::SettingsModel
+  PkgConfig::GIO
+  GTest::gtest
+)
+gtest_discover_tests(link_handler_test)
+
 add_executable(plugins_page_model_test plugins_page_model_test.cc)
 target_link_libraries(plugins_page_model_test PRIVATE
   Mocktail::SettingsModel
@@ -84,12 +225,6 @@ target_link_libraries(plugins_page_model_test PRIVATE
 target_compile_definitions(plugins_page_model_test PRIVATE
   NIGHTCAP_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/docs/plugins/examples")
 gtest_discover_tests(plugins_page_model_test)
-
-add_executable(sky_pack_test sky_pack_test.cc)
-target_link_libraries(sky_pack_test PRIVATE
-  Mocktail::SettingsModel
-  GTest::gtest_main
-)
 
 add_executable(runtime_config_store_test runtime_config_store_test.cc)
 target_link_libraries(runtime_config_store_test PRIVATE
@@ -141,12 +276,50 @@ target_link_libraries(server_monitor_test PRIVATE
 mocktail_apply_compile_options(server_monitor_test)
 gtest_discover_tests(server_monitor_test)
 
+add_executable(stun_ping_test stun_ping_test.cc)
+target_link_libraries(stun_ping_test PRIVATE
+  Mocktail::InputRuntime
+  GTest::gtest_main
+)
+mocktail_apply_compile_options(stun_ping_test)
+gtest_discover_tests(stun_ping_test)
+
+add_executable(server_history_test server_history_test.cc)
+target_link_libraries(server_history_test PRIVATE
+  Mocktail::InputRuntime
+  GTest::gtest_main
+)
+mocktail_apply_compile_options(server_history_test)
+gtest_discover_tests(server_history_test)
+
+add_executable(place_cache_test place_cache_test.cc)
+target_link_libraries(place_cache_test PRIVATE
+  Mocktail::Runtime
+  GTest::gtest_main
+)
+mocktail_apply_compile_options(place_cache_test)
+gtest_discover_tests(place_cache_test)
+
 add_executable(https_json_test https_json_test.cc)
 target_link_libraries(https_json_test PRIVATE
   Mocktail::Runtime
   GTest::gtest_main
 )
 mocktail_apply_compile_options(https_json_test)
+
+add_executable(server_status_test server_status_test.cc)
+target_link_libraries(server_status_test PRIVATE
+  Mocktail::Runtime
+  GTest::gtest_main
+)
+mocktail_apply_compile_options(server_status_test)
+
+add_executable(roblox_share_link_test roblox_share_link_test.cc)
+target_link_libraries(roblox_share_link_test PRIVATE
+  Mocktail::Runtime
+  GTest::gtest_main
+)
+mocktail_apply_compile_options(roblox_share_link_test)
 
 add_executable(bionic_datagram_observer_test bionic_datagram_observer_test.cc)
 target_link_libraries(bionic_datagram_observer_test PRIVATE
@@ -334,6 +507,12 @@ target_compile_definitions(native_update_test PRIVATE
   MOCKTAIL_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
 
+add_executable(roblox_update_offer_test roblox_update_offer_test.cc)
+target_link_libraries(roblox_update_offer_test PRIVATE
+  Mocktail::Update
+  GTest::gtest_main
+)
+
 add_executable(http_download_fixture http_download_fixture.cc)
 target_link_libraries(http_download_fixture PRIVATE Mocktail::Update)
 mocktail_apply_compile_options(http_download_fixture)
@@ -432,14 +611,19 @@ target_link_libraries(vulkan_host_fixture PRIVATE Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_host_fixture)
 
 add_executable(vulkan_loader_adapter_test vulkan_loader_adapter_test.cc)
+target_include_directories(vulkan_loader_adapter_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_options(vulkan_loader_adapter_test PRIVATE -Wl,--export-dynamic)
 target_link_libraries(vulkan_loader_adapter_test PRIVATE
-  Vulkan::Headers GTest::gtest_main ${CMAKE_DL_LIBS}
+  Vulkan::Headers SDL3::SDL3 GTest::gtest_main ${CMAKE_DL_LIBS}
 )
 target_compile_definitions(vulkan_loader_adapter_test PRIVATE
   MOCKTAIL_VULKAN_HOST_FIXTURE="$<TARGET_FILE:vulkan_host_fixture>"
   MOCKTAIL_VULKAN_ADAPTER="$<TARGET_FILE:stub_vulkan>"
 )
 add_dependencies(vulkan_loader_adapter_test stub_vulkan vulkan_host_fixture)
+# The adapter finds the test's window through symbols the executable exports.
+set_target_properties(vulkan_loader_adapter_test PROPERTIES ENABLE_EXPORTS ON)
 mocktail_apply_compile_options(vulkan_loader_adapter_test)
 
 add_executable(http_client_policy_test http_client_policy_test.cc)
@@ -537,12 +721,6 @@ target_link_libraries(roblox_cursor_hook_test PRIVATE
   GTest::gtest_main
 )
 
-add_executable(roblox_sky_hook_test roblox_sky_hook_test.cc)
-target_link_libraries(roblox_sky_hook_test PRIVATE
-  Mocktail::Runtime
-  GTest::gtest_main
-)
-
 add_executable(roblox_http_failure_body_hook_test
   roblox_http_failure_body_hook_test.cc)
 target_link_libraries(roblox_http_failure_body_hook_test PRIVATE
@@ -556,14 +734,22 @@ target_link_libraries(running_instance_test PRIVATE
   GTest::gtest_main
 )
 
+add_executable(launcher_test launcher_test.cc)
+target_link_libraries(launcher_test PRIVATE
+  Mocktail::Runtime
+  GTest::gtest_main
+)
+mocktail_apply_compile_options(launcher_test)
+gtest_discover_tests(launcher_test)
+
 add_executable(roblox_cache_test roblox_cache_test.cc)
 target_link_libraries(roblox_cache_test PRIVATE
   Mocktail::Runtime
   GTest::gtest_main
 )
 
-add_executable(fleasion_test fleasion_test.cc)
-target_link_libraries(fleasion_test PRIVATE
+add_executable(ca_bundle_client_settings_test ca_bundle_client_settings_test.cc)
+target_link_libraries(ca_bundle_client_settings_test PRIVATE
   Mocktail::Runtime
   GTest::gtest_main
 )
@@ -657,13 +843,6 @@ target_link_libraries(roblox_desktop_app_policy_test PRIVATE
 )
 mocktail_apply_compile_options(roblox_desktop_app_policy_test)
 
-add_executable(luau_codegen_switch_test luau_codegen_switch_test.cc)
-target_link_libraries(luau_codegen_switch_test PRIVATE
-  Mocktail::Runtime
-  GTest::gtest_main
-)
-mocktail_apply_compile_options(luau_codegen_switch_test)
-
 add_executable(browser_tracker_service_test browser_tracker_service_test.cc)
 target_link_libraries(browser_tracker_service_test PRIVATE
   Mocktail::Services
@@ -705,13 +884,6 @@ target_link_libraries(webview_roblox_cookie_test PRIVATE
   GTest::gtest_main
 )
 mocktail_apply_compile_options(webview_roblox_cookie_test)
-
-add_executable(startup_state_machine_test startup_state_machine_test.cc)
-target_link_libraries(startup_state_machine_test PRIVATE
-  Mocktail::Runtime
-  GTest::gtest_main
-  Threads::Threads
-)
 
 add_executable(game_session_coordinator_test
   game_session_coordinator_test.cc
@@ -813,6 +985,15 @@ target_link_libraries(roblox_permissions_bridge_test PRIVATE
   Threads::Threads
 )
 mocktail_apply_compile_options(roblox_permissions_bridge_test)
+
+add_executable(roblox_haptic_protocol_bridge_test roblox_haptic_protocol_bridge_test.cc)
+target_link_libraries(roblox_haptic_protocol_bridge_test PRIVATE
+  Mocktail::LegacyJni
+  Mocktail::Runtime
+  GTest::gtest_main
+  Threads::Threads
+)
+mocktail_apply_compile_options(roblox_haptic_protocol_bridge_test)
 
 add_executable(roblox_app_storage_test roblox_app_storage_test.cc)
 target_link_libraries(roblox_app_storage_test PRIVATE
@@ -929,6 +1110,16 @@ target_link_libraries(input_pump_pacer_test PRIVATE
   GTest::gtest_main
 )
 mocktail_apply_compile_options(input_pump_pacer_test)
+
+add_executable(nightcap_stall_report_test
+  nightcap_stall_report_test.cc
+)
+target_link_libraries(nightcap_stall_report_test PRIVATE
+  mocktail_window
+  GTest::gtest_main
+  Threads::Threads
+)
+mocktail_apply_compile_options(nightcap_stall_report_test)
 
 add_executable(input_pump_pacing_runtime_test
   input_pump_pacing_runtime_test.cc
@@ -1062,6 +1253,7 @@ mocktail_apply_compile_options(chrome_trace_writer_test)
 
 add_executable(vulkan_object_reuse_test
   vulkan_object_reuse_test.cc
+  texture_wave32_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_object_reuse.cc
 )
 target_include_directories(vulkan_object_reuse_test PRIVATE
@@ -1124,6 +1316,7 @@ add_executable(vulkan_etc2_emulation_test
   etc2-submit-test.cc
   vulkan_etc2_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_writer.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_gpu_decoder.cc
@@ -1140,6 +1333,7 @@ mocktail_apply_compile_options(vulkan_etc2_emulation_test)
 add_executable(vulkan_etc2_gpu_emulation_test
   vulkan_etc2_gpu_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_writer.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_gpu_decoder.cc
@@ -1441,12 +1635,6 @@ target_link_libraries(host_abi_experiment_test PRIVATE
   GTest::gtest_main
 )
 
-add_executable(host_allocator_bridge_test host_allocator_bridge_test.cc)
-target_link_libraries(host_allocator_bridge_test PRIVATE
-  Mocktail::Compat
-  GTest::gtest_main
-)
-
 add_executable(bionic_pthread_key_runtime_test
   bionic_pthread_key_runtime_test.cc
 )
@@ -1642,6 +1830,13 @@ target_link_libraries(headless_graphics_test PRIVATE
 )
 
 include(GoogleTest)
+gtest_discover_tests(roblox_vr_device_bridge_test)
+gtest_discover_tests(roblox_vr_address_resolver_test)
+gtest_discover_tests(vr_evidence_layer_test)
+gtest_discover_tests(vr_mirror_test)
+gtest_discover_tests(vr_pose_math_test)
+gtest_discover_tests(xr_controller_test)
+gtest_discover_tests(virtual_keyboard_test)
 gtest_discover_tests(jnivm_test)
 gtest_discover_tests(jnivm_fields_test)
 gtest_discover_tests(jnivm_fmod_write_allocation_test)
@@ -1649,7 +1844,6 @@ gtest_discover_tests(runtime_config_test)
 gtest_discover_tests(runtime_config_editor_test)
 gtest_discover_tests(runtime_config_store_test)
 gtest_discover_tests(settings_model_test)
-gtest_discover_tests(sky_pack_test)
 gtest_discover_tests(cursor_slots_test)
 gtest_discover_tests(sound_slots_test)
 gtest_discover_tests(fflag_presets_test)
@@ -1658,6 +1852,7 @@ gtest_discover_tests(payload_update_preflight_test)
 gtest_discover_tests(apk_provider_test)
 gtest_discover_tests(pinned_apk_provider_test)
 gtest_discover_tests(native_update_test)
+gtest_discover_tests(roblox_update_offer_test)
 gtest_discover_tests(compatibility_catalog_test)
 gtest_discover_tests(support_bundle_runtime_test)
 gtest_discover_tests(vulkan_icd_selection_test)
@@ -1684,14 +1879,13 @@ gtest_discover_tests(runtime_paths_test)
 gtest_discover_tests(asset_overlay_names_test)
 gtest_discover_tests(custom_font_test)
 gtest_discover_tests(roblox_cursor_hook_test)
-gtest_discover_tests(roblox_sky_hook_test)
 gtest_discover_tests(roblox_http_failure_body_hook_test)
 gtest_discover_tests(roblox_mouse_behavior_query_test)
 gtest_discover_tests(cursor_picture_source_test)
 gtest_discover_tests(running_instance_test)
 gtest_discover_tests(roblox_cache_test)
 gtest_discover_tests(android_device_id_test)
-gtest_discover_tests(fleasion_test)
+gtest_discover_tests(ca_bundle_client_settings_test)
 gtest_discover_tests(appimage_menu_entry_test)
 gtest_discover_tests(launch_program_test)
 gtest_discover_tests(single_instance_lock_test)
@@ -1707,7 +1901,6 @@ gtest_discover_tests(engine_pump_rest_test)
 gtest_discover_tests(webview_helper_launcher_test)
 gtest_discover_tests(webview_helper_policy_test)
 gtest_discover_tests(webview_roblox_cookie_test)
-gtest_discover_tests(startup_state_machine_test)
 gtest_discover_tests(game_session_coordinator_test)
 gtest_discover_tests(owned_pthread_test)
 gtest_discover_tests(roblox_capability_resolver_test)
@@ -1719,6 +1912,7 @@ gtest_discover_tests(roblox_web_view_bridge_test)
 gtest_discover_tests(roblox_store_purchase_test)
 gtest_discover_tests(desktop_notification_test)
 gtest_discover_tests(roblox_permissions_bridge_test)
+gtest_discover_tests(roblox_haptic_protocol_bridge_test)
 gtest_discover_tests(roblox_app_storage_test)
 gtest_discover_tests(roblox_cookie_jar_test)
 gtest_discover_tests(roblox_account_bridge_test)
@@ -1731,12 +1925,17 @@ gtest_discover_tests(jnivm_native_text_box_info_test)
 gtest_discover_tests(jnivm_webrtc_audio_manager_test)
 gtest_discover_tests(vulkan_present_observer_test)
 gtest_discover_tests(input_pump_pacer_test)
-gtest_discover_tests(input_pump_pacing_runtime_test)
+gtest_discover_tests(nightcap_stall_report_test)
+gtest_discover_tests(input_pump_pacing_runtime_test
+  PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 gtest_discover_tests(vulkan_surface_recovery_gate_test)
 gtest_discover_tests(host_surface_commit_gate_test)
 gtest_discover_tests(vulkan_present_progress_gate_test)
 gtest_discover_tests(vulkan_text_overlay_compositor_test)
 gtest_discover_tests(etc2_decoder_test)
+add_test(NAME Etc2DecoderBaselineFallback
+  COMMAND ${CMAKE_COMMAND} -E env AYAZ_ETC2_BASELINE_RGB=1
+    AYAZ_ETC2_SCALAR_ALPHA=1 $<TARGET_FILE:etc2_decoder_test>)
 gtest_discover_tests(etc2_gpu_decoder_test)
 gtest_discover_tests(etc2_gpu_transcode_test)
 gtest_discover_tests(texture_override_test)
@@ -1753,7 +1952,29 @@ if(MOCKTAIL_MEDIANDK_FFMPEG)
 endif()
 gtest_discover_tests(texture_resample_test)
 gtest_discover_tests(chrome_trace_writer_test)
+add_executable(developer_telemetry_test developer_telemetry_test.cc
+  ${PROJECT_SOURCE_DIR}/src/runtime/developer_telemetry.cc)
+target_include_directories(developer_telemetry_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(developer_telemetry_test PRIVATE
+  GTest::gtest_main Threads::Threads nlohmann_json::nlohmann_json dl)
+target_link_options(developer_telemetry_test PRIVATE -Wl,--export-dynamic)
+mocktail_apply_compile_options(developer_telemetry_test)
+gtest_discover_tests(developer_telemetry_test)
+
+add_executable(developer_telemetry_benchmark EXCLUDE_FROM_ALL
+  perf/developer_telemetry_benchmark.cc
+  ${PROJECT_SOURCE_DIR}/src/runtime/developer_telemetry.cc)
+target_include_directories(developer_telemetry_benchmark PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(developer_telemetry_benchmark PRIVATE
+  Threads::Threads nlohmann_json::nlohmann_json dl)
+mocktail_apply_compile_options(developer_telemetry_benchmark)
+
 gtest_discover_tests(vulkan_etc2_emulation_test)
+add_test(NAME VulkanEtc2BaselineCopy
+  COMMAND ${CMAKE_COMMAND} -E env AYAZ_ETC2_BASELINE_COPY=1
+    $<TARGET_FILE:vulkan_etc2_emulation_test>)
 gtest_discover_tests(vulkan_etc2_gpu_emulation_test)
 gtest_discover_tests(deferred_teardown_test)
 gtest_discover_tests(swapchain_retirement_test)
@@ -1772,6 +1993,8 @@ gtest_discover_tests(roblox_fullscreen_menu_request_gate_test)
 gtest_discover_tests(roblox_fullscreen_runtime_bridge_test)
 gtest_discover_tests(server_info_test)
 gtest_discover_tests(https_json_test)
+gtest_discover_tests(roblox_share_link_test)
+gtest_discover_tests(server_status_test)
 gtest_discover_tests(bionic_datagram_observer_test)
 gtest_discover_tests(android_log_observer_test)
 gtest_discover_tests(roblox_output_device_bridge_test)
@@ -1788,7 +2011,6 @@ gtest_discover_tests(build_profile_test)
 gtest_discover_tests(host_abi_profile_test)
 gtest_discover_tests(payload_compatibility_host_abi_gate_test)
 gtest_discover_tests(host_abi_experiment_test)
-gtest_discover_tests(host_allocator_bridge_test)
 gtest_discover_tests(bionic_pthread_key_runtime_test)
 gtest_discover_tests(bionic_atfork_runtime_test)
 gtest_discover_tests(bionic_dns_runtime_test)
@@ -1808,7 +2030,6 @@ gtest_discover_tests(host_ca_bundle_test)
 gtest_discover_tests(linuxulator_alsa_test)
 gtest_discover_tests(linuxulator_home_test)
 gtest_discover_tests(discord_rpc_test)
-gtest_discover_tests(luau_codegen_switch_test)
 gtest_discover_tests(asset_manager_test)
 gtest_discover_tests(android_looper_test)
 gtest_discover_tests(android_native_window_test)
@@ -1874,6 +2095,50 @@ add_test(
           ${CMAKE_SOURCE_DIR}
 )
 
+add_test(
+  NAME ApkDownloadStagingTest.StagesOnlyMatchingSplits
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/apk_download_staging_test.sh
+          ${CMAKE_SOURCE_DIR}/scripts/fetch_roblox_apks.sh
+)
+
+add_test(
+  NAME PayloadStoreScriptTest.StagesPromotesAndRollsBack
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/payload_store_test.sh
+          ${CMAKE_SOURCE_DIR}/scripts/payload_store.sh
+)
+
+add_test(
+  NAME SupportBundleTest.RedactsPrivateData
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/support_bundle_test.sh
+          ${CMAKE_SOURCE_DIR}/scripts/collect_support_bundle.sh
+          ${CMAKE_SOURCE_DIR}/scripts/real_bringup_smoke.sh
+)
+
+add_test(
+  NAME PayloadSourceDriftTest.Script
+  COMMAND ${Python3_EXECUTABLE} -B
+          ${CMAKE_CURRENT_SOURCE_DIR}/check_payload_source_drift_test.py
+)
+
+add_test(
+  NAME ProfileTraceSummaryTest.Script
+  COMMAND ${Python3_EXECUTABLE} -B
+          ${CMAKE_CURRENT_SOURCE_DIR}/summarize_profile_trace_test.py
+)
+
+execute_process(
+  COMMAND ${Python3_EXECUTABLE} -c "import requests"
+  RESULT_VARIABLE NIGHTCAP_PYTHON_REQUESTS_MISSING
+  OUTPUT_QUIET ERROR_QUIET
+)
+if(NOT NIGHTCAP_PYTHON_REQUESTS_MISSING)
+  add_test(
+    NAME DirectApkpureProviderTest.Script
+    COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/direct_apkpure_provider_test.py
+  )
+endif()
+
 find_program(MOCKTAIL_PATCHELF_EXECUTABLE patchelf)
 add_test(
   NAME StandaloneWebkitCacheTest.RelocatesAllLoaderNames
@@ -1917,7 +2182,14 @@ add_test(
 )
 
 # Ayaz ships only its Flatpak and launcher archive, so the upstream
-# AppImage/deb/rpm/AUR contract (native_packaging_test.sh) is not run.
+# No updater command may reach upstream's releases.
+add_test(NAME SelfUpdateDisabledContract
+  COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/self_update_disabled_contract.py"
+    "$<TARGET_FILE:mocktail_updater>")
+set_tests_properties(SelfUpdateDisabledContract PROPERTIES TIMEOUT 60)
+
+# The deb/Arch package contract (native_packaging_test.sh) is not run.
 
 if(MOCKTAIL_BUILD_FREEBSD_SOCKET_HELPER)
 add_test(
@@ -1925,4 +2197,11 @@ add_test(
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/system_install_test.sh
           ${CMAKE_BINARY_DIR}
 )
+endif()
+
+if(MOCKTAIL_ENABLE_VR)
+  add_executable(xr_actions_test vr/xr_actions_test.cc)
+  target_link_libraries(xr_actions_test PRIVATE Mocktail::InputRuntime GTest::gtest_main)
+  target_include_directories(xr_actions_test PRIVATE "${CMAKE_SOURCE_DIR}/third_party/OpenXR-SDK/include")
+  gtest_discover_tests(xr_actions_test)
 endif()

@@ -3,6 +3,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -70,7 +71,8 @@ class Etc2GpuDecoder final {
  public:
   static std::unique_ptr<Etc2GpuDecoder> Create(
       VkDevice device, PFN_vkGetDeviceProcAddr get_device_proc_addr,
-      std::string* error, bool build_transcode = true);
+      std::string* error, bool build_transcode = true,
+      bool decode_wave32 = false);
   ~Etc2GpuDecoder();
   Etc2GpuDecoder(const Etc2GpuDecoder&) = delete;
   Etc2GpuDecoder& operator=(const Etc2GpuDecoder&) = delete;
@@ -110,15 +112,28 @@ class Etc2GpuDecoder final {
                     const VkPhysicalDeviceMemoryProperties& memory,
                     bool encode, Etc2GpuSpeed* speed, std::string* error);
 
+  // MeasureSpeed in parts, so it need not hold the queue at once. Preparing
+  // touches no queue and may run on any thread; each step submits one timed
+  // group and waits for it.
+  enum class ProbeStep { kMore, kDone, kFailed };
+  bool PrepareSpeedProbe(std::uint32_t queue_family,
+                         const VkPhysicalDeviceMemoryProperties& memory,
+                         bool encode, std::string* error);
+  bool SpeedProbePrepared() const { return speed_probe_ != nullptr; }
+  ProbeStep StepSpeedProbe(VkQueue queue, Etc2GpuSpeed* speed,
+                           std::string* error);
+  void DropSpeedProbe();
+
   bool CanTranscode() const {
     return transcode_live_.load(std::memory_order_acquire);
   }
+  bool DecodeWave32() const { return decode_wave32_; }
   bool CanScale() const { return scale_pipeline_ != VK_NULL_HANDLE; }
 
+  // Compiles the encoders; may run on any thread.
   bool BuildTranscode();
-  void UseBuiltTranscode();
   bool TranscodeBuilt() const {
-    return transcode_pipeline_.load(std::memory_order_acquire) !=
+    return transcode_pipelines_[0].load(std::memory_order_acquire) !=
            VK_NULL_HANDLE;
   }
   void EnableTranscode();
@@ -130,6 +145,7 @@ class Etc2GpuDecoder final {
   struct Procs;
 
  private:
+  struct SpeedProbe;
   Etc2GpuDecoder() = default;
   bool Valid(const Etc2GpuJob& job) const;
   VkPipeline PipelineFor(const Etc2GpuJob& job) const;
@@ -145,13 +161,16 @@ class Etc2GpuDecoder final {
   VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
   VkPipeline pipeline_ = VK_NULL_HANDLE;
+  bool decode_wave32_ = false;
   VkShaderModule transcode_shader_ = VK_NULL_HANDLE;
-  std::atomic<VkPipeline> transcode_pipeline_{VK_NULL_HANDLE};
+  // Indexed by the shader's kNightcapTexels.
+  // The first is published last and cleared first.
+  std::array<std::atomic<VkPipeline>, 2> transcode_pipelines_{};
   std::atomic<bool> transcode_live_{false};
   std::atomic<bool> transcode_awaited_{false};
-  VkPipeline built_transcode_ = VK_NULL_HANDLE;
   VkShaderModule scale_shader_ = VK_NULL_HANDLE;
   VkPipeline scale_pipeline_ = VK_NULL_HANDLE;
+  std::unique_ptr<SpeedProbe> speed_probe_;
 };
 
 }

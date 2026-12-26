@@ -71,8 +71,7 @@ bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties);
 inline constexpr std::uint32_t kSmallTextureMaxExtent = 64;
 std::uint32_t SmallTextureUpscale(const char* value);
 
-// `upscale` up to kSmallTextureMaxExtent, or `override_upscale` up to
-// kOverrideUpscaleMaxExtent, whichever is larger.
+// The larger of `upscale` and `override_upscale`, each within its max extent.
 std::uint32_t SmallTextureScale(std::uint32_t width, std::uint32_t height,
                                 std::uint32_t upscale,
                                 std::uint32_t override_upscale);
@@ -109,6 +108,10 @@ class Etc2EncodeBudget {
 // large; an upload that needs more gets a block of its own.
 inline constexpr VkDeviceSize kEtc2StagingBlockBytes = 16 * 1024 * 1024;
 
+// Empty staging blocks over the four kept are freed after this long idle,
+// so a loading burst reuses the last burst's blocks.
+inline constexpr std::uint64_t kEtc2StagingIdleNs = 30'000'000'000;
+
 // A timeline semaphore and the value an asynchronous decode will signal.
 // `semaphore` is VK_NULL_HANDLE when the decode already finished on the
 // calling thread and the submit needs no extra wait.
@@ -132,8 +135,12 @@ std::uint64_t Etc2FailureCount(const char* message);
 // MOCKTAIL_DISABLE_ETC2_EMULATION=1 turns the emulation off.
 class VulkanEtc2Emulation final {
  public:
+  // `background_staging` makes staging blocks ahead of the uploads and frees
+  // idle ones on a thread of its own, off the recording thread.
   explicit VulkanEtc2Emulation(
-      VkDeviceSize staging_block_bytes = kEtc2StagingBlockBytes);
+      VkDeviceSize staging_block_bytes = kEtc2StagingBlockBytes,
+      std::uint64_t staging_idle_ns = kEtc2StagingIdleNs,
+      bool background_staging = true);
   ~VulkanEtc2Emulation();
   VulkanEtc2Emulation(const VulkanEtc2Emulation&) = delete;
   VulkanEtc2Emulation& operator=(const VulkanEtc2Emulation&) = delete;
@@ -155,7 +162,8 @@ class VulkanEtc2Emulation final {
                       const VkPhysicalDeviceMemoryProperties& memory,
                       PFN_vkGetDeviceProcAddr get_device_proc_addr,
                       bool timeline_semaphore = false,
-                      bool bc_textures = false, bool bc_fallback = false);
+                      bool bc_textures = false, bool bc_fallback = false,
+                      bool decode_wave32 = false);
   // False when VK_EXT_memory_budget is unavailable. With it, small texture
   // upscaling also leaves a tenth of video memory, and at least 96 MiB, free
   // by the driver's count.
@@ -327,6 +335,8 @@ class VulkanEtc2Emulation final {
   // pending, after waiting for any decode still writing into them.
   void ReleaseCommandBuffer(VkCommandBuffer command_buffer);
   bool HasCommands() const;
+  // Waits for the staging blocks being made or freed in the background.
+  void FinishStagingWork();
 
   // Traced as the "emulated texture (MB)" and "compressed texture (MB)"
   // counters.

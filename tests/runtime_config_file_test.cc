@@ -1,11 +1,13 @@
 // Modified by vii from komaruworld/mocktail. See README "About this fork".
 #include "runtime/runtime_config_file.h"
+#include "runtime/engine_pump_rest.h"
 
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -115,6 +117,7 @@ TEST(RuntimeConfigBootstrapTest, CreatesCompletePrivateFirstRunFile) {
       LoadRuntimeConfig(MapEnvironment(), file);
   ASSERT_TRUE(loaded) << loaded.error;
   EXPECT_TRUE(loaded.file_loaded);
+  EXPECT_EQ(loaded.config.vr_enabled(), kDefaultVrEnabled);
   EXPECT_EQ(loaded.config.graphics_backend(), GraphicsBackend::kVulkan);
   EXPECT_EQ(loaded.config.theme_mode(), "roblox");
   EXPECT_FALSE(loaded.config.use_libsecret());
@@ -131,6 +134,267 @@ TEST(RuntimeConfigBootstrapTest, CreatesCompletePrivateFirstRunFile) {
   EXPECT_FALSE(loaded.config.input_capabilities().touch_enabled);
   EXPECT_TRUE(loaded.config.desktop_playability());
   EXPECT_EQ(loaded.config.device_profile().name, "pc-windows-11");
+}
+
+TEST(RuntimeConfigFileTest,
+     VrEnvironmentOverridesYamlIncludingExplicitDisable) {
+  TemporaryDirectory temporary;
+  const auto file = temporary.Write("version: 1\nvr:\n  enabled: true\n");
+  const auto enabled = LoadRuntimeConfig(MapEnvironment(), file);
+  ASSERT_TRUE(enabled) << enabled.error;
+  EXPECT_TRUE(enabled.config.vr_enabled());
+  const auto disabled =
+      LoadRuntimeConfig(MapEnvironment({{"MOCKTAIL_VR_ENABLED", "0"}}), file);
+  ASSERT_TRUE(disabled) << disabled.error;
+  EXPECT_FALSE(disabled.config.vr_enabled());
+  const auto invalid = LoadRuntimeConfig(
+      MapEnvironment({{"MOCKTAIL_VR_ENABLED", "maybe"}}), file);
+  EXPECT_FALSE(invalid);
+  EXPECT_NE(invalid.error.find("VR configuration"), std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, VrModeSelectsOnOffOrAuto) {
+  TemporaryDirectory temporary;
+  const auto load = [&](const std::string& vr, MapEnvironment environment =
+                                                   MapEnvironment()) {
+    return LoadRuntimeConfig(environment,
+                             temporary.Write("version: 1\nvr:\n" + vr));
+  };
+  const auto on = load("  mode: on\n");
+  ASSERT_TRUE(on) << on.error;
+  EXPECT_EQ(on.config.vr_mode(), VrMode::kOn);
+  EXPECT_TRUE(on.config.vr_enabled());
+  const auto off = load("  mode: off\n");
+  ASSERT_TRUE(off) << off.error;
+  EXPECT_EQ(off.config.vr_mode(), VrMode::kOff);
+  EXPECT_FALSE(off.config.vr_enabled());
+  // auto stays on the desktop until main() finds a headset.
+  const auto automatic = load("  mode: auto\n");
+  ASSERT_TRUE(automatic) << automatic.error;
+  EXPECT_EQ(automatic.config.vr_mode(), VrMode::kAuto);
+  EXPECT_FALSE(automatic.config.vr_enabled());
+  // The older key still means on/off.
+  EXPECT_EQ(load("  enabled: true\n").config.vr_mode(), VrMode::kOn);
+  EXPECT_EQ(load("  enabled: false\n").config.vr_mode(), VrMode::kOff);
+  // --vr / --no-vr (and a detected headset) win over the file.
+  const auto forced = load("  mode: auto\n",
+                           MapEnvironment({{"MOCKTAIL_VR_ENABLED", "1"}}));
+  ASSERT_TRUE(forced) << forced.error;
+  EXPECT_EQ(forced.config.vr_mode(), VrMode::kOn);
+  EXPECT_TRUE(forced.config.vr_enabled());
+  const auto desktop = load("  mode: on\n",
+                            MapEnvironment({{"MOCKTAIL_VR_ENABLED", "0"}}));
+  ASSERT_TRUE(desktop) << desktop.error;
+  EXPECT_FALSE(desktop.config.vr_enabled());
+
+  const auto both = load("  mode: auto\n  enabled: true\n");
+  EXPECT_FALSE(both);
+  EXPECT_NE(both.error.find("vr.mode"), std::string::npos);
+  const auto invalid = load("  mode: sometimes\n");
+  EXPECT_FALSE(Clean(invalid));
+  EXPECT_NE(Why(invalid).find("vr.mode"), std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, VrAntiAliasingAcceptsFxaaSmaaOrOff) {
+  TemporaryDirectory temporary;
+  for (const char* value : {"fxaa", "smaa", "off"}) {
+    const auto loaded = LoadRuntimeConfig(
+        MapEnvironment(),
+        temporary.Write(std::string("version: 1\nvr:\n  anti_aliasing: ") +
+                        value + "\n"));
+    EXPECT_TRUE(loaded) << value << ": " << loaded.error;
+  }
+  // The VR backend reads the exported variable, not the file.
+  const char* previous = std::getenv("MOCKTAIL_VR_ANTI_ALIASING");
+  const std::optional<std::string> saved =
+      previous ? std::optional<std::string>(previous) : std::nullopt;
+  const auto smaa = LoadRuntimeConfig(
+      MapEnvironment(),
+      temporary.Write("version: 1\nvr:\n  anti_aliasing: smaa\n"));
+  ASSERT_TRUE(smaa) << smaa.error;
+  EXPECT_EQ(smaa.config.vr_anti_aliasing(), "smaa");
+  std::string error;
+  EXPECT_TRUE(ExportRuntimeConfigEnvironment(smaa.config, &error)) << error;
+  EXPECT_STREQ(std::getenv("MOCKTAIL_VR_ANTI_ALIASING"), "smaa");
+  if (saved)
+    setenv("MOCKTAIL_VR_ANTI_ALIASING", saved->c_str(), 1);
+  else
+    unsetenv("MOCKTAIL_VR_ANTI_ALIASING");
+
+  const auto invalid = LoadRuntimeConfig(
+      MapEnvironment(),
+      temporary.Write("version: 1\nvr:\n  anti_aliasing: msaa\n"));
+  EXPECT_FALSE(Clean(invalid));
+  EXPECT_NE(Why(invalid).find("vr.anti_aliasing"), std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, VrSpatialToolbarDefaultsOnAndParsesBoolean) {
+  TemporaryDirectory temporary;
+  const auto defaults =
+      LoadRuntimeConfig(MapEnvironment(), temporary.Write("version: 1\n"));
+  ASSERT_TRUE(defaults) << defaults.error;
+  EXPECT_TRUE(defaults.config.vr_spatial_toolbar());
+
+  const auto off = LoadRuntimeConfig(
+      MapEnvironment(),
+      temporary.Write("version: 1\nvr:\n  spatial_toolbar: false\n"));
+  ASSERT_TRUE(off) << off.error;
+  EXPECT_FALSE(off.config.vr_spatial_toolbar());
+
+  const auto invalid = LoadRuntimeConfig(
+      MapEnvironment(),
+      temporary.Write("version: 1\nvr:\n  spatial_toolbar: sometimes\n"));
+  EXPECT_FALSE(Clean(invalid));
+  EXPECT_NE(Why(invalid).find("vr.spatial_toolbar"), std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, CloseOnLeaveDefaultsOffAndExports) {
+  TemporaryDirectory temporary;
+  const auto defaults =
+      LoadRuntimeConfig(MapEnvironment(), temporary.Write("version: 1\n"));
+  ASSERT_TRUE(defaults) << defaults.error;
+  EXPECT_FALSE(defaults.config.close_on_leave());
+
+  const auto on = LoadRuntimeConfig(
+      MapEnvironment(),
+      temporary.Write("version: 1\nwindow:\n  close_on_leave: true\n"));
+  ASSERT_TRUE(Clean(on)) << Why(on);
+  EXPECT_TRUE(on.config.close_on_leave());
+  std::string error;
+  ASSERT_TRUE(ExportRuntimeConfigEnvironment(on.config, &error)) << error;
+  EXPECT_STREQ(getenv("NIGHTCAP_CLOSE_ON_LEAVE"), "1");
+  unsetenv("NIGHTCAP_CLOSE_ON_LEAVE");
+
+  const auto invalid = LoadRuntimeConfig(
+      MapEnvironment(),
+      temporary.Write("version: 1\nwindow:\n  close_on_leave: sometimes\n"));
+  EXPECT_FALSE(Clean(invalid));
+  EXPECT_NE(Why(invalid).find("window.close_on_leave"), std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, VrOptionsMapToTheirVariables) {
+  TemporaryDirectory temporary;
+  const auto loaded = LoadRuntimeConfig(
+      MapEnvironment({{"MOCKTAIL_VR_RUNTIME", "wivrn"}}),
+      temporary.Write("version: 1\nvr:\n  runtime: steamvr\n  srgb: false\n"
+                      "  render_scale: 0.75\n  keyboard: false\n"
+                      "  hand_pose_source: grip\n  hand_pitch_offset: -35\n"));
+  ASSERT_TRUE(Clean(loaded)) << Why(loaded);
+  // The environment wins over the file; unset options stay unset.
+  using Options = std::vector<std::pair<std::string, std::string>>;
+  EXPECT_EQ(loaded.config.vr_options(),
+            (Options{{"MOCKTAIL_VR_RUNTIME", "wivrn"},
+                     {"MOCKTAIL_VR_SRGB", "0"},
+                     {"MOCKTAIL_VR_RENDER_SCALE", "0.75"},
+                     {"MOCKTAIL_VR_KEYBOARD", "0"},
+                     {"MOCKTAIL_VR_HAND_POSE_SOURCE", "grip"},
+                     {"MOCKTAIL_VR_HAND_PITCH_OFFSET", "-35"}}));
+
+  // A custom manifest becomes XR_RUNTIME_JSON; Monado is a runtime choice.
+  const auto manifest = LoadRuntimeConfig(
+      MapEnvironment(),
+      temporary.Write("version: 1\nvr:\n  runtime: monado\n"
+                      "  runtime_manifest: /opt/xr/runtime.json\n"));
+  ASSERT_TRUE(Clean(manifest)) << Why(manifest);
+  EXPECT_EQ(manifest.config.vr_options(),
+            (Options{{"MOCKTAIL_VR_RUNTIME", "monado"},
+                     {"XR_RUNTIME_JSON", "/opt/xr/runtime.json"}}));
+  const auto relative = LoadRuntimeConfig(
+      MapEnvironment(),
+      temporary.Write("version: 1\nvr:\n  runtime_manifest: runtime.json\n"));
+  EXPECT_FALSE(Clean(relative));
+  EXPECT_NE(Why(relative).find("vr.runtime_manifest"), std::string::npos);
+
+  // The older name still overrides vr.world_scale.
+  const auto old_name = LoadRuntimeConfig(
+      MapEnvironment({{"MOCKTAIL_VR_EYE_OFFSET_SCALE", "2"}}),
+      temporary.Write("version: 1\nvr:\n  world_scale: 1.5\n"));
+  ASSERT_TRUE(Clean(old_name)) << Why(old_name);
+  EXPECT_TRUE(old_name.config.vr_options().empty());
+
+  for (const char* line :
+       {"render_scale: 3", "world_scale: 0", "hand_pitch_offset: abc",
+        "hand_pose_source: palm", "keyboard: yes", "runtime: varjo"}) {
+    const std::string key = std::string("vr.") +
+                            std::string(line, std::strchr(line, ':') - line);
+    const auto invalid = LoadRuntimeConfig(
+        MapEnvironment(),
+        temporary.Write(std::string("version: 1\nvr:\n  ") + line + "\n"));
+    EXPECT_FALSE(Clean(invalid)) << line;
+    EXPECT_EQ(Why(invalid).rfind(key + " must be", 0), 0U) << Why(invalid);
+  }
+}
+
+TEST(RuntimeConfigFileTest, VrFrameRateLimitIsSeparateFromDesktopLimit) {
+  TemporaryDirectory temporary;
+  const auto defaults = LoadRuntimeConfig(
+      MapEnvironment({{"MOCKTAIL_VR_ENABLED", "1"}}),
+      temporary.Write("version: 1\n"));
+  ASSERT_TRUE(defaults) << defaults.error;
+  EXPECT_EQ(defaults.config.frame_rate().mode, FrameRateLimitMode::kUnmanaged);
+  EXPECT_EQ(defaults.config.vr_frame_rate().mode,
+            FrameRateLimitMode::kUnlimited);
+  EXPECT_EQ(defaults.config.active_frame_rate().mode,
+            FrameRateLimitMode::kUnlimited);
+
+  const auto file = temporary.Write(
+      "version: 1\ngraphics:\n  frame_rate_limit: 60\n"
+      "vr:\n  enabled: true\n  frame_rate_limit: 90\n");
+  const auto configured = LoadRuntimeConfig(MapEnvironment(), file);
+  ASSERT_TRUE(configured) << configured.error;
+  EXPECT_EQ(configured.config.frame_rate().fixed_fps, 60);
+  EXPECT_EQ(configured.config.vr_frame_rate().fixed_fps, 90);
+  EXPECT_EQ(configured.config.active_frame_rate().fixed_fps, 90);
+
+  const auto desktop =
+      LoadRuntimeConfig(MapEnvironment({{"MOCKTAIL_VR_ENABLED", "0"},
+                                        {"MOCKTAIL_VR_FRAME_RATE_LIMIT", "-1"}}),
+                        file);
+  ASSERT_TRUE(desktop) << desktop.error;
+  EXPECT_EQ(desktop.config.vr_frame_rate().mode,
+            FrameRateLimitMode::kUnmanaged);
+  EXPECT_EQ(desktop.config.active_frame_rate().fixed_fps, 60);
+
+  const auto invalid = LoadRuntimeConfig(
+      MapEnvironment(),
+      temporary.Write("version: 1\nvr:\n  frame_rate_limit: fastest\n"));
+  EXPECT_FALSE(Clean(invalid));
+  EXPECT_NE(Why(invalid).find("vr.frame_rate_limit"), std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, RejectsMalformedVrSectionAndUnsupportedKeys) {
+  TemporaryDirectory temporary;
+  for (const auto* yaml :
+       {"vr: true\n", "vr:\n  enabled: perhaps\n", "vr:\n  enabled: [true]\n",
+        "vr:\n  enable: true\n", "vr:\n  enabled: true\n  enabled: false\n"}) {
+    const auto result =
+        LoadRuntimeConfig(MapEnvironment(), temporary.Write(yaml));
+    EXPECT_FALSE(Clean(result)) << yaml;
+  }
+}
+
+TEST(RuntimeConfigFileTest, ExportsResolvedVrStateAndRejectsInvalidState) {
+  const char* previous = std::getenv("MOCKTAIL_VR_ENABLED");
+  const std::optional<std::string> saved =
+      previous ? std::optional<std::string>(previous) : std::nullopt;
+  std::string error;
+  const auto enabled = RuntimeConfig::FromEnvironment(
+      MapEnvironment({{"MOCKTAIL_VR_ENABLED", "on"}}));
+  EXPECT_TRUE(ExportRuntimeConfigEnvironment(enabled, &error)) << error;
+  EXPECT_STREQ(std::getenv("MOCKTAIL_VR_ENABLED"), "1");
+  EXPECT_TRUE(ExportRuntimeConfigEnvironment(
+      RuntimeConfig::FromEnvironment(MapEnvironment()), &error))
+      << error;
+  EXPECT_STREQ(std::getenv("MOCKTAIL_VR_ENABLED"), kDefaultVrEnabled ? "1" : "0");
+  EXPECT_FALSE(ExportRuntimeConfigEnvironment(
+      RuntimeConfig::FromEnvironment(
+          MapEnvironment({{"MOCKTAIL_VR_ENABLED", "invalid"}})),
+      &error));
+  EXPECT_STREQ(std::getenv("MOCKTAIL_VR_ENABLED"), kDefaultVrEnabled ? "1" : "0");
+  if (saved)
+    setenv("MOCKTAIL_VR_ENABLED", saved->c_str(), 1);
+  else
+    unsetenv("MOCKTAIL_VR_ENABLED");
 }
 
 TEST(RuntimeConfigBootstrapTest,
@@ -173,7 +437,7 @@ TEST(RuntimeConfigBootstrapTest,
            "startup.\n  output_device: default",
            "# between boots; prefer the exact device name when it is unique.\n"
            "  input_device: default",
-           "# Boolean (default: true): publish Nightcap activity to Discord "
+           "# Boolean (default: true): publish Ayaz activity to Discord "
            "Desktop.\n    # This never signs in to Discord and never reads an "
            "account token.\n    enabled: true",
            "# Boolean (default: true): show the current Roblox experience "
@@ -212,10 +476,10 @@ TEST(RuntimeConfigBootstrapTest,
            "starts with\n  "
            "# APKPure. Supported values: auto, apk-pure.\n  "
            "source: apk-pure",
-           "# String (default: auto): Nightcap's own updates. auto checks "
+           "# String (default: auto): Ayaz's own updates. auto checks "
            "GitHub at\n  # most every 6 hours and an AppImage installs a new "
            "release by itself;\n  # notify only checks; off never asks "
-           "GitHub. A Roblox build that needs\n  # a newer Nightcap still "
+           "GitHub. A Roblox build that needs\n  # a newer Ayaz still "
            "shows the update dialog.\n  nightcap: auto",
        }) {
     EXPECT_NE(defaults.find(documented_setting), std::string::npos)
@@ -383,6 +647,132 @@ input:
   }
 }
 
+TEST(RuntimeConfigFileTest, ServerHistoryKeepsTwentyByDefaultAndLoadsFromYaml) {
+  TemporaryDirectory defaulted_directory;
+  const RuntimeConfigLoadResult defaulted = LoadRuntimeConfig(
+      MapEnvironment(), defaulted_directory.Write("version: 1\n"));
+  ASSERT_TRUE(defaulted) << defaulted.error;
+  EXPECT_EQ(defaulted.config.server_history(), 20);
+
+  for (const int servers : {0, 5, 100}) {
+    TemporaryDirectory directory;
+    const RuntimeConfigLoadResult loaded = LoadRuntimeConfig(
+        MapEnvironment(),
+        directory.Write("version: 1\nlauncher:\n  server_history: " +
+                        std::to_string(servers) + "\n"));
+    ASSERT_TRUE(loaded) << loaded.error;
+    EXPECT_EQ(loaded.config.server_history(), servers);
+  }
+
+  for (const char* bad : {"101", "-1", "2.5", "off"}) {
+    TemporaryDirectory directory;
+    const RuntimeConfigLoadResult invalid = LoadRuntimeConfig(
+        MapEnvironment(),
+        directory.Write(std::string("version: 1\nlauncher:\n  server_history: ") +
+                        bad + "\n"));
+    EXPECT_NE(Why(invalid).find("launcher.server_history"), std::string::npos)
+        << bad;
+  }
+}
+
+TEST(RuntimeConfigFileTest, VrPlayButtonTakesTrueOrFalse) {
+  TemporaryDirectory directory;
+  const RuntimeConfigLoadResult loaded = LoadRuntimeConfig(
+      MapEnvironment(), directory.Write("version: 1\nvr:\n  play_button: true\n"));
+  ASSERT_TRUE(loaded) << loaded.error;
+
+  TemporaryDirectory bad;
+  EXPECT_NE(Why(LoadRuntimeConfig(
+                    MapEnvironment(),
+                    bad.Write("version: 1\nvr:\n  play_button: maybe\n")))
+                .find("vr.play_button must be true or false"),
+            std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, LauncherShowsByDefaultAndTakesQuickSettings) {
+  TemporaryDirectory defaulted_directory;
+  const RuntimeConfigLoadResult defaulted = LoadRuntimeConfig(
+      MapEnvironment(), defaulted_directory.Write("version: 1\n"));
+  ASSERT_TRUE(defaulted) << defaulted.error;
+  EXPECT_FALSE(defaulted.config.open_game_directly());
+
+  TemporaryDirectory directory;
+  const RuntimeConfigLoadResult loaded = LoadRuntimeConfig(
+      MapEnvironment(),
+      directory.Write("version: 1\nlauncher:\n  open_game_directly: true\n"
+                      "  quick_settings: overlay.fps,overlay.ping\n"));
+  ASSERT_TRUE(loaded) << loaded.error;
+  EXPECT_TRUE(loaded.config.open_game_directly());
+
+  TemporaryDirectory bad_switch;
+  EXPECT_NE(Why(LoadRuntimeConfig(MapEnvironment(),
+                                  bad_switch.Write("version: 1\nlauncher:\n"
+                                                   "  open_game_directly: "
+                                                   "maybe\n")))
+                .find("launcher.open_game_directly"),
+            std::string::npos);
+  TemporaryDirectory bad_list;
+  EXPECT_NE(Why(LoadRuntimeConfig(MapEnvironment(),
+                                  bad_list.Write("version: 1\nlauncher:\n"
+                                                 "  quick_settings: "
+                                                 "\"overlay.fps; rm\"\n")))
+                .find("launcher.quick_settings"),
+            std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, LoadsWhatTheLauncherDoesAfterPlay) {
+  TemporaryDirectory directory;
+  const RuntimeConfigLoadResult loaded = LoadRuntimeConfig(
+      MapEnvironment(),
+      directory.Write("version: 1\nlauncher:\n  after_play: minimize\n"
+                      "  reopen_after_game: true\n"));
+  EXPECT_TRUE(Clean(loaded)) << Why(loaded);
+  TemporaryDirectory bad_choice;
+  EXPECT_NE(Why(LoadRuntimeConfig(MapEnvironment(),
+                                  bad_choice.Write("version: 1\nlauncher:\n"
+                                                   "  after_play: hide\n")))
+                .find("launcher.after_play must be keep, minimize, or close"),
+            std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, LoadsTheWindowOpacity) {
+  TemporaryDirectory directory;
+  const RuntimeConfigLoadResult loaded = LoadRuntimeConfig(
+      MapEnvironment(),
+      directory.Write("version: 1\nlauncher:\n  window_opacity: 85\n"));
+  EXPECT_TRUE(Clean(loaded)) << Why(loaded);
+  TemporaryDirectory too_low;
+  EXPECT_NE(Why(LoadRuntimeConfig(MapEnvironment(),
+                                  too_low.Write("version: 1\nlauncher:\n"
+                                                "  window_opacity: 30\n")))
+                .find("launcher.window_opacity must be"),
+            std::string::npos);
+}
+
+TEST(RuntimeConfigFileTest, LoadsTheHomeBackground) {
+  TemporaryDirectory directory;
+  const RuntimeConfigLoadResult loaded = LoadRuntimeConfig(
+      MapEnvironment(),
+      directory.Write("version: 1\nlauncher:\n  home_background: custom\n"
+                      "  home_background_image: /home/a/dusk.jpg\n"));
+  EXPECT_TRUE(Clean(loaded)) << Why(loaded);
+
+  TemporaryDirectory bad_choice;
+  EXPECT_NE(Why(LoadRuntimeConfig(MapEnvironment(),
+                                  bad_choice.Write("version: 1\nlauncher:\n"
+                                                   "  home_background: "
+                                                   "neon\n")))
+                .find("launcher.home_background must be"),
+            std::string::npos);
+  TemporaryDirectory relative;
+  EXPECT_NE(Why(LoadRuntimeConfig(MapEnvironment(),
+                                  relative.Write("version: 1\nlauncher:\n"
+                                                 "  home_background_image: "
+                                                 "dusk.jpg\n")))
+                .find("launcher.home_background_image"),
+            std::string::npos);
+}
+
 TEST(RuntimeConfigFileTest, SystemCursorDefaultsOffAndLoadsFromYaml) {
   TemporaryDirectory defaulted_directory;
   const RuntimeConfigLoadResult defaulted = LoadRuntimeConfig(
@@ -423,6 +813,7 @@ version: 1
 )yaml"));
   ASSERT_TRUE(defaulted) << defaulted.error;
   EXPECT_FALSE(defaulted.config.overlay().location);
+  EXPECT_FALSE(defaulted.config.overlay().location_flag);
   EXPECT_FALSE(defaulted.config.overlay().fps);
   EXPECT_FALSE(defaulted.config.overlay().ping);
   EXPECT_EQ(defaulted.config.overlay().position, OverlayPosition::kBottomLeft);
@@ -437,10 +828,12 @@ overlay:
   fps: true
   ping: false
   position: top_right
+  location_flag: true
   location_offset: 40
 )yaml"));
   ASSERT_TRUE(configured) << configured.error;
   EXPECT_EQ(configured.config.overlay().location_offset, 40);
+  EXPECT_TRUE(configured.config.overlay().location_flag);
   EXPECT_TRUE(configured.config.overlay().location);
   EXPECT_TRUE(configured.config.overlay().fps);
   EXPECT_FALSE(configured.config.overlay().ping);
@@ -1478,6 +1871,169 @@ TEST(RuntimeConfigFileTest, ValidatesAndExportsPresentModes) {
   unsetenv("MOCKTAIL_PRESENT_MODE");
 }
 
+TEST(RuntimeConfigFileTest, EffectiveAyazProfilesPreserveAutomaticRestAndTextureBudget) {
+  for (const char* profile : {"", "base", "play", "share", "max"}) {
+    SCOPED_TRACE(profile);
+    TemporaryDirectory temporary;
+    const std::string yaml = std::string("version: 1\n") +
+        (*profile ? std::string("performance:\n  profile: ") + profile + "\n" : "");
+    const auto file = temporary.Write(yaml);
+    const auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
+    ASSERT_TRUE(loaded) << loaded.error;
+    const bool sleeps = std::string(profile) == "share" || std::string(profile) == "max";
+    const bool budget = *profile && std::string(profile) != "base";
+    EXPECT_EQ(loaded.config.engine_pump_rest(), sleeps ? "sleep" : "");
+    EXPECT_EQ(loaded.config.small_texture_upscale(), budget ? "1" : "");
+    std::string error;
+    ASSERT_TRUE(ExportRuntimeConfigEnvironment(loaded.config, &error)) << error;
+    if (sleeps) EXPECT_STREQ(getenv("MOCKTAIL_ENGINE_PUMP_REST"), "sleep");
+    else EXPECT_EQ(getenv("MOCKTAIL_ENGINE_PUMP_REST"), nullptr);
+    EnginePumpRestInputs inputs;
+    inputs.cpu_has_mwaitx = true;
+    inputs.override = getenv("MOCKTAIL_ENGINE_PUMP_REST");
+    EXPECT_EQ(ChooseEnginePumpRestMode(inputs),
+              sleeps ? EnginePumpRestMode::kSleep : EnginePumpRestMode::kMwaitx);
+    if (budget) EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "1");
+    else EXPECT_EQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), nullptr);
+  }
+  unsetenv("MOCKTAIL_ENGINE_PUMP_REST");
+  unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE");
+}
+
+TEST(RuntimeConfigFileTest, EffectiveAyazProfilesRespectExplicitRestOverrides) {
+  for (const char* mode : {"auto", "sleep", "mwaitx", "tpause", "spin"}) {
+    TemporaryDirectory temporary;
+    const auto file = temporary.Write(std::string("version: 1\nperformance:\n  profile: max\n  engine_pump_rest: ") + mode + "\n");
+    const auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
+    ASSERT_TRUE(loaded) << loaded.error;
+    EXPECT_EQ(loaded.config.engine_pump_rest(), std::string(mode) == "auto" ? "" : mode);
+    const auto overridden = LoadRuntimeConfig(
+        MapEnvironment({{"MOCKTAIL_ENGINE_PUMP_REST", "mwaitx"},
+                        {"MOCKTAIL_SMALL_TEXTURE_UPSCALE", "2"}}), file);
+    ASSERT_TRUE(overridden) << overridden.error;
+    std::string error;
+    ASSERT_TRUE(ExportRuntimeConfigEnvironment(overridden.config, &error)) << error;
+    EXPECT_STREQ(getenv("MOCKTAIL_ENGINE_PUMP_REST"), "mwaitx");
+    EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "2");
+  }
+  unsetenv("MOCKTAIL_ENGINE_PUMP_REST");
+  unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE");
+}
+
+TEST(RuntimeConfigFileTest, LoadsAyazPerformanceControlsAndExportsThem) {
+  TemporaryDirectory temporary;
+  const auto file = temporary.Write(
+      "version: 1\nperformance:\n  texture_workers: 4\n"
+      "  host_fps: 144\n  engine_pump_rest: sleep\n");
+  const auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
+  ASSERT_TRUE(loaded) << loaded.error;
+  EXPECT_EQ(loaded.config.texture_workers(), "4");
+  EXPECT_EQ(loaded.config.host_fps(), "144");
+  EXPECT_EQ(loaded.config.engine_pump_rest(), "sleep");
+  std::string error;
+  ASSERT_TRUE(ExportRuntimeConfigEnvironment(loaded.config, &error)) << error;
+  EXPECT_STREQ(getenv("AYAZ_TEXTURE_WORKERS"), "4");
+  EXPECT_STREQ(getenv("NIGHTCAP_HOST_FPS"), "144");
+  EXPECT_STREQ(getenv("MOCKTAIL_ENGINE_PUMP_REST"), "sleep");
+  unsetenv("AYAZ_TEXTURE_WORKERS");
+  unsetenv("NIGHTCAP_HOST_FPS");
+  unsetenv("MOCKTAIL_ENGINE_PUMP_REST");
+}
+
+TEST(RuntimeConfigFileTest, LoadsNativePerformanceOptIns) {
+  const auto defaults = LoadRuntimeConfigText(MapEnvironment(), "version: 1\n");
+  ASSERT_TRUE(defaults) << defaults.error;
+  EXPECT_FALSE(defaults.config.adaptive_texture_workers());
+  EXPECT_FALSE(defaults.config.developer_telemetry());
+  EXPECT_EQ(defaults.config.etc2_wave_size(), "auto");
+  const auto configured = LoadRuntimeConfigText(MapEnvironment(),
+      "version: 1\nperformance:\n  texture_quality: quality\n"
+      "  adaptive_texture_workers: true\n  developer_telemetry: true\n"
+      "  etc2_wave_size: 32\n");
+  ASSERT_TRUE(Clean(configured)) << configured.error;
+  EXPECT_TRUE(configured.config.adaptive_texture_workers());
+  EXPECT_TRUE(configured.config.developer_telemetry());
+  EXPECT_EQ(configured.config.etc2_wave_size(), "32");
+  EXPECT_FALSE(configured.config.texture_compression());
+  EXPECT_FALSE(configured.config.smooth_texture_loading());
+  EXPECT_TRUE(configured.config.small_texture_upscale().empty());
+  std::string error;
+  ASSERT_TRUE(ExportRuntimeConfigEnvironment(configured.config, &error)) << error;
+  EXPECT_STREQ(getenv("AYAZ_ADAPTIVE_TEXTURE_WORKERS"), "1");
+  EXPECT_STREQ(getenv("AYAZ_DEVELOPER_TELEMETRY"), "1");
+  EXPECT_STREQ(getenv("AYAZ_ETC2_WAVE_SIZE"), "32");
+  EXPECT_EQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), nullptr);
+  for (const char* name : {"AYAZ_ADAPTIVE_TEXTURE_WORKERS", "AYAZ_DEVELOPER_TELEMETRY",
+                           "AYAZ_ETC2_WAVE_SIZE", "MOCKTAIL_SMALL_TEXTURE_UPSCALE"})
+    unsetenv(name);
+  const auto explicit_values = LoadRuntimeConfigText(
+      MapEnvironment({{"AYAZ_DEVELOPER_TELEMETRY", "0"}}),
+      "version: 1\nperformance:\n  texture_quality: quality\n"
+      "  developer_telemetry: true\ngraphics:\n  texture_compression: true\n");
+  ASSERT_TRUE(Clean(explicit_values)) << explicit_values.error;
+  EXPECT_FALSE(explicit_values.config.developer_telemetry());
+  EXPECT_TRUE(explicit_values.config.texture_compression());
+}
+
+TEST(RuntimeConfigFileTest, TextureQualityPresetOverridesOnlyProfileDefaults) {
+  for (const char* profile : {"base", "play", "share", "max"}) {
+    for (const char* quality : {"auto", "quality", "memory"}) {
+      SCOPED_TRACE(std::string(profile) + "/" + quality);
+      const std::string yaml =
+          std::string("version: 1\nperformance:\n  profile: ") + profile +
+          "\n  texture_quality: " + quality + "\n";
+      const bool budget = std::string_view(quality) == "memory" ||
+          (std::string_view(quality) == "auto" &&
+           std::string_view(profile) != "base");
+      const auto loaded = LoadRuntimeConfigText(MapEnvironment(), yaml);
+      ASSERT_TRUE(Clean(loaded)) << loaded.error;
+      EXPECT_EQ(loaded.config.small_texture_upscale(), budget ? "1" : "");
+      std::string error;
+      // Export must remove a stale factor as well as preserve an explicit one.
+      ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "8", 1), 0);
+      ASSERT_TRUE(ExportRuntimeConfigEnvironment(loaded.config, &error)) << error;
+      if (budget) {
+        EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "1");
+      } else {
+        EXPECT_EQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), nullptr);
+      }
+      const auto overridden = LoadRuntimeConfigText(
+          MapEnvironment({{"MOCKTAIL_SMALL_TEXTURE_UPSCALE", "2"}}), yaml);
+      ASSERT_TRUE(Clean(overridden)) << overridden.error;
+      EXPECT_EQ(overridden.config.small_texture_upscale(), "2");
+      ASSERT_TRUE(ExportRuntimeConfigEnvironment(overridden.config, &error)) << error;
+      EXPECT_STREQ(getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), "2");
+    }
+  }
+  unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE");
+}
+
+TEST(RuntimeConfigFileTest, RejectsInvalidAyazPerformanceControls) {
+  for (const auto* entry : {"texture_workers: 9", "host_fps: -1",
+                            "engine_pump_rest: invalid", "profile: invalid",
+                            "etc2_wave_size: 64", "texture_quality: invalid",
+                            "developer_telemetry: invalid", "adaptive_texture_workers: invalid"}) {
+    SCOPED_TRACE(entry);
+    TemporaryDirectory temporary;
+    const auto file = temporary.Write(std::string("version: 1\nperformance:\n  ") +
+                                      entry + "\n");
+    EXPECT_FALSE(Clean(LoadRuntimeConfig(MapEnvironment(), file)));
+  }
+}
+
+TEST(RuntimeConfigFileTest, AyazMaxProfilePreservesExplicitOverrides) {
+  TemporaryDirectory temporary;
+  const auto file = temporary.Write(
+      "version: 1\nperformance:\n  profile: max\n"
+      "graphics:\n  vsync: on\n");
+  const auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
+  ASSERT_TRUE(loaded) << loaded.error;
+  EXPECT_EQ(loaded.config.vsync_mode(), "on");
+  EXPECT_FALSE(loaded.config.asset_overlay());
+  EXPECT_FALSE(loaded.config.texture_overrides());
+  EXPECT_FALSE(loaded.config.overlay().fps);
+}
+
 TEST(RuntimeConfigFileTest, LoadsTextureCompressionFromFile) {
   TemporaryDirectory temporary;
   const std::filesystem::path file = temporary.Write(R"yaml(
@@ -1674,75 +2230,17 @@ TEST(RuntimeConfigFileTest, RejectsMalformedYaml) {
   EXPECT_NE(loaded.error.find("invalid YAML"), std::string::npos);
 }
 
-TEST(RuntimeConfigFileTest, FleasionRoutesThroughConfiguredLoopbackPort) {
+TEST(RuntimeConfigFileTest, AnOldFleasionSectionLoadsAndDoesNothing) {
   TemporaryDirectory temporary;
   const auto file = temporary.Write(
-      "integrations:\n  fleasion:\n    enabled: true\n    proxy_mode: env\n"
-      "    proxy_port: 59443\n    ca_certificate: /tmp/fleasion-ca.crt\n");
-  auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
-  ASSERT_TRUE(loaded) << loaded.error;
-  EXPECT_TRUE(loaded.config.fleasion_enabled());
-  ASSERT_TRUE(loaded.config.network_proxy());
-  EXPECT_EQ(loaded.config.network_proxy()->host, "127.0.0.1");
-  EXPECT_EQ(loaded.config.network_proxy()->port, 59443);
-  EXPECT_EQ(*loaded.config.fleasion_ca_certificate(), "/tmp/fleasion-ca.crt");
-  loaded = LoadRuntimeConfig(MapEnvironment({{"MOCKTAIL_FLEASION_ENABLED", "0"}}), file);
-  ASSERT_TRUE(loaded) << loaded.error;
-  EXPECT_FALSE(loaded.config.fleasion_enabled());
-  EXPECT_FALSE(loaded.config.network_proxy());
-}
-
-TEST(RuntimeConfigFileTest, FleasionRejectsInvalidConfigurationAndProxyConflicts) {
-  TemporaryDirectory temporary;
-  for (const char* setting : {"proxy_port: 0", "proxy_port: 65536", "proxy_port: 123x",
-                              "proxy_mode: invalid", "ca_certificate: relative.pem"}) {
-    const auto file = temporary.Write(std::string(
-        "integrations:\n  fleasion:\n    enabled: true\n    ") + setting + "\n");
-    EXPECT_FALSE(LoadRuntimeConfig(MapEnvironment(), file)) << setting;
-  }
-  const auto file = temporary.Write("integrations:\n  fleasion:\n    enabled: true\n");
-  EXPECT_FALSE(LoadRuntimeConfig(MapEnvironment({{"MOCKTAIL_USE_SYSTEM_PROXY", "1"}}), file));
-  EXPECT_FALSE(LoadRuntimeConfig(MapEnvironment({{"MOCKTAIL_HTTP_PROXY_HOST", "other"},
-                                                {"MOCKTAIL_HTTP_PROXY_PORT", "3128"}}), file));
-}
-
-TEST(RuntimeConfigFileTest, FleasionEnvironmentRoundTripsAndHostsModeDoesNotSetProxy) {
-  TemporaryDirectory temporary;
-  const auto file = temporary.Write("integrations:\n  fleasion:\n    enabled: true\n"
-                                     "    proxy_mode: hosts\n");
+      "version: 1\nintegrations:\n  fleasion:\n    enabled: true\n"
+      "    proxy_mode: env\n    proxy_port: 59443\n"
+      "    ca_certificate: /tmp/fleasion-ca.crt\n"
+      "    clear_cache_on_launch: true\n");
   const auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
-  ASSERT_TRUE(loaded) << loaded.error;
+  EXPECT_TRUE(Clean(loaded)) << Why(loaded);
+  // Fleasion's proxy mode used to route Roblox through this port.
   EXPECT_FALSE(loaded.config.network_proxy());
-  std::string error;
-  ASSERT_TRUE(ExportRuntimeConfigEnvironment(loaded.config, &error)) << error;
-  const auto resolved = RuntimeConfig::FromEnvironment(ProcessEnvironment());
-  EXPECT_TRUE(resolved.fleasion_enabled());
-  EXPECT_TRUE(resolved.fleasion_valid());
-  EXPECT_EQ(resolved.fleasion_proxy_mode(), "hosts");
-  ASSERT_TRUE(ExportRuntimeConfigEnvironment(RuntimeConfig::FromEnvironment(MapEnvironment()), &error));
-}
-
-TEST(RuntimeConfigFileTest, FleasionCanClearTheRobloxCacheOnLaunch) {
-  TemporaryDirectory temporary;
-  auto file = temporary.Write("integrations:\n  fleasion:\n    enabled: true\n");
-  auto loaded = LoadRuntimeConfig(MapEnvironment(), file);
-  ASSERT_TRUE(loaded) << loaded.error;
-  EXPECT_FALSE(loaded.config.fleasion_clear_cache_on_launch());
-
-  file = temporary.Write("integrations:\n  fleasion:\n    enabled: true\n"
-                         "    clear_cache_on_launch: true\n");
-  loaded = LoadRuntimeConfig(MapEnvironment(), file);
-  ASSERT_TRUE(loaded) << loaded.error;
-  EXPECT_TRUE(loaded.config.fleasion_clear_cache_on_launch());
-  std::string error;
-  ASSERT_TRUE(ExportRuntimeConfigEnvironment(loaded.config, &error)) << error;
-  EXPECT_TRUE(RuntimeConfig::FromEnvironment(ProcessEnvironment())
-                  .fleasion_clear_cache_on_launch());
-  ASSERT_TRUE(ExportRuntimeConfigEnvironment(RuntimeConfig::FromEnvironment(MapEnvironment()), &error));
-
-  file = temporary.Write("integrations:\n  fleasion:\n    enabled: true\n"
-                         "    clear_cache_on_launch: sometimes\n");
-  EXPECT_FALSE(Clean(LoadRuntimeConfig(MapEnvironment(), file)));
 }
 
 }  // namespace

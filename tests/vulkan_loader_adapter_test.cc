@@ -1,5 +1,10 @@
 #include <gtest/gtest.h>
 #include <vulkan/vulkan.h>
+#include "mocktail/developer-telemetry.h"
+#include "mocktail/graphics/texture_wave32.h"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 
 #include <dlfcn.h>
 #include <sys/wait.h>
@@ -8,6 +13,54 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+SDL_Window* g_window = nullptr;
+bool g_vr_handles_device = false;
+unsigned g_vr_device_calls = 0;
+bool g_vr_saw_wave32 = false;
+}  // namespace
+
+// The adapter asks the host process for its window through these.
+extern "C" __attribute__((visibility("default"), used)) void*
+mocktail_window_backend_window() {
+  return g_window;
+}
+
+extern "C" __attribute__((visibility("default"), used)) bool
+mocktail_window_uses_direct_vulkan() {
+  return true;
+}
+
+namespace {
+mocktail::telemetry::Counters g_test_telemetry;
+}
+
+// Model a VR-enabled executable whose hook is exported even when inactive.
+// The active case deliberately reports a final error without creating a device.
+extern "C" __attribute__((visibility("default"), used)) bool
+mocktail_vr_xr_create_vulkan_device(
+    VkPhysicalDevice, const VkDeviceCreateInfo* info,
+    const VkAllocationCallbacks*, VkDevice* device, VkResult* result) {
+  ++g_vr_device_calls;
+  for (auto* next = static_cast<const VkBaseInStructure*>(info->pNext);
+       next; next = next->pNext) {
+    if (next->sType ==
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES) {
+      g_vr_saw_wave32 = true;
+    }
+  }
+  if (!g_vr_handles_device) return false;
+  *device = VK_NULL_HANDLE;
+  *result = VK_ERROR_FEATURE_NOT_PRESENT;
+  return true;
+}
+
+extern "C" mocktail::telemetry::Counters* mocktail_developer_telemetry_v1() {
+  return &g_test_telemetry;
+}
 
 namespace {
 
@@ -57,6 +110,34 @@ void ExpectAdapterDispatch(bool host_first) {
   EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
+TEST(VulkanLoaderAdapterTest, DeveloperTelemetryBridgeIsOptInAcrossElfModules) {
+  for (bool enabled : {false, true}) {
+    const pid_t child = fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+      if (setenv("AYAZ_DEVELOPER_TELEMETRY", enabled ? "1" : "0", 1) != 0)
+        std::_Exit(20);
+      g_test_telemetry.active.store(true);
+      void* adapter = dlopen(MOCKTAIL_VULKAN_ADAPTER, RTLD_NOW | RTLD_LOCAL);
+      if (!adapter) std::_Exit(21);
+      auto update = reinterpret_cast<PFN_vkUpdateDescriptorSets>(
+          dlsym(adapter, "vkUpdateDescriptorSets"));
+      if (!update) std::_Exit(22);
+      // Exercise the unregistered-device early return: no driver call or
+      // real Vulkan device is involved. The wrapper still times its own work.
+      for (unsigned i = 0; i < 1024; ++i)
+        update(VK_NULL_HANDLE, 0, nullptr, 0, nullptr);
+      const auto count = g_test_telemetry.timings[
+          static_cast<unsigned>(mocktail::telemetry::Metric::Descriptor)].samples.load();
+      std::_Exit(count == (enabled ? 16u : 0u) ? 0 : 23);
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0) << enabled;
+  }
+}
+
 TEST(VulkanLoaderAdapterTest, KeepsOwnDispatchWhenHostLoadsFirst) {
   ExpectAdapterDispatch(true);
 }
@@ -100,6 +181,230 @@ TEST(VulkanLoaderAdapterTest, ExportsItsOwnBarrierCommands) {
   int status = 0;
   ASSERT_EQ(waitpid(child, &status, 0), child);
   ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+constexpr int kNoVulkan = 77;
+
+std::string ReadAll(std::FILE* file) {
+  std::string text;
+  char buffer[4096];
+  std::rewind(file);
+  for (size_t read = 0;
+       (read = std::fread(buffer, 1, sizeof(buffer), file)) != 0;) {
+    text.append(buffer, read);
+  }
+  return text;
+}
+
+// Use the actual adapter and host driver. Capability checks are made using
+// the host loader, not the adapter's emulated ETC2 feature advertisement.
+int RunVrWave32Scenario(bool vr_handles_device) {
+  std::FILE* log = std::tmpfile();
+  if (log == nullptr || dup2(fileno(log), STDERR_FILENO) < 0) return 30;
+  if (setenv("MOCKTAIL_DISABLE_ETC2_EMULATION", "0", 1) ||
+      setenv("MOCKTAIL_ETC2_GPU_DECODE", "1", 1) ||
+      setenv("AYAZ_ETC2_WAVE_SIZE", "32", 1)) return 31;
+  g_vr_handles_device = vr_handles_device;
+  if (!SDL_Init(SDL_INIT_VIDEO)) return kNoVulkan;
+  g_window = SDL_CreateWindow("Wave32 adapter test", 64, 64,
+                              SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
+  if (g_window == nullptr) return kNoVulkan;
+  void* adapter = dlopen(MOCKTAIL_VULKAN_ADAPTER, RTLD_NOW | RTLD_LOCAL);
+  void* host = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  if (adapter == nullptr || host == nullptr) return 32;
+  const auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(
+      dlsym(adapter, "vkCreateInstance"));
+  const auto create_device = reinterpret_cast<PFN_vkCreateDevice>(
+      dlsym(adapter, "vkCreateDevice"));
+  const auto get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+      dlsym(host, "vkGetInstanceProcAddr"));
+  if (!create_instance || !create_device || !get) return 33;
+  VkApplicationInfo app{};
+  app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+  app.apiVersion = VK_API_VERSION_1_2;
+  VkInstanceCreateInfo instance_info{};
+  instance_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+  instance_info.pApplicationInfo = &app;
+  VkInstance instance = VK_NULL_HANDLE;
+  if (create_instance(&instance_info, nullptr, &instance) != VK_SUCCESS)
+    return kNoVulkan;
+  const auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
+      get(instance, "vkEnumeratePhysicalDevices"));
+  const auto features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
+      get(instance, "vkGetPhysicalDeviceFeatures"));
+  const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+      get(instance, "vkGetPhysicalDeviceProperties"));
+  const auto queues = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+      get(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+  if (!enumerate || !features || !properties || !queues) return 34;
+  std::uint32_t count = 0;
+  if (enumerate(instance, &count, nullptr) != VK_SUCCESS || !count)
+    return kNoVulkan;
+  std::vector<VkPhysicalDevice> physical(count);
+  if (enumerate(instance, &count, physical.data()) != VK_SUCCESS) return 35;
+  for (auto gpu : physical) {
+    VkPhysicalDeviceFeatures supported{};
+    features(gpu, &supported);
+    VkPhysicalDeviceProperties props{};
+    properties(gpu, &props);
+    std::uint32_t family_count = 0;
+    queues(gpu, &family_count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(family_count);
+    queues(gpu, &family_count, families.data());
+    for (std::uint32_t family = 0; family < family_count; ++family) {
+      constexpr VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+      if (!families[family].queueCount ||
+          (families[family].queueFlags & required) != required) continue;
+      const float priority = 1.0F;
+      VkDeviceQueueCreateInfo queue{};
+      queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+      queue.queueFamilyIndex = family;
+      queue.queueCount = 1;
+      queue.pQueuePriorities = &priority;
+      VkDeviceCreateInfo info{};
+      info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+      info.queueCreateInfoCount = 1;
+      info.pQueueCreateInfos = &queue;
+      if (!vr_handles_device) {
+        if (supported.textureCompressionETC2) continue;
+        auto probe = info;
+        mocktail::graphics::TextureWave32Request capability;
+        if (!capability.Prepare(
+                probe, gpu, app.apiVersion, props.apiVersion,
+                reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+                    get(instance, "vkGetPhysicalDeviceFeatures2")),
+                reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+                    get(instance, "vkGetPhysicalDeviceProperties2")),
+                reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(
+                    get(instance, "vkEnumerateDeviceExtensionProperties")))) continue;
+      }
+      VkDevice device = VK_NULL_HANDLE;
+      const VkResult result = create_device(gpu, &info, nullptr, &device);
+      if (g_vr_device_calls != 1 || g_vr_saw_wave32) return 36;
+      if (vr_handles_device)
+        return result == VK_ERROR_FEATURE_NOT_PRESENT && device == VK_NULL_HANDLE
+                   ? 0 : 37;
+      if (result != VK_SUCCESS || device == VK_NULL_HANDLE) return 38;
+      const std::string output = ReadAll(log);
+      if (output.find("ETC2 GPU decode enabled (Wave32)") == std::string::npos) {
+        std::fprintf(stdout, "%s", output.c_str());
+        std::fflush(stdout);
+        return 39;
+      }
+      return 0;
+    }
+  }
+  return kNoVulkan;
+}
+
+void ExpectVrWave32Scenario(bool vr_handles_device) {
+  const pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) std::_Exit(RunVrWave32Scenario(vr_handles_device));
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFEXITED(status));
+  if (WEXITSTATUS(status) == kNoVulkan) {
+    GTEST_SKIP() << "No compatible Vulkan device or SDL window";
+  }
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+TEST(VulkanLoaderAdapterTest, DesktopWave32SurvivesAnInactiveVrHook) {
+  ExpectVrWave32Scenario(false);
+}
+
+TEST(VulkanLoaderAdapterTest, ActiveVrHookOwnsDeviceCreationAndError) {
+  ExpectVrWave32Scenario(true);
+}
+
+// Game instance, a library's instance and device, then the game leaving.
+int RunLibraryDeviceScenario() {
+  std::FILE* log = std::tmpfile();
+  if (log == nullptr || dup2(fileno(log), STDERR_FILENO) < 0) return 10;
+  if (!SDL_Init(SDL_INIT_VIDEO)) return kNoVulkan;
+  g_window = SDL_CreateWindow("adapter test", 64, 64,
+                              SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
+  if (g_window == nullptr) return kNoVulkan;
+  void* adapter = dlopen(MOCKTAIL_VULKAN_ADAPTER, RTLD_NOW | RTLD_LOCAL);
+  if (adapter == nullptr) return 11;
+#define LOAD(name)                                                       \
+  const auto name = reinterpret_cast<PFN_##name>(dlsym(adapter, #name)); \
+  if (name == nullptr) return 12
+  LOAD(vkCreateInstance);
+  LOAD(vkDestroyInstance);
+  LOAD(vkGetInstanceProcAddr);
+  LOAD(vkCreateDevice);
+  LOAD(vkDestroyDevice);
+  LOAD(vkGetDeviceQueue);
+  LOAD(vkQueueSubmit);
+#undef LOAD
+
+  VkInstanceCreateInfo instance_info{};
+  instance_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+  VkInstance game = VK_NULL_HANDLE;
+  VkInstance library = VK_NULL_HANDLE;
+  if (vkCreateInstance(&instance_info, nullptr, &game) != VK_SUCCESS) {
+    return kNoVulkan;
+  }
+  if (vkCreateInstance(&instance_info, nullptr, &library) != VK_SUCCESS) {
+    return 13;
+  }
+  const auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
+      vkGetInstanceProcAddr(library, "vkEnumeratePhysicalDevices"));
+  std::uint32_t count = 0;
+  if (enumerate == nullptr ||
+      enumerate(library, &count, nullptr) != VK_SUCCESS || count == 0) {
+    return kNoVulkan;
+  }
+  std::vector<VkPhysicalDevice> physical(count);
+  if (enumerate(library, &count, physical.data()) != VK_SUCCESS) return 14;
+
+  const float priority = 1.0F;
+  VkDeviceQueueCreateInfo queue_info{};
+  queue_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+  queue_info.queueCount = 1;
+  queue_info.pQueuePriorities = &priority;
+  VkDeviceCreateInfo device_info{};
+  device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+  device_info.queueCreateInfoCount = 1;
+  device_info.pQueueCreateInfos = &queue_info;
+  VkDevice device = VK_NULL_HANDLE;
+  if (vkCreateDevice(physical[0], &device_info, nullptr, &device) !=
+      VK_SUCCESS) {
+    return 15;
+  }
+  if (ReadAll(log).find("VkDevice created for a nested caller") ==
+      std::string::npos) {
+    return 20;  // the library's device was adopted as the game's
+  }
+  VkQueue queue = VK_NULL_HANDLE;
+  vkGetDeviceQueue(device, 0, 0, &queue);
+  if (queue == VK_NULL_HANDLE) return 16;
+  if (vkQueueSubmit(queue, 0, nullptr, VK_NULL_HANDLE) != VK_SUCCESS) return 17;
+
+  vkDestroyInstance(game, nullptr);
+  if (vkQueueSubmit(queue, 0, nullptr, VK_NULL_HANDLE) != VK_SUCCESS) {
+    return 21;  // the game leaving took the library's queue with it
+  }
+  vkDestroyDevice(device, nullptr);
+  vkDestroyInstance(library, nullptr);
+  return 0;
+}
+
+TEST(VulkanLoaderAdapterTest, ALibrarysDeviceOutlivesTheGamesInstance) {
+  const pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    std::_Exit(RunLibraryDeviceScenario());
+  }
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFEXITED(status));
+  if (WEXITSTATUS(status) == kNoVulkan) {
+    GTEST_SKIP() << "no Vulkan window or driver here";
+  }
   EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 

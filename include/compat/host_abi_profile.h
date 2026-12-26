@@ -93,9 +93,7 @@ struct HostAbiProfile {
   // Exact payload initializer that constructs the native registry needed by
   // JNI callbacks registered during the selected constructor replay.
   NativePreJniBootstrapProfile native_pre_jni_bootstrap;
-  // Strategy used when MOCKTAIL_HOST_ALLOCATOR_BRIDGES has no explicit
-  // override. New verified payloads retain their native allocator; researched
-  // legacy profiles keep the historical host-bridge default.
+  // Recorded by the deriver; the runtime always keeps the native allocator.
   HostAllocatorStrategy default_allocator_strategy =
       HostAllocatorStrategy::kHostBridges;
   bool host_allocator_bridges_supported = true;
@@ -103,7 +101,6 @@ struct HostAbiProfile {
   bool HasValidConstructorRanges() const noexcept;
   bool AllowsConstructor(size_t index) const noexcept;
   size_t ConstructorRangeBegin() const noexcept;
-  size_t ConstructorRangeEndExclusive() const noexcept;
   bool HasValidNativeMimallocConstructorRanges() const noexcept;
   bool AllowsNativeMimallocConstructor(size_t index) const noexcept;
   size_t NativeMimallocConstructorRangeBegin() const noexcept;
@@ -120,9 +117,6 @@ struct HostAbiProfile {
   bool HasVerifiedConstructorPolicy(
       size_t jni_singleton_constructor) const noexcept;
   bool HasValidNativePreJniBootstrap() const noexcept;
-  HostAllocatorStrategy ResolveAllocatorStrategy(
-      bool host_bridges_override_present,
-      bool host_bridges_override_enabled) const noexcept;
 };
 
 const HostAbiProfile *FindHostAbiProfile(std::string_view build_id) noexcept;

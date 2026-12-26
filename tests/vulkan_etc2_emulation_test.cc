@@ -17,6 +17,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -324,6 +325,8 @@ std::uint32_t g_create_buffer_calls = 0;
 std::uint32_t g_allocate_memory_calls = 0;
 std::uint32_t g_destroy_buffer_calls = 0;
 std::uint32_t g_free_memory_calls = 0;
+std::thread::id g_create_buffer_thread;
+std::thread::id g_destroy_buffer_thread;
 VkImageBlit g_blit{};
 VkFilter g_blit_filter = VK_FILTER_NEAREST;
 std::uint32_t g_blit_calls = 0;
@@ -401,6 +404,7 @@ VKAPI_ATTR VkResult VKAPI_CALL FakeCreateBuffer(VkDevice,
                                                 const VkAllocationCallbacks*,
                                                 VkBuffer* buffer) {
   g_created_buffer_size = info->size;
+  g_create_buffer_thread = std::this_thread::get_id();
   *buffer = FakeHandle<VkBuffer>(kStagingBuffer + g_create_buffer_calls);
   ++g_create_buffer_calls;
   return VK_SUCCESS;
@@ -438,6 +442,7 @@ VKAPI_ATTR VkResult VKAPI_CALL FakeMapMemory(VkDevice, VkDeviceMemory memory,
 VKAPI_ATTR void VKAPI_CALL FakeUnmapMemory(VkDevice, VkDeviceMemory) {}
 VKAPI_ATTR void VKAPI_CALL FakeDestroyBuffer(VkDevice, VkBuffer,
                                              const VkAllocationCallbacks*) {
+  g_destroy_buffer_thread = std::this_thread::get_id();
   ++g_destroy_buffer_calls;
 }
 VKAPI_ATTR void VKAPI_CALL FakeFreeMemory(VkDevice, VkDeviceMemory,
@@ -669,6 +674,7 @@ FakeSignalSemaphore(VkDevice, const VkSemaphoreSignalInfo* info) {
     g_signal_changed.wait(lock, [] { return !g_hold_signals; });
   }
   g_signalled.push_back(info->value);
+  g_signal_changed.notify_all();
   return VK_SUCCESS;
 }
 
@@ -1537,6 +1543,196 @@ TEST(VulkanEtc2EmulationTest, FourTimesUpscaleKeepsTheStreamedMipChain) {
   ExpectStreamedMipChainKept("4", 2);
 }
 
+// Moving streamed levels into a larger image while their decode still runs
+// blocked the submitting thread until it finished.
+TEST(VulkanEtc2EmulationTest, StreamedLevelCopiesLeaveTheDecodeWaitToTheGpu) {
+  const VkDevice device = FakeHandle<VkDevice>(0x2f);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x22f);
+  const VkCommandBuffer upload_buffer = FakeHandle<VkCommandBuffer>(0x72f);
+  const VkCommandBuffer copy_buffer = FakeHandle<VkCommandBuffer>(0x730);
+  g_source.fill(0);
+  g_staging.fill(0xAA);
+  ResetSignalledValues();
+  EXPECT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "2", 1), 0);
+  auto emulation = std::make_unique<VulkanEtc2Emulation>();
+  EXPECT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+  emulation->RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x3f), true,
+                            CoherentMemory(), FakeGetDeviceProcAddr, true);
+  const VkImage image = CreateEtc2Image(*emulation, device, 8, 1);
+  MapSource(*emulation, device, source);
+  const auto block = GreyBlock(0x90);
+  for (std::size_t index = 0; index < 4; ++index) {
+    std::memcpy(g_source.data() + index * 8, block.data(), 8);
+  }
+  VkBufferImageCopy upload{};
+  upload.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  upload.imageExtent = {8, 8, 1};
+  emulation->CmdCopyBufferToImage(device, upload_buffer, source, image,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                                  &upload);
+  HoldDecodeSignals(true);
+  const Etc2SubmitWait decode =
+      emulation->PrepareSubmit(&upload_buffer, 1, true);
+  ASSERT_NE(decode.semaphore, VK_NULL_HANDLE);
+  ASSERT_TRUE(WaitForHeldSignal());
+
+  const VkImage larger = CreateEtc2Image(*emulation, device, 16, 2);
+  VkImageCopy copy{};
+  copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1};
+  copy.extent = {8, 8, 1};
+  emulation->CmdCopyImage(device, copy_buffer, image,
+                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, larger,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+  auto submit = std::async(std::launch::async, [&] {
+    return emulation->PrepareSubmit(&copy_buffer, 1, true);
+  });
+  const bool returned =
+      submit.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  HoldDecodeSignals(false);
+  ASSERT_TRUE(returned) << "the copy submit waited for the decode";
+  const Etc2SubmitWait wait = submit.get();
+  EXPECT_EQ(wait.semaphore, decode.semaphore);
+  EXPECT_GT(wait.value, decode.value);
+  emulation->ReleaseCommandBuffer(copy_buffer);
+  emulation->ReleaseCommandBuffer(upload_buffer);
+  emulation->DestroyImage(device, larger, nullptr);
+  emulation->DestroyImage(device, image, nullptr);
+}
+
+bool WaitForSignalled(std::uint64_t value) {
+  std::unique_lock<std::mutex> lock(g_signal_mutex);
+  return g_signal_changed.wait_for(lock, std::chrono::seconds(5), [value] {
+    return std::find(g_signalled.begin(), g_signalled.end(), value) !=
+           g_signalled.end();
+  });
+}
+
+// An emulation that decodes off the submitting thread, 2x upscaled, with an
+// 8x8 grey source mapped.
+std::unique_ptr<VulkanEtc2Emulation> AsyncUpscalingEmulation(VkDevice device,
+                                                             VkBuffer source) {
+  g_source.fill(0);
+  g_staging.fill(0xAA);
+  ResetSignalledValues();
+  EXPECT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "2", 1), 0);
+  auto emulation = std::make_unique<VulkanEtc2Emulation>();
+  EXPECT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+  emulation->RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x3f), true,
+                            CoherentMemory(), FakeGetDeviceProcAddr, true);
+  MapSource(*emulation, device, source);
+  const auto block = GreyBlock(0x90);
+  for (std::size_t index = 0; index < 4; ++index) {
+    std::memcpy(g_source.data() + index * 8, block.data(), 8);
+  }
+  return emulation;
+}
+
+void UploadWhole8x8(VulkanEtc2Emulation& emulation, VkDevice device,
+                    VkCommandBuffer command_buffer, VkBuffer source,
+                    VkImage image) {
+  VkBufferImageCopy whole{};
+  whole.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  whole.imageExtent = {8, 8, 1};
+  emulation.CmdCopyBufferToImage(device, command_buffer, source, image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                                 &whole);
+}
+
+// Restarting a level destroys textures whose decode is still queued, and the
+// driver hands their handles straight back.
+TEST(VulkanEtc2EmulationTest, AReusedImageHandleNeitherWaitsNorTakesOldBlocks) {
+  const VkDevice device = FakeHandle<VkDevice>(0x40);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x240);
+  const VkCommandBuffer held = FakeHandle<VkCommandBuffer>(0x740);
+  const VkCommandBuffer queued = FakeHandle<VkCommandBuffer>(0x741);
+  const VkCommandBuffer part_buffer = FakeHandle<VkCommandBuffer>(0x742);
+  auto emulation = AsyncUpscalingEmulation(device, source);
+
+  // The decode thread stops on the first batch, so the second stays queued.
+  const VkImage first = CreateEtc2Image(*emulation, device, 8, 1);
+  UploadWhole8x8(*emulation, device, held, source, first);
+  HoldDecodeSignals(true);
+  ASSERT_NE(emulation->PrepareSubmit(&held, 1, true).semaphore,
+            VK_NULL_HANDLE);
+  ASSERT_TRUE(WaitForHeldSignal());
+  const VkImage old = CreateEtc2Image(*emulation, device, 8, 1);
+  UploadWhole8x8(*emulation, device, queued, source, old);
+  const Etc2SubmitWait old_decode =
+      emulation->PrepareSubmit(&queued, 1, true);
+  ASSERT_NE(old_decode.semaphore, VK_NULL_HANDLE);
+  emulation->DestroyImage(device, old, nullptr);
+
+  g_next_image = reinterpret_cast<std::uintptr_t>(old);
+  auto create = std::async(std::launch::async, [&] {
+    return CreateEtc2Image(*emulation, device, 8, 1);
+  });
+  const bool returned =
+      create.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  HoldDecodeSignals(false);
+  ASSERT_TRUE(returned) << "creating the image waited for the old decode";
+  const VkImage reused = create.get();
+  ASSERT_EQ(reused, old);
+  ASSERT_TRUE(WaitForSignalled(old_decode.value));
+
+  // With the old image's blocks, a part upload would be widened to the mip.
+  g_uploaded_regions.clear();
+  VkBufferImageCopy part{};
+  part.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  part.imageOffset = {4, 4, 0};
+  part.imageExtent = {4, 4, 1};
+  emulation->CmdCopyBufferToImage(device, part_buffer, source, reused,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                                  &part);
+  emulation->PrepareSubmit(&part_buffer, 1);
+  const VkBufferImageCopy* top = UploadedLevel(0);
+  ASSERT_NE(top, nullptr);
+  EXPECT_EQ(top->imageExtent.width, 8u)
+      << "the new image scaled the old image's blocks";
+  emulation->ReleaseCommandBuffer(part_buffer);
+  emulation->ReleaseCommandBuffer(queued);
+  emulation->ReleaseCommandBuffer(held);
+  emulation->DestroyImage(device, reused, nullptr);
+  emulation->DestroyImage(device, first, nullptr);
+}
+
+// Resetting a command buffer whose decode is still queued does not wait for
+// it; the staging goes back once the decode is done.
+TEST(VulkanEtc2EmulationTest, ReleasingACommandBufferDoesNotWaitForItsDecode) {
+  const VkDevice device = FakeHandle<VkDevice>(0x41);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x241);
+  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x743);
+  auto emulation = AsyncUpscalingEmulation(device, source);
+  const VkImage image = CreateEtc2Image(*emulation, device, 8, 1);
+  UploadWhole8x8(*emulation, device, command_buffer, source, image);
+  HoldDecodeSignals(true);
+  const Etc2SubmitWait decode =
+      emulation->PrepareSubmit(&command_buffer, 1, true);
+  ASSERT_NE(decode.semaphore, VK_NULL_HANDLE);
+  ASSERT_TRUE(WaitForHeldSignal());
+
+  auto release = std::async(std::launch::async, [&] {
+    emulation->ReleaseCommandBuffer(command_buffer);
+  });
+  const bool returned =
+      release.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  HoldDecodeSignals(false);
+  ASSERT_TRUE(returned) << "releasing the command buffer waited for its decode";
+  release.get();
+  EXPECT_TRUE(emulation->HasCommands()) << "the staging went back too early";
+
+  // A later release hands the staging back once the decode is done.
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (emulation->HasCommands() &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    emulation->ReleaseCommandBuffer(command_buffer);
+  }
+  EXPECT_FALSE(emulation->HasCommands());
+  emulation->DestroyImage(device, image, nullptr);
+}
+
 // A view starting at level 0 takes the top levels too; one starting lower
 // moves down past them.
 TEST(VulkanEtc2EmulationTest, ViewsOfAnUpscaledImageIncludeTheTopLevels) {
@@ -1904,6 +2100,31 @@ TEST(VulkanEtc2EmulationTest, ShiftsClampedSamplersOnViewsWithTopLevels) {
   g_fail_sampler = false;
   emulation->DestroySampler(device, failed, nullptr);
 
+  // Exercise both inline and overflow scratch, with multiple heap-backed
+  // writes and mixed shifted/unshifted inputs. Pointer stability matters
+  // when the outer vector grows while it holds previous image arrays.
+  for (unsigned count : {4u, 12u}) {
+    std::vector<VkDescriptorImageInfo> many(count * 40);
+    std::vector<VkWriteDescriptorSet> many_writes(count);
+    for (unsigned i = 0; i < count; ++i) {
+      auto& write = many_writes[i];
+      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      write.descriptorCount = 40;
+      write.pImageInfo = many.data() + i * 40;
+      for (unsigned j = 0; j < 40; ++j) {
+        many[i * 40 + j] = (j % 2 == 0) ? images[0] : images[1];
+      }
+    }
+    g_written_samplers.clear();
+    emulation->UpdateDescriptorSets(device, count, many_writes.data(), 0, nullptr);
+    ASSERT_EQ(g_written_samplers.size(), many.size());
+    for (std::size_t j = 0; j < many.size(); ++j) {
+      EXPECT_EQ(g_written_samplers[j], j % 2 == 0 ? shifted : plain);
+      EXPECT_EQ(many[j].sampler, j % 2 == 0 ? clamped : plain);
+    }
+  }
+
   // A destroyed view is forgotten, and a destroyed sampler takes its shifted
   // copy with it.
   emulation->DestroyImageView(device, with_top, nullptr);
@@ -2237,6 +2458,52 @@ TEST(VulkanEtc2EmulationTest, DISABLED_BenchmarkDescriptorWrites) {
 
 // Run with --gtest_also_run_disabled_tests. Two threads record barriers on
 // one device while an upscaled image exists, as Roblox's render threads do.
+TEST(VulkanEtc2EmulationTest, DISABLED_BenchmarkMultiDescriptorWrites) {
+  const VkDevice device = FakeHandle<VkDevice>(0x77);
+  auto emulation =
+      UpscalingEmulation("4", device, FakeHandle<VkPhysicalDevice>(0x87));
+  const VkImage image = CreateEtc2Image(*emulation, device, 8, 4);
+  VkImageViewCreateInfo view_info{};
+  view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+  view_info.image = image;
+  view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  view_info.format = VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+  view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 4, 0, 1};
+  VkImageView view = VK_NULL_HANDLE;
+  ASSERT_EQ(emulation->CreateImageView(device, &view_info, nullptr, &view),
+            VK_SUCCESS);
+  VkSamplerCreateInfo sampler_info{};
+  sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+  sampler_info.minLod = 1;
+  sampler_info.maxLod = 8;
+  VkSampler sampler = VK_NULL_HANDLE;
+  ASSERT_EQ(emulation->CreateSampler(device, &sampler_info, nullptr, &sampler),
+            VK_SUCCESS);
+  std::array<VkDescriptorImageInfo, 16> images;
+  images.fill({sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+  std::array<VkWriteDescriptorSet, 4> writes{};
+  for (std::size_t i = 0; i < writes.size(); ++i) {
+    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[i].descriptorCount = 4;
+    writes[i].pImageInfo = images.data() + 4 * i;
+  }
+  // Materialize the shifted sampler before timing.
+  g_written_samplers.clear();
+  emulation->UpdateDescriptorSets(device, writes.size(), writes.data(), 0, nullptr);
+  ASSERT_EQ(g_written_samplers.size(), images.size());
+  ASSERT_NE(g_written_samplers.front(), sampler);
+  g_quiet_barriers.store(true);
+  constexpr int kCalls = 200000;
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < kCalls; ++i)
+    emulation->UpdateDescriptorSets(device, writes.size(), writes.data(), 0, nullptr);
+  const double ns = std::chrono::duration<double, std::nano>(
+      std::chrono::steady_clock::now() - start).count();
+  g_quiet_barriers.store(false);
+  std::printf("multi descriptor (4x4): %.1f ns/call\n", ns / kCalls);
+}
+
 TEST(VulkanEtc2EmulationTest, DISABLED_BenchmarkBarriers) {
   const VkDevice device = FakeHandle<VkDevice>(0x2b);
   auto emulation =
@@ -2435,7 +2702,7 @@ TEST(VulkanEtc2EmulationTest, SubAllocatesUploadsFromOneStagingBlock) {
 TEST(VulkanEtc2EmulationTest, StartsANewStagingBlockWhenTheCurrentIsFull) {
   const VkDevice device = FakeHandle<VkDevice>(0x19);
   const VkBuffer source = FakeHandle<VkBuffer>(0x209);
-  VulkanEtc2Emulation emulation(1024);
+  VulkanEtc2Emulation emulation(1024, kEtc2StagingIdleNs, false);
   // 16 x 16 texels of 2 bytes: two uploads fill a block.
   const VkImage image =
       SetUpStagingTest(emulation, device, source, {16, 16, 1});
@@ -2455,7 +2722,7 @@ TEST(VulkanEtc2EmulationTest, StartsANewStagingBlockWhenTheCurrentIsFull) {
 TEST(VulkanEtc2EmulationTest, GivesAnUploadLargerThanABlockItsOwnBlock) {
   const VkDevice device = FakeHandle<VkDevice>(0x1a);
   const VkBuffer source = FakeHandle<VkBuffer>(0x20a);
-  VulkanEtc2Emulation emulation(1024);
+  VulkanEtc2Emulation emulation(1024, kEtc2StagingIdleNs, false);
   const VkImage image =
       SetUpStagingTest(emulation, device, source, {32, 32, 1});
   const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x7a1);
@@ -2468,7 +2735,7 @@ TEST(VulkanEtc2EmulationTest, GivesAnUploadLargerThanABlockItsOwnBlock) {
 TEST(VulkanEtc2EmulationTest, RefillsAStagingBlockOnceItsCopiesAreReleased) {
   const VkDevice device = FakeHandle<VkDevice>(0x1b);
   const VkBuffer source = FakeHandle<VkBuffer>(0x20b);
-  VulkanEtc2Emulation emulation(1024);
+  VulkanEtc2Emulation emulation(1024, kEtc2StagingIdleNs, false);
   const VkImage image =
       SetUpStagingTest(emulation, device, source, {16, 16, 1});
   const VkCommandBuffer first = FakeHandle<VkCommandBuffer>(0x7a2);
@@ -2484,10 +2751,102 @@ TEST(VulkanEtc2EmulationTest, RefillsAStagingBlockOnceItsCopiesAreReleased) {
   emulation.ReleaseCommandBuffer(second);
 }
 
+// Keep one half of a block live across many uploads. The old bump-only
+// allocator needs a second block; a range recycler needs only one.
+TEST(VulkanEtc2EmulationTest, DISABLED_BenchmarkStagingFragmentation) {
+  const VkDevice device = FakeHandle<VkDevice>(0x75);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x275);
+  VulkanEtc2Emulation emulation(1024, 0, false);
+  const VkImage image = SetUpStagingTest(emulation, device, source, {16, 16, 1});
+  const auto pinned = FakeHandle<VkCommandBuffer>(0x775);
+  const auto transient = FakeHandle<VkCommandBuffer>(0x776);
+  RecordUpload(emulation, device, pinned, source, image, {16, 16, 1});
+  constexpr int kCalls = 10000;
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < kCalls; ++i) {
+    RecordUpload(emulation, device, transient, source, image, {16, 16, 1});
+    emulation.ReleaseCommandBuffer(transient);
+  }
+  const double ns = std::chrono::duration<double, std::nano>(
+      std::chrono::steady_clock::now() - start).count();
+  std::printf("staging pinned-half: %.1f ns/upload, %u buffers\n",
+              ns / kCalls, g_create_buffer_calls);
+  emulation.ReleaseCommandBuffer(pinned);
+}
+
+TEST(VulkanEtc2EmulationTest, ReusesInteriorHolesWithoutTouchingLiveRanges) {
+  const auto device = FakeHandle<VkDevice>(0x78);
+  const auto source = FakeHandle<VkBuffer>(0x278);
+  for (bool background : {false, true}) {
+    SCOPED_TRACE(background);
+    VulkanEtc2Emulation emulation(2048, kEtc2StagingIdleNs, background);
+    const auto image = SetUpStagingTest(emulation, device, source, {16, 16, 1});
+    std::array<VkCommandBuffer, 4> buffers;
+    for (std::size_t i = 0; i < buffers.size(); ++i) {
+      buffers[i] = FakeHandle<VkCommandBuffer>(0x780 + i);
+      RecordUpload(emulation, device, buffers[i], source, image, {16, 16, 1});
+    }
+    emulation.FinishStagingWork();
+    // A full block requests one spare only in background mode. Wait for it
+    // before reading the fake driver's allocation counters.
+    ASSERT_EQ(g_create_buffer_calls, background ? 2u : 1u);
+    ASSERT_EQ(g_staged_copies.size(), 4u);
+    for (std::size_t i = 0; i < buffers.size(); ++i) {
+      EXPECT_EQ(g_staged_copies[i].buffer, g_staged_copies[0].buffer);
+      EXPECT_EQ(g_staged_copies[i].offset, i * 512u);
+    }
+    emulation.ReleaseCommandBuffer(buffers[1]);
+    emulation.ReleaseCommandBuffer(buffers[2]);
+    // Two adjacent 512-byte holes should coalesce. A 16x32 EAC upload uses
+    // 1024 bytes; create a separate image without replacing the device.
+    VkImageCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    info.format = VK_FORMAT_EAC_R11_UNORM_BLOCK;
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.extent = {16, 32, 1};
+    info.mipLevels = 1;
+    info.arrayLayers = 1;
+    VkImage large = VK_NULL_HANDLE;
+    ASSERT_EQ(emulation.CreateImage(device, &info, nullptr, &large), VK_SUCCESS);
+    const auto merged = FakeHandle<VkCommandBuffer>(0x789);
+    RecordUpload(emulation, device, merged, source, large, {16, 32, 1});
+    ASSERT_EQ(g_staged_copies.size(), 5u);
+    emulation.FinishStagingWork();
+    EXPECT_EQ(g_create_buffer_calls, background ? 2u : 1u);
+    EXPECT_EQ(g_staged_copies[4].buffer, g_staged_copies[0].buffer);
+    EXPECT_EQ(g_staged_copies[4].offset, 512u);
+    EXPECT_EQ(g_staged_copies[3].offset, 1536u);
+    emulation.ReleaseCommandBuffer(merged);
+    emulation.ReleaseCommandBuffer(buffers[0]);
+    emulation.ReleaseCommandBuffer(buffers[3]);
+  }
+}
+
+TEST(VulkanEtc2EmulationTest, RecyclingTailCoalescesInteriorHoles) {
+  const auto device = FakeHandle<VkDevice>(0x79);
+  const auto source = FakeHandle<VkBuffer>(0x279);
+  VulkanEtc2Emulation emulation(2048, 0, false);
+  const auto image = SetUpStagingTest(emulation, device, source, {16, 16, 1});
+  const auto a = FakeHandle<VkCommandBuffer>(0x780);
+  const auto b = FakeHandle<VkCommandBuffer>(0x781);
+  const auto c = FakeHandle<VkCommandBuffer>(0x782);
+  RecordUpload(emulation, device, a, source, image, {16, 16, 1});
+  RecordUpload(emulation, device, b, source, image, {16, 16, 1});
+  RecordUpload(emulation, device, c, source, image, {16, 16, 1});
+  emulation.ReleaseCommandBuffer(b);
+  emulation.ReleaseCommandBuffer(c);
+  RecordUpload(emulation, device, b, source, image, {16, 16, 1});
+  ASSERT_EQ(g_staged_copies.size(), 4u);
+  EXPECT_EQ(g_staged_copies[3].offset, 512u);
+  EXPECT_EQ(g_create_buffer_calls, 1u);
+  emulation.ReleaseCommandBuffer(a);
+  emulation.ReleaseCommandBuffer(b);
+}
+
 TEST(VulkanEtc2EmulationTest, KeepsFourIdleStagingBlocksAndDestroysTheRest) {
   const VkDevice device = FakeHandle<VkDevice>(0x1c);
   const VkBuffer source = FakeHandle<VkBuffer>(0x20c);
-  VulkanEtc2Emulation emulation(1024);
+  VulkanEtc2Emulation emulation(1024, 0, false);
   const VkImage image =
       SetUpStagingTest(emulation, device, source, {16, 16, 1});
   // Six command buffers each fill a block of their own.
@@ -2509,6 +2868,171 @@ TEST(VulkanEtc2EmulationTest, KeepsFourIdleStagingBlocksAndDestroysTheRest) {
   RecordUpload(emulation, device, again, source, image, {16, 16, 1});
   EXPECT_EQ(g_create_buffer_calls, 6u);
   emulation.ReleaseCommandBuffer(again);
+}
+
+std::vector<VkCommandBuffer> RecordStagingBurst(VulkanEtc2Emulation& emulation,
+                                                VkDevice device,
+                                                VkBuffer source, VkImage image,
+                                                std::uintptr_t first_handle) {
+  std::vector<VkCommandBuffer> command_buffers;
+  for (std::uintptr_t index = 0; index < 6; ++index) {
+    command_buffers.push_back(
+        FakeHandle<VkCommandBuffer>(first_handle + index));
+    for (int upload = 0; upload < 2; ++upload) {
+      RecordUpload(emulation, device, command_buffers.back(), source, image,
+                   {16, 16, 1});
+    }
+  }
+  return command_buffers;
+}
+
+// Texture loading comes in bursts. Freeing a burst's extra blocks as soon as
+// it ends made the next burst allocate them again on the render thread.
+TEST(VulkanEtc2EmulationTest, KeepsABurstsStagingBlocksForTheNextBurst) {
+  const VkDevice device = FakeHandle<VkDevice>(0x1d);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x20d);
+  VulkanEtc2Emulation emulation(1024, 3'600'000'000'000, false);
+  const VkImage image =
+      SetUpStagingTest(emulation, device, source, {16, 16, 1});
+  for (VkCommandBuffer command_buffer :
+       RecordStagingBurst(emulation, device, source, image, 0x7d0)) {
+    emulation.ReleaseCommandBuffer(command_buffer);
+  }
+  EXPECT_EQ(g_destroy_buffer_calls, 0u);
+  for (VkCommandBuffer command_buffer :
+       RecordStagingBurst(emulation, device, source, image, 0x7e0)) {
+    emulation.ReleaseCommandBuffer(command_buffer);
+  }
+  EXPECT_EQ(g_create_buffer_calls, 6u);
+  EXPECT_EQ(g_destroy_buffer_calls, 0u);
+}
+
+// With no releases left, submits free the extra idle blocks, one per submit.
+TEST(VulkanEtc2EmulationTest, SubmitsFreeStagingBlocksLeftIdle) {
+  const VkDevice device = FakeHandle<VkDevice>(0x1e);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x20e);
+  VulkanEtc2Emulation emulation(1024, 50'000'000, false);
+  const VkImage image =
+      SetUpStagingTest(emulation, device, source, {16, 16, 1});
+  for (VkCommandBuffer command_buffer :
+       RecordStagingBurst(emulation, device, source, image, 0x7f0)) {
+    emulation.ReleaseCommandBuffer(command_buffer);
+  }
+  EXPECT_EQ(g_destroy_buffer_calls, 0u);
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  const VkCommandBuffer frame = FakeHandle<VkCommandBuffer>(0x800);
+  emulation.PrepareSubmit(&frame, 1);
+  EXPECT_EQ(g_destroy_buffer_calls, 1u);
+  emulation.PrepareSubmit(&frame, 1);
+  emulation.PrepareSubmit(&frame, 1);
+  EXPECT_EQ(g_destroy_buffer_calls, 2u);
+}
+
+// A host-visible block costs the driver 2-4 ms, so once less than half a
+// block is left the next one is made off the recording thread, and the upload
+// that needs it finds it ready.
+TEST(VulkanEtc2EmulationTest, MakesTheNextStagingBlockAheadOfTheUploads) {
+  const VkDevice device = FakeHandle<VkDevice>(0x1f);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x20f);
+  VulkanEtc2Emulation emulation(1024);
+  const VkImage image =
+      SetUpStagingTest(emulation, device, source, {16, 16, 1});
+  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x810);
+  RecordUpload(emulation, device, command_buffer, source, image, {16, 16, 1});
+  RecordUpload(emulation, device, command_buffer, source, image, {16, 16, 1});
+  emulation.FinishStagingWork();
+  ASSERT_EQ(g_create_buffer_calls, 2u);
+  EXPECT_NE(g_create_buffer_thread, std::this_thread::get_id());
+
+  RecordUpload(emulation, device, command_buffer, source, image, {16, 16, 1});
+  EXPECT_EQ(g_create_buffer_calls, 2u);
+  ASSERT_EQ(g_staged_copies.size(), 3u);
+  EXPECT_NE(g_staged_copies[2].buffer, g_staged_copies[0].buffer);
+  EXPECT_EQ(g_staged_copies[2].offset, 0u);
+  emulation.ReleaseCommandBuffer(command_buffer);
+  emulation.DestroyDevice(device);
+  EXPECT_EQ(g_destroy_buffer_calls, 2u);
+}
+
+// Freeing a host-visible block costs the driver about a millisecond.
+TEST(VulkanEtc2EmulationTest, FreesIdleStagingBlocksOffTheSubmittingThread) {
+  const VkDevice device = FakeHandle<VkDevice>(0x20);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x210);
+  VulkanEtc2Emulation emulation(1024, 50'000'000);
+  const VkImage image =
+      SetUpStagingTest(emulation, device, source, {16, 16, 1});
+  std::vector<VkCommandBuffer> command_buffers;
+  for (std::uintptr_t index = 0; index < 6; ++index) {
+    command_buffers.push_back(FakeHandle<VkCommandBuffer>(0x820 + index));
+    for (int upload = 0; upload < 2; ++upload) {
+      RecordUpload(emulation, device, command_buffers.back(), source, image,
+                   {16, 16, 1});
+      emulation.FinishStagingWork();
+    }
+  }
+  ASSERT_EQ(g_create_buffer_calls, 7u);
+  for (VkCommandBuffer command_buffer : command_buffers) {
+    emulation.ReleaseCommandBuffer(command_buffer);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  const VkCommandBuffer frame = FakeHandle<VkCommandBuffer>(0x830);
+  emulation.PrepareSubmit(&frame, 1);
+  emulation.FinishStagingWork();
+  EXPECT_EQ(g_destroy_buffer_calls, 1u);
+  EXPECT_NE(g_destroy_buffer_thread, std::this_thread::get_id());
+  emulation.DestroyDevice(device);
+  EXPECT_EQ(g_destroy_buffer_calls, 7u);
+}
+
+TEST(VulkanEtc2EmulationTest, RandomRetirementsNeverOverlapLiveRanges) {
+  const auto device = FakeHandle<VkDevice>(0x7f);
+  const auto source = FakeHandle<VkBuffer>(0x27f);
+  VulkanEtc2Emulation emulation(2048, 0, false);
+  const auto image = SetUpStagingTest(emulation, device, source, {16, 16, 1});
+  struct Live {
+    VkCommandBuffer command;
+    StagedCopy range;
+  };
+  std::vector<Live> live;
+  std::mt19937 rng(671);
+  for (unsigned i = 0; i < 1000; ++i) {
+    if (!live.empty() && (live.size() == 16 || rng() % 2 == 0)) {
+      const auto pos = rng() % live.size();
+      emulation.ReleaseCommandBuffer(live[pos].command);
+      live.erase(live.begin() + pos);
+      continue;
+    }
+    const auto command = FakeHandle<VkCommandBuffer>(0x1000 + i);
+    RecordUpload(emulation, device, command, source, image, {16, 16, 1});
+    ASSERT_FALSE(g_staged_copies.empty());
+    const auto range = g_staged_copies.back();
+    for (const auto& current : live) {
+      if (current.range.buffer == range.buffer) {
+        EXPECT_TRUE(range.offset + 512 <= current.range.offset ||
+                    current.range.offset + 512 <= range.offset);
+      }
+    }
+    live.push_back({command, range});
+  }
+  for (const auto& entry : live) emulation.ReleaseCommandBuffer(entry.command);
+}
+
+TEST(VulkanEtc2EmulationTest, LowVramKeepsOnlyTwoIdleStagingBlocks) {
+  const auto device = FakeHandle<VkDevice>(0x7e);
+  const auto source = FakeHandle<VkBuffer>(0x27e);
+  VulkanEtc2Emulation emulation(1024, 0, false);
+  ASSERT_EQ(setenv("MOCKTAIL_ETC2_VIDEO_MEMORY_MB", "1024", 1), 0);
+  const auto image = SetUpStagingTest(emulation, device, source, {16, 16, 1});
+  EXPECT_EQ(unsetenv("MOCKTAIL_ETC2_VIDEO_MEMORY_MB"), 0);
+  std::array<VkCommandBuffer, 5> buffers;
+  for (std::size_t i = 0; i < buffers.size(); ++i) {
+    buffers[i] = FakeHandle<VkCommandBuffer>(0x7d0 + i);
+    RecordUpload(emulation, device, buffers[i], source, image, {16, 16, 1});
+    RecordUpload(emulation, device, buffers[i], source, image, {16, 16, 1});
+  }
+  ASSERT_EQ(g_create_buffer_calls, 5u);
+  for (auto buffer : buffers) emulation.ReleaseCommandBuffer(buffer);
+  EXPECT_EQ(g_destroy_buffer_calls, 3u);
 }
 
 // Copies out of a scaled image cover its host bounds and shrink back onto
@@ -2696,8 +3220,8 @@ TEST(VulkanEtc2EmulationTest, ReadsCompressedRowsAtTheRequestedStride) {
   emulation.ReleaseCommandBuffer(command_buffer);
 }
 
-// Records one 4x4 ETC2 upload whose every texel decodes to 134, and returns
-// the image it targets.
+// Records one 4x4 ETC2 differential block (first texel 134, second
+// sub-block 142), and returns the image it targets.
 VkImage RecordDecodeOf134(VulkanEtc2Emulation* emulation, VkDevice device,
                           VkBuffer source, VkDeviceMemory source_memory,
                           VkCommandBuffer command_buffer) {
@@ -2756,7 +3280,7 @@ TEST(VulkanEtc2EmulationTest, DecodesOffTheCallingThreadWithATimeline) {
   EXPECT_EQ(wait.semaphore, FakeHandle<VkSemaphore>(kTimelineSemaphore));
   EXPECT_GT(wait.value, 0U);
 
-  // Releasing the command buffer waits for the decode that writes its staging.
+  ASSERT_TRUE(WaitForSignalled(wait.value));
   emulation.ReleaseCommandBuffer(command_buffer);
   EXPECT_EQ(g_staging[0], 134);
   EXPECT_EQ(SignalledValues(), std::vector<std::uint64_t>{wait.value});
@@ -2767,30 +3291,94 @@ TEST(VulkanEtc2EmulationTest, CachedMappedUploadPreservesBytesAndLifetime) {
   const VkBuffer source = FakeHandle<VkBuffer>(0x268);
   const VkDeviceMemory source_memory = FakeHandle<VkDeviceMemory>(kSourceMemory);
   const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x768);
-  for (bool async : {false, true}) {
-    g_source.fill(0);
-    g_staging.fill(0xAA);
-    ResetSignalledValues();
-    auto memory = HostVisibleMemory();
-    memory.memoryTypes[0].propertyFlags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-    VulkanEtc2Emulation emulation;
-    emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x69), true,
-                             memory, FakeGetDeviceProcAddr, async);
-    VkMemoryAllocateInfo allocation{};
-    allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocation.memoryTypeIndex = 0;
-    allocation.allocationSize = g_source.size();
-    emulation.TrackAllocation(device, &allocation, source_memory);
-    RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
-    const auto wait = emulation.PrepareSubmit(&command_buffer, 1, async);
-    EXPECT_EQ(wait.semaphore != VK_NULL_HANDLE, async);
-    emulation.UnmapMemory(device, source_memory);
-    EXPECT_EQ(g_staging[0], 134);
-    if (async) {
-      ASSERT_FALSE(SignalledValues().empty());
-      EXPECT_GE(SignalledValues().back(), wait.value);
+  for (const char* upscale : {"1", "4"}) {
+    SCOPED_TRACE(upscale);
+    for (bool async : {false, true}) {
+      g_source.fill(0);
+      g_staging.fill(0xAA);
+      ResetSignalledValues();
+      auto memory = HostVisibleMemory();
+      memory.memoryTypes[0].propertyFlags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+      // At 1x the single packed upload can read cached memory directly.
+      // At 4x synthetic top levels require an owned gathered copy instead.
+      ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", upscale, 1), 0);
+      VulkanEtc2Emulation emulation;
+      ASSERT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+      emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x69), true,
+                               memory, FakeGetDeviceProcAddr, async);
+      VkMemoryAllocateInfo allocation{};
+      allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+      allocation.memoryTypeIndex = 0;
+      allocation.allocationSize = g_source.size();
+      emulation.TrackAllocation(device, &allocation, source_memory);
+      // Exercise both a fresh batch and a recycled one; neither may read from
+      // unallocated/stale scratch storage on the cached direct-source path.
+      for (int iteration = 0; iteration < 2; ++iteration) {
+        SCOPED_TRACE(async);
+        SCOPED_TRACE(iteration);
+        g_staging.fill(0xAA);
+        g_uploaded_regions.clear();
+        RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
+        ASSERT_FALSE(g_uploaded_regions.empty());
+        // A release can park the previous range until completed_ticket is
+        // published. The next upload need not start at offset zero, even
+        // after the previous timeline signal. Inspect the recorded copies.
+        const auto decoded = DecodeSquare(g_source.data(), 8, 4);
+        ASSERT_EQ(decoded.front(), 134);
+        const auto expect_bytes = [&] {
+          for (const auto& copy : g_uploaded_regions) {
+            const auto width = copy.imageExtent.width;
+            ASSERT_EQ(copy.imageExtent.height, width);
+            ASSERT_GE(width, 4u);
+            ASSERT_EQ(copy.imageExtent.depth, 1u);
+            ASSERT_EQ(copy.imageSubresource.layerCount, 1u);
+            const auto expected = width == 4 ? decoded
+                                             : UpscaleSquare(decoded, 4, width);
+            ExpectStaged(copy, expected);
+          }
+        };
+        if (async) HoldDecodeSignals(true);
+        const auto wait = emulation.PrepareSubmit(&command_buffer, 1, async);
+        EXPECT_EQ(wait.semaphore != VK_NULL_HANDLE, async);
+        if (async) {
+          // Unmap must wait for the direct cached source read, not for the
+          // later timeline signal. Hold that signal to exercise the boundary
+          // deterministically, then verify it separately after releasing it.
+          auto unmap = std::async(std::launch::async, [&] {
+            emulation.UnmapMemory(device, source_memory);
+          });
+          const bool returned = unmap.wait_for(std::chrono::seconds(2)) ==
+                                std::future_status::ready;
+          if (returned) {
+            if (std::strcmp(upscale, "1") == 0) {
+              // Direct reads and emission are finished at the unmap boundary.
+              expect_bytes();
+            }
+            // The copied path may still be decoding after unmap. The held
+            // signal is reached only after all output bytes are available.
+            const bool held = WaitForHeldSignal();
+            EXPECT_TRUE(held);
+            if (held) {
+              expect_bytes();
+            }
+            const auto signalled = SignalledValues();
+            EXPECT_TRUE(signalled.empty() || signalled.back() < wait.value);
+          }
+          // Always release the fake driver before joining or asserting.
+          HoldDecodeSignals(false);
+          unmap.get();
+          ASSERT_TRUE(returned) << "unmap waited for the timeline signal";
+          ASSERT_TRUE(WaitForSignalled(wait.value));
+          expect_bytes();
+          ASSERT_FALSE(SignalledValues().empty());
+          EXPECT_GE(SignalledValues().back(), wait.value);
+        } else {
+          emulation.UnmapMemory(device, source_memory);
+          expect_bytes();
+        }
+        emulation.ReleaseCommandBuffer(command_buffer);
+      }
     }
-    emulation.ReleaseCommandBuffer(command_buffer);
   }
 }
 
@@ -2818,11 +3406,16 @@ TEST(VulkanEtc2EmulationTest, DecodesOnTheCallerWithoutATimeline) {
   emulation.ReleaseCommandBuffer(command_buffer);
 }
 
-TEST(VulkanEtc2EmulationTest, UnmapWaitsForDecodesReadingThatMemory) {
-  const VkDevice device = FakeHandle<VkDevice>(0x1C);
-  const VkBuffer source = FakeHandle<VkBuffer>(0x20C);
+// The dispatcher reads the application's mapping in the gather only; the
+// decode after it uses its own copy.
+void ExpectReleaseWaitsOnlyForTheGather(
+    std::uintptr_t id,
+    void (*release)(VulkanEtc2Emulation&, VkDevice, VkDeviceMemory)) {
+  const VkDevice device = FakeHandle<VkDevice>(id);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x200 + id);
   const VkDeviceMemory source_memory = FakeHandle<VkDeviceMemory>(kSourceMemory);
-  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x70D);
+  const VkCommandBuffer first = FakeHandle<VkCommandBuffer>(0x7000 + id);
+  const VkCommandBuffer second = FakeHandle<VkCommandBuffer>(0x7100 + id);
   g_source.fill(0);
   g_staging.fill(0xAA);
   ResetSignalledValues();
@@ -2830,46 +3423,70 @@ TEST(VulkanEtc2EmulationTest, UnmapWaitsForDecodesReadingThatMemory) {
   VulkanEtc2Emulation emulation;
   emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x2C), true,
                            HostVisibleMemory(), FakeGetDeviceProcAddr, true);
-  RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
+  RecordDecodeOf134(&emulation, device, source, source_memory, first);
+  const auto release_async = [&] {
+    return std::async(std::launch::async,
+                      [&] { release(emulation, device, source_memory); });
+  };
 
-  const Etc2SubmitWait wait =
-      emulation.PrepareSubmit(&command_buffer, 1, true);
-  ASSERT_NE(wait.semaphore, VK_NULL_HANDLE);
+  HoldDecodeSignals(true);
+  const Etc2SubmitWait one = emulation.PrepareSubmit(&first, 1, true);
+  const bool held = one.semaphore != VK_NULL_HANDLE && WaitForHeldSignal();
+  if (!held) {
+    HoldDecodeSignals(false);
+  }
+  ASSERT_TRUE(held) << "no deferred decode reached its signal";
+  std::future<void> gathered = release_async();
+  const bool returned = gathered.wait_for(std::chrono::seconds(2)) ==
+                        std::future_status::ready;
+  if (!returned) {
+    HoldDecodeSignals(false);
+  }
+  gathered.wait();
+  ASSERT_TRUE(returned) << "waited for a decode that no longer reads it";
 
-  // A deferred gather reads the application's mapping on a worker, so the
-  // unmap must not return while a decode can still dereference it.
-  emulation.UnmapMemory(device, source_memory);
-  const std::vector<std::uint64_t> signalled = SignalledValues();
-  ASSERT_FALSE(signalled.empty()) << "unmap returned with a decode in flight";
-  EXPECT_GE(signalled.back(), wait.value);
+  // The dispatcher is held, so the second batch is not gathered yet.
+  RecordDecodeOf134(&emulation, device, source, source_memory, second);
+  const Etc2SubmitWait two = emulation.PrepareSubmit(&second, 1, true);
+  std::future<void> waiting = release_async();
+  const bool waited = waiting.wait_for(std::chrono::milliseconds(100)) ==
+                      std::future_status::timeout;
+  HoldDecodeSignals(false);
+  waiting.wait();
+  EXPECT_TRUE(waited) << "returned before the memory was read";
+  EXPECT_TRUE(WaitForSignalled(two.value));
   EXPECT_EQ(g_staging[0], 134);
-  emulation.ReleaseCommandBuffer(command_buffer);
+  emulation.ReleaseCommandBuffer(first);
+  emulation.ReleaseCommandBuffer(second);
 }
 
-TEST(VulkanEtc2EmulationTest, FreeMemoryWaitsForDecodesReadingThatMemory) {
-  const VkDevice device = FakeHandle<VkDevice>(0x1D);
-  const VkBuffer source = FakeHandle<VkBuffer>(0x20D);
-  const VkDeviceMemory source_memory = FakeHandle<VkDeviceMemory>(kSourceMemory);
-  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x70E);
-  g_source.fill(0);
-  g_staging.fill(0xAA);
-  ResetSignalledValues();
+TEST(VulkanEtc2EmulationTest, UnmapWaitsOnlyForTheGather) {
+  ExpectReleaseWaitsOnlyForTheGather(
+      0x50, [](VulkanEtc2Emulation& emulation, VkDevice device,
+               VkDeviceMemory memory) { emulation.UnmapMemory(device, memory); });
+}
 
+TEST(VulkanEtc2EmulationTest, FreeMemoryWaitsOnlyForTheGather) {
+  ExpectReleaseWaitsOnlyForTheGather(
+      0x51, [](VulkanEtc2Emulation& emulation, VkDevice device,
+               VkDeviceMemory memory) {
+        emulation.FreeMemory(device, memory, nullptr);
+      });
+}
+
+// The first upload finds its staging made. DestroyDevice waits for the
+// staging thread, so the count is final.
+TEST(VulkanEtc2EmulationTest, MakesStagingBeforeTheFirstUpload) {
+  const VkDevice device = FakeHandle<VkDevice>(0x52);
+  g_create_buffer_calls = 0;
+  g_destroy_buffer_calls = 0;
   VulkanEtc2Emulation emulation;
   emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x2D), true,
                            HostVisibleMemory(), FakeGetDeviceProcAddr, true);
-  RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
-
-  const Etc2SubmitWait wait =
-      emulation.PrepareSubmit(&command_buffer, 1, true);
-  ASSERT_NE(wait.semaphore, VK_NULL_HANDLE);
-
-  emulation.FreeMemory(device, source_memory, nullptr);
-  const std::vector<std::uint64_t> signalled = SignalledValues();
-  ASSERT_FALSE(signalled.empty()) << "free returned with a decode in flight";
-  EXPECT_GE(signalled.back(), wait.value);
-  EXPECT_EQ(g_staging[0], 134);
-  emulation.ReleaseCommandBuffer(command_buffer);
+  emulation.EnableGpuDecode(device, FakeHandle<VkQueue>(0x53), 0);
+  emulation.DestroyDevice(device);
+  EXPECT_EQ(g_create_buffer_calls, 1u);
+  EXPECT_EQ(g_destroy_buffer_calls, 1u);
 }
 
 TEST(VulkanEtc2EmulationTest, ReleasingOtherMemoryDoesNotWaitForDecodes) {
@@ -2961,6 +3578,7 @@ TEST(VulkanEtc2EmulationTest, SignalsDecodeValuesInHandOutOrder) {
   const Etc2SubmitWait two = emulation.PrepareSubmit(&second, 1, true);
   EXPECT_GT(two.value, one.value);
 
+  ASSERT_TRUE(WaitForSignalled(two.value));
   emulation.ReleaseCommandBuffer(first);
   emulation.ReleaseCommandBuffer(second);
 
