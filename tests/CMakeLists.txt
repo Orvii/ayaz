@@ -1314,6 +1314,7 @@ mocktail_apply_compile_options(vulkan_driver_pin_test)
 
 add_executable(vulkan_etc2_emulation_test
   etc2-submit-test.cc
+  etc2-submit-sync-test.cc
   vulkan_etc2_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc

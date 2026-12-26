@@ -1291,6 +1291,19 @@ bool IsGlobalAdapterProc(const char* name) {
 
 using mocktail::graphics::detail::FindFeature;
 using mocktail::graphics::detail::PrepareEtc2Submit;
+
+// Diagnostic compatibility mode: finish CPU ETC2 decode before submission
+// rather than injecting a host-signalled timeline wait into the guest queue.
+bool AsyncEtc2SubmitEnabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("MOCKTAIL_ETC2_ASYNC_DECODE");
+    const bool async = value == nullptr || std::strcmp(value, "0") != 0;
+    if (!async)
+      std::fprintf(stderr, "  [vulkan] synchronous ETC2 CPU submit decode\n");
+    return async;
+  }();
+  return enabled;
+}
 using mocktail::graphics::detail::SubmitScratchLease;
 
 struct EnabledDeviceFeatures {
@@ -3531,7 +3544,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
   FinishEtc2Encoder(queue);
   SubmitScratchLease<VkSubmitInfo> scratch;
   const VkSubmitInfo* prepared =
-      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
+      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch,
+                        AsyncEtc2SubmitEnabled());
   preparation.Finish();
   const VkResult result = State().text_overlay.QueueSubmit(
       queue, submit_count, prepared, fence, LockedHostSubmit);
@@ -3561,7 +3575,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
   FinishEtc2Encoder(queue);
   SubmitScratchLease<VkSubmitInfo2> scratch;
   const VkSubmitInfo2* prepared =
-      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
+      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch,
+                        AsyncEtc2SubmitEnabled());
   preparation.Finish();
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2);
@@ -3591,7 +3606,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
   FinishEtc2Encoder(queue);
   SubmitScratchLease<VkSubmitInfo2> scratch;
   const VkSubmitInfo2* prepared =
-      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
+      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch,
+                        AsyncEtc2SubmitEnabled());
   preparation.Finish();
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2KHR);
