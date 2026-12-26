@@ -36,3 +36,42 @@ passed. These results do not establish game FPS or full CI success.
 The base #23 CI still has failures; do not merge this draft until the
 base blockers, complete CI, integrated validation and required independent
 reviewers are resolved.
+
+### Integrated configuration checks
+
+All 80 runtime config tests now pass, including the retired texture-upscale
+compatibility case and the bootstrap/example consistency case. The native
+settings suite passes 77/79 tests, including the new Ayaz control mapping
+test; the two failures also occur in #23's current CI
+(`TheCustomizeSectionHoldsAppearanceAndFiles` and
+`TheLastPageIsAboutWithNightcapsOwnUpdates`). No existing test was disabled
+or weakened to make the stack pass.
+
+### Matched microbenchmarks
+
+Same machine and compiler as above; four alternating baseline/candidate
+process pairs, identical C++17 -O3 -DNDEBUG flags. Baseline is #23
+(`18c9ea8`); the CPU decoder and JNI sources are unchanged from the
+earlier `c7e68c5` snapshot. JNI synthetic session: 20,000 frames, five
+repetitions per process. CPU decoder: 1024x1024 textures, 21 measured
+iterations after four warmups per process. Medians across the four pairs:
+
+| Metric | #23 | Integration | Change |
+| --- | ---: | ---: | ---: |
+| JNI session CPU (us) | 87,104 | 81,956.5 | -5.91% |
+| JNI session wall (us) | 59,937.5 | 56,008 | -6.56% |
+| JNI allocation count | 949,539 | 564,695 | -40.53% |
+| JNI allocated KiB | 81,041 | 38,114 | -52.97% |
+| JNI frame p99 (ns) | 6,935 | 6,460 | -6.85% |
+| ETC2 RGB8 decode (us) | 1,424.39 | 1,440.76 | +1.15% |
+| ETC2 RGBA8 decode (us) | 1,867.95 | 1,873.36 | +0.29% |
+| EAC R11 decode (us) | 1,108.10 | 1,007.49 | -9.08% |
+| EAC signed R11 decode (us) | 1,200.07 | 1,024.02 | -14.67% |
+| EAC RG11 decode (us) | 1,884.28 | 1,467.01 | -22.15% |
+| EAC signed RG11 decode (us) | 2,082.58 | 1,687.80 | -18.96% |
+
+These are narrow synthetic workloads, not frame-rate predictions. RGB8
+and RGBA8 have small measured slowdowns; do not characterize every format
+as faster. No significance estimate is claimed. All seven decoded format
+outputs, including RGB8A1, matched the baseline and scalar fallback
+byte-for-byte (SHA-256 `41b24bfdb80ced0a814bf7836be4cf50a83ec7b5879f427b01c64e3fa2f89c23`).

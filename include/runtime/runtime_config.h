@@ -301,7 +301,7 @@ class RuntimeConfig {
   bool adaptive_texture_workers_ = false;
   bool developer_telemetry_ = false;
   std::string etc2_wave_size_ = "auto";
-  std::string small_texture_upscale_ = "4";
+  std::string small_texture_upscale_;
   std::string host_fps_ = "0";
   std::string engine_pump_rest_;
   std::string small_texture_upscale_;
