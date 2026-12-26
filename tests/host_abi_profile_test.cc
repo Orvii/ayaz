@@ -1107,7 +1107,10 @@ TEST(HostAbiProfileCatalogTest, EveryShippedProfileIsBuiltIn) {
     EXPECT_EQ(builtin->init_array_count,
               entry["host_abi_profile"]["init_array_count"].get<size_t>());
   }
-  EXPECT_EQ(profiles, 3);
+  // The catalog grows as supported releases are added. Do not pin its size.
+  EXPECT_GT(profiles, 0);
+  EXPECT_NE(FindHostAbiProfile("13370089d386084707905b264a71676e09fdd532"),
+            nullptr);
 }
 
 }  // namespace
