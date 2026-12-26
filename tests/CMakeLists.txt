@@ -1167,6 +1167,7 @@ if(NOT TARGET PkgConfig::LIBPLACEBO)
 endif()
 add_executable(vulkan_text_overlay_compositor_test
   vulkan_text_overlay_compositor_test.cc
+  overlay_present_handoff_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
 )
 target_link_libraries(vulkan_text_overlay_compositor_test PRIVATE

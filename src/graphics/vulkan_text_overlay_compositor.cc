@@ -24,6 +24,7 @@
 #include "mocktail/graphics/text_overlay_frame.h"
 #include "mocktail/host-profile.h"
 #include "overlay_layer_slots.h"
+#include "overlay_present_handoff.h"
 
 namespace mocktail {
 namespace graphics {
@@ -1114,88 +1115,57 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
     submit_result =
         device->queue_submit(queue, 1, &bridge_submit, VK_NULL_HANDLE);
   }
-  if (submit_result != VK_SUCCESS) {
-    return impl_->CallFallback(shared_queue_mutex, queue, present_info,
-                               fallback);
-  }
+  const VkResult present_result = detail::CompleteOverlayPresent(
+      *present_info, submit_result,
+      [&](std::vector<VkSemaphore>& done_semaphores) {
+        pl_dispatch_reset_frame(device->dispatch);
+        done_semaphores.reserve(work_items.size());
+        for (Impl::WorkItem& item : work_items) {
+          pl_vulkan_release_params release{};
+          release.tex = item.image->target;
+          release.layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+          release.qf = device->graphics_queue_family;
+          release.semaphore = {item.image->bridge, 0};
+          pl_vulkan_release_ex(device->vulkan->gpu, &release);
+          item.image->held_by_host = false;
 
-  pl_dispatch_reset_frame(device->dispatch);
-  std::vector<VkSemaphore> done_semaphores;
-  done_semaphores.reserve(work_items.size());
-  bool all_images_held = true;
-  for (Impl::WorkItem& item : work_items) {
-    pl_vulkan_release_params release{};
-    release.tex = item.image->target;
-    release.layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    release.qf = device->graphics_queue_family;
-    release.semaphore = {item.image->bridge, 0};
-    pl_vulkan_release_ex(device->vulkan->gpu, &release);
-    item.image->held_by_host = false;
-
-    const bool dispatched = impl_->DispatchWork(device, item);
-    if (!dispatched && !device->dispatch_failure_logged) {
-      device->dispatch_failure_logged = true;
-      std::fprintf(stderr,
-                   "  [vulkan-overlay] alpha dispatch failed; presenting the "
-                   "held image without the text update\n");
-    }
-    pl_vulkan_hold_params hold{};
-    hold.tex = item.image->target;
-    hold.layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    hold.qf = device->graphics_queue_family;
-    hold.semaphore = {item.image->done, 0};
-    bool held = pl_vulkan_hold_ex(device->vulkan->gpu, &hold);
-    if (!held) {
-      // A failed dispatch may temporarily leave libplacebo unable to emit the
-      // hand-off. Drain its pending work once and retry before falling back to
-      // the emergency zero-wait presentation path.
-      (void)pl_gpu_finish(device->vulkan->gpu);
-      held = pl_vulkan_hold_ex(device->vulkan->gpu, &hold);
-    }
-    item.image->held_by_host = held;
-    all_images_held = all_images_held && held;
-    if (held) {
-      done_semaphores.push_back(item.image->done);
-    } else {
-      item.swapchain->enabled = false;
-    }
-  }
-
-  VkPresentInfoKHR host_present = *present_info;
-  if (!all_images_held) {
-    // The original waits were consumed by bridge_submit, so forwarding them
-    // is no longer legal. Drain both owners and fail closed to a zero-wait
-    // present; affected swapchains remain disabled until recreation.
-    (void)pl_gpu_finish(device->vulkan->gpu);
-    if (shared_queue_mutex != nullptr) {
-      profile::TimedLock queue_lock(*shared_queue_mutex, profile::Area::GraphicsLock);
-      (void)device->queue_wait_idle(queue);
-    } else {
-      (void)device->queue_wait_idle(queue);
-    }
-    host_present.waitSemaphoreCount = 0;
-    host_present.pWaitSemaphores = nullptr;
-    for (Impl::WorkItem& item : work_items) {
-      // Successful hold semaphores are not consumed by this
-      // emergency present, so none of this generation's semaphore pairs may
-      // be recycled.
-      item.swapchain->enabled = false;
-    }
-  } else {
-    host_present.waitSemaphoreCount =
-        static_cast<std::uint32_t>(done_semaphores.size());
-    host_present.pWaitSemaphores = done_semaphores.data();
-  }
-  const VkResult present_result =
-      impl_->CallFallback(shared_queue_mutex, queue, &host_present, fallback);
+          const bool dispatched = impl_->DispatchWork(device, item);
+          if (!dispatched && !device->dispatch_failure_logged) {
+            device->dispatch_failure_logged = true;
+            std::fprintf(stderr,
+                         "  [vulkan-overlay] alpha dispatch failed; "
+                         "attempting image hand-off\n");
+          }
+          pl_vulkan_hold_params hold{};
+          hold.tex = item.image->target;
+          hold.layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+          hold.qf = device->graphics_queue_family;
+          hold.semaphore = {item.image->done, 0};
+          if (!pl_vulkan_hold_ex(device->vulkan->gpu, &hold)) {
+            // No proof of ownership/layout. Never present this image,
+            // even after an idle wait. The original waits are consumed.
+            std::fprintf(stderr,
+                         "  [vulkan-overlay] image hand-off failed; "
+                         "aborting present and invalidating device\n");
+            return false;
+          }
+          item.image->held_by_host = true;
+          done_semaphores.push_back(item.image->done);
+        }
+        return true;
+      },
+      [&](const VkPresentInfoKHR* host_present) {
+        return impl_->CallFallback(shared_queue_mutex, queue, host_present,
+                                   fallback);
+      });
   bool waits_consumed =
       present_result == VK_SUCCESS || present_result == VK_SUBOPTIMAL_KHR;
-  if (host_present.pResults != nullptr) {
-    for (std::uint32_t index = 0; index < host_present.swapchainCount;
+  if (waits_consumed && present_info->pResults != nullptr) {
+    for (std::uint32_t index = 0; index < present_info->swapchainCount;
          ++index) {
       waits_consumed =
-          waits_consumed && (host_present.pResults[index] == VK_SUCCESS ||
-                             host_present.pResults[index] == VK_SUBOPTIMAL_KHR);
+          waits_consumed && (present_info->pResults[index] == VK_SUCCESS ||
+                             present_info->pResults[index] == VK_SUBOPTIMAL_KHR);
     }
   }
   if (!waits_consumed) {
