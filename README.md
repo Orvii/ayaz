@@ -50,6 +50,15 @@ hariç).
   `git fetch upstream && git merge upstream/main` (upstream =
   `https://github.com/CoderDayton/nightcap`).
 
+## Roblox uyumluluğunu takip etme
+
+`Roblox compatibility watch` GitHub Actions iş akışı her gün Nightcap'in
+uyumluluk kataloğunu ve APK sağlayıcısının yayımlanan sürüm bilgisini karşılaştırır.
+Yeni bir sürüm veya erişim hatası iş akışında görünür; hiçbir APK indirilmez,
+hiçbir kod otomatik birleştirilmez. Elle kontrol için `python3
+scripts/check_payload_source_drift.py --check-latest` kullanılabilir. Yeni
+uyumluluk profilleri imza doğrulaması, native CI ve oyun testi sonrasında alınır.
+
 ## Lisans
 
 Apache License 2.0. Değiştirilen dosyalar özgün bildirimlerini korur ve
