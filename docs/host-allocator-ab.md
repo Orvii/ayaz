@@ -52,6 +52,12 @@ runner caps rounds, pairs, idle time and per-child runtime. Virtual address
 space is not an RSS/cgroup memory-pressure target. No swapping or pressure is
 induced intentionally.
 
+Keep raw JSON and stderr in a private directory (`umask 077`). Reports
+include the local CPU mask, compiler and kernel details, and exact timestamps;
+errors can include local paths. Share only reviewed aggregates, machine and
+runtime classes, the count of allowed CPUs, and a coarse run date. Do not post
+the raw report or stderr.
+
 The report records alternating `AB/BA/AB` (more pairs optional), raw per-run
 metrics and medians. Throughput counts requested block lifetimes in the active
 phase (not individual `malloc` or `free` calls). The p50/p95/p99 sample is the
@@ -70,7 +76,7 @@ time, true Ayaz allocation traces, storage contention effects, or GPU behavior.
 
 Ryzen 5 5600, 12 CPUs in the affinity mask, CachyOS kernel
 `7.4.0-1-cachyos-bore-lto`, GCC 16.2.1, four workers × 8,192 rounds,
-12 s idle, three alternating pairs (21:44–21:46 UTC). All six children passed.
+12 s idle, three alternating pairs. All six children passed.
 glibc 2.44 vs jemalloc `5.4.0-0-g7a34f18502e7b222724097cdcd499b437d189acc`
 with 48 configured arenas, dirty decay 10,000 ms, muzzy decay 0 ms, and no
 background thread. Values below are medians of three runs per allocator unless
