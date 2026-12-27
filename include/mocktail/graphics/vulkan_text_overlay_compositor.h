@@ -31,7 +31,8 @@ class VulkanTextOverlayCompositor final {
                       const VkPhysicalDeviceFeatures2* enabled_features,
                       PFN_vkGetInstanceProcAddr get_instance_proc_addr,
                       PFN_vkGetDeviceProcAddr get_device_proc_addr);
-  void DestroyDevice(VkDevice device);
+  // Reports the actual teardown idle result, so the adapter observes loss.
+  VkResult DestroyDevice(VkDevice device);
 
   bool RegisterQueue(VkDevice device, VkQueue queue, std::uint32_t queue_family,
                      std::uint32_t queue_index);
@@ -39,7 +40,7 @@ class VulkanTextOverlayCompositor final {
   bool RegisterSwapchain(VkDevice device, VkSwapchainKHR swapchain,
                          const VkSwapchainCreateInfoKHR& create_info,
                          const VkImage* images, std::uint32_t image_count);
-  void DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain);
+  VkResult DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain);
 
   // Adapter operations serialize only queues imported by libplacebo.
   VkResult QueueSubmit(VkQueue queue, std::uint32_t submit_count,

@@ -4,7 +4,10 @@
 #include <libplacebo/vulkan.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <future>
+#include <thread>
 
 namespace mocktail {
 namespace graphics {
@@ -125,6 +128,40 @@ TEST_F(VulkanTextOverlayCompositorDeviceTest,
   ASSERT_NE(device_wait_idle, nullptr);
   EXPECT_EQ(device_wait_idle(host_->device), VK_SUCCESS);
   ASSERT_TRUE(RegisterHostDevice(&compositor));
+  compositor.DestroyDevice(host_->device);
+}
+
+// Only the existing fixture creates a device. The concurrent operations
+// below are host callbacks, not real Vulkan submissions.
+TEST_F(VulkanTextOverlayCompositorDeviceTest,
+       SharedQueueRemainsSerializedBeforeAnyOverlayIsVisible) {
+  VulkanTextOverlayCompositor compositor;
+  ASSERT_TRUE(RegisterHostDevice(&compositor));
+  const auto get_device_queue = reinterpret_cast<PFN_vkGetDeviceQueue>(
+      get_device_proc_addr_(host_->device, "vkGetDeviceQueue"));
+  ASSERT_NE(get_device_queue, nullptr);
+  VkQueue queue = VK_NULL_HANDLE;
+  get_device_queue(host_->device, host_->queue_graphics.index, 0, &queue);
+  ASSERT_NE(queue, VK_NULL_HANDLE);
+  ASSERT_TRUE(compositor.RegisterQueue(host_->device, queue,
+                                       host_->queue_graphics.index, 0));
+
+  std::promise<void> started;
+  auto entered = started.get_future();
+  std::future<VkResult> submitted;
+  compositor.WithQueue(queue, [&] {
+    submitted = std::async(std::launch::async, [&] {
+      started.set_value();
+      return compositor.QueueSubmit(queue, 0, nullptr, VK_NULL_HANDLE,
+                                    RecordingQueueSubmit);
+    });
+    entered.wait();
+    EXPECT_EQ(submitted.wait_for(std::chrono::milliseconds(100)),
+              std::future_status::timeout);
+    EXPECT_EQ(g_submit_calls.load(std::memory_order_relaxed), 0);
+  });
+  EXPECT_EQ(submitted.get(), VK_SUCCESS);
+  EXPECT_EQ(g_submit_calls.load(std::memory_order_relaxed), 1);
   compositor.DestroyDevice(host_->device);
 }
 

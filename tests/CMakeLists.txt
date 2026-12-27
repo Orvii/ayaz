@@ -1171,6 +1171,7 @@ mocktail_apply_compile_options(vulkan_present_progress_gate_test)
 
 add_executable(vulkan_text_overlay_compositor_test
   vulkan_text_overlay_compositor_test.cc
+  overlay_present_handoff_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
 )
 target_link_libraries(vulkan_text_overlay_compositor_test PRIVATE
@@ -1329,6 +1330,7 @@ add_executable(vulkan_etc2_emulation_test
   etc2_upload_validation_test.cc
   etc2_checked_sizes_test.cc
   etc2_barrier_bounds_test.cc
+  native_atlas_layout_test.cc
   vulkan_etc2_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc
