@@ -1276,10 +1276,25 @@ target_include_directories(frame_pacer_test PRIVATE
 target_link_libraries(frame_pacer_test PRIVATE GTest::gtest_main Threads::Threads)
 mocktail_apply_compile_options(frame_pacer_test)
 
+add_executable(gles_upload_profile_test
+  gles_upload_profile_test.cc
+  gles_slow_call_profile_test.cc
+  gles_slow_call_trace_test.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/gles_upload_profile.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_writer.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/gles_trace_session.cc
+)
+target_include_directories(gles_upload_profile_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/graphics
+  ${MOCKTAIL_GLES3_INCLUDE_DIR})
+target_link_libraries(gles_upload_profile_test PRIVATE GTest::gtest_main Threads::Threads nlohmann_json::nlohmann_json)
+mocktail_apply_compile_options(gles_upload_profile_test)
+
 add_executable(chrome_trace_writer_test
   chrome_trace_writer_test.cc
   host-profile-test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_writer.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_session.cc
 )
 target_include_directories(chrome_trace_writer_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
@@ -1355,6 +1370,7 @@ add_executable(vulkan_etc2_emulation_test
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_writer.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_session.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_gpu_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/bc_decoder.cc
@@ -1372,6 +1388,7 @@ add_executable(vulkan_etc2_gpu_emulation_test
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_writer.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/chrome_trace_session.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_gpu_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/bc_decoder.cc
@@ -1993,6 +2010,7 @@ gtest_discover_tests(gles_guest_features_test)
 gtest_discover_tests(gles_context_policy_test)
 gtest_discover_tests(gles_release_context_test)
 gtest_discover_tests(frame_pacer_test)
+gtest_discover_tests(gles_upload_profile_test)
 gtest_discover_tests(chrome_trace_writer_test)
 add_executable(developer_telemetry_test developer_telemetry_test.cc
   ${PROJECT_SOURCE_DIR}/src/runtime/developer_telemetry.cc)

@@ -667,6 +667,9 @@ foreach(stub_target IN ITEMS
 endforeach()
 
 add_library(mocktail_window STATIC
+  src/graphics/chrome_trace_writer.cc
+  src/graphics/gles_trace_session.cc
+  src/graphics/gles_upload_profile.cc
   src/window/guest_lua_app_surface_recovery.cc
   src/window/nightcap_stall_report.cc
   src/window/roblox_fullscreen_menu_request_gate.cc
@@ -683,7 +686,7 @@ add_library(mocktail_window STATIC
   src/window/window_surface_lifecycle.cc
   src/window/window_text_input_owner.cc
 )
-target_include_directories(mocktail_window PUBLIC src)
+target_include_directories(mocktail_window PUBLIC src PRIVATE ${MOCKTAIL_GLES3_INCLUDE_DIR})
 mocktail_apply_compile_options(mocktail_window)
 target_link_libraries(mocktail_window PUBLIC
   Mocktail::PlatformSdl

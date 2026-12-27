@@ -7,11 +7,14 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Added
 
+- Record OpenGL frame intervals and optional detailed texture, shader and synchronization timings.
+- Report GLES timer capabilities without changing the game GPU-time display.
 - Apply the optional host FPS limit to desktop OpenGL.
 
 
 ### Changed
 
+- Avoid disabled EGL swap tracing work and separate GLES and Vulkan trace ownership.
 - Prefer GLES 3.2, then 3.1, then 3.0 on native desktop OpenGL.
 - Prefer verified EGL no-release-flush contexts, with normal-flush fallback.
 - Expose supported native GLES framebuffer, texture storage, shader and multi-draw entry points.

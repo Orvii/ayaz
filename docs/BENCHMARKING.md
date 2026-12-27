@@ -25,7 +25,7 @@ less direct.
 mocktail --profile ~/nightcap-before.json
 ```
 
-The Vulkan adapter writes a Chrome-format trace to that file, a few times a
+The host writes a Chrome-format trace to that file, a few times a
 second. The file is valid JSON after every write, so a session that crashes
 or is killed still leaves a readable trace. Exit from the Roblox menu when you are done. Open the file
 in [ui.perfetto.dev](https://ui.perfetto.dev) or `chrome://tracing`.
@@ -58,7 +58,7 @@ Each slice is named after the call it times, on the thread that made it.
 | `pump` | `nativeCallMessagesFromMainThread`: the engine's main-thread step, on the host main thread. Only calls of 20 µs or more are recorded; the empty polls between them are not. | `cpu_us`: CPU time the main thread used during the call. Far below the slice's duration means the step spent it waiting |
 
 The `frame interval (ms)` counter is the time between successive adapter
-presents. `vkQueuePresentKHR` time minus `host present` time is the adapter's
+presents (or OpenGL swap attempts). OpenGL records `gles overlay` and `SDL_GL_SwapWindow` slices in detailed mode. `vkQueuePresentKHR` time minus `host present` time is the adapter's
 own cost per frame.
 
 Two more counters cover the same interval. `present thread cpu (ms)` is the
