@@ -14,6 +14,7 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Changed
 
+- Document standalone GLES benchmark results and rejected optimization trials.
 - Reduce redundant text overlay state and texture updates and bound upload scratch memory.
 - Avoid disabled EGL swap tracing work and separate GLES and Vulkan trace ownership.
 - Prefer GLES 3.2, then 3.1, then 3.0 on native desktop OpenGL.
