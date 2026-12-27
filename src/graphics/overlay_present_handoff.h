@@ -59,6 +59,60 @@ VkResult CompleteOverlayPresent(const VkPresentInfoKHR& original,
   return result;
 }
 
+// One slot per swapchain image, not per frame in flight. On a single
+// graphics queue the guest's render-complete wait follows acquisition of
+// this image, so its previous WSI wait has completed before we signal again.
+// Failed presents keep their semaphore alive but never signal it again.
+struct PlainPresentSemaphore {
+  VkSemaphore ready = VK_NULL_HANDLE;
+  bool reusable = true;
+};
+
+template <typename Create, typename Submit, typename Present>
+VkResult PresentWithImageSemaphore(const VkPresentInfoKHR& info,
+                                   PlainPresentSemaphore& slot,
+                                   Create&& create, Submit&& submit,
+                                   Present&& present) {
+  if (!slot.reusable) {
+    return OverlayPresentFailure(info, VK_ERROR_DEVICE_LOST);
+  }
+  if (slot.ready == VK_NULL_HANDLE) {
+    slot.ready = create();
+    if (slot.ready == VK_NULL_HANDLE) {
+      return OverlayPresentFailure(info, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    }
+  }
+  std::vector<VkPipelineStageFlags> stages(
+      info.waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+  VkSubmitInfo bridge{};
+  bridge.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  bridge.waitSemaphoreCount = info.waitSemaphoreCount;
+  bridge.pWaitSemaphores = info.pWaitSemaphores;
+  bridge.pWaitDstStageMask = stages.data();
+  bridge.signalSemaphoreCount = 1;
+  bridge.pSignalSemaphores = &slot.ready;
+  const VkResult submitted = submit(&bridge);
+  const VkResult result = CompleteOverlayPresent(
+      info, submitted,
+      [&](std::vector<VkSemaphore>& waits) {
+        waits.push_back(slot.ready);
+        return true;
+      },
+      present);
+  // A failed allocation/submit with OOM did not consume the guest waits
+  // or signal the slot. Otherwise, do not reuse uncertain WSI waits.
+  if (submitted == VK_SUCCESS) {
+    slot.reusable =
+        (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
+        (info.pResults == nullptr || info.pResults[0] == VK_SUCCESS ||
+         info.pResults[0] == VK_SUBOPTIMAL_KHR);
+  } else if (submitted != VK_ERROR_OUT_OF_HOST_MEMORY &&
+             submitted != VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+    slot.reusable = false;
+  }
+  return result;
+}
+
 }  // namespace mocktail::graphics::detail
 
 #endif

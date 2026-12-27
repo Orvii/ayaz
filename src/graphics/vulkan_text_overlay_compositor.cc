@@ -139,6 +139,7 @@ struct VulkanTextOverlayCompositor::Impl {
     pl_tex target = nullptr;
     VkSemaphore bridge = VK_NULL_HANDLE;
     VkSemaphore done = VK_NULL_HANDLE;
+    detail::PlainPresentSemaphore plain_present;
     bool held_by_host = true;
   };
 
@@ -189,6 +190,7 @@ struct VulkanTextOverlayCompositor::Impl {
     std::vector<std::uint8_t> source_pixels;
     bool enabled = true;
     bool dispatch_failure_logged = false;
+    bool plain_present_logged = false;
     std::vector<QueueState> queues;
     std::vector<std::unique_ptr<SwapchainState>> swapchains;
   };
@@ -361,6 +363,13 @@ struct VulkanTextOverlayCompositor::Impl {
     }
     for (ImageState& image : swapchain->images) {
       DestroyImage(device, &image);
+      // This semaphore can predate a failed attempt to wrap the texture.
+      // Destroy it only during swapchain teardown, not wrap failure.
+      if (image.plain_present.ready != VK_NULL_HANDLE &&
+          device->vulkan != nullptr) {
+        pl_vulkan_sem_destroy(device->vulkan->gpu,
+                              &image.plain_present.ready);
+      }
     }
     swapchain->images.clear();
     swapchain->wrapped = false;
@@ -609,6 +618,51 @@ struct VulkanTextOverlayCompositor::Impl {
     }
     profile::TimedLock queue_lock(*queue_mutex, profile::Area::GraphicsLock);
     return fallback(queue, present_info);
+  }
+
+  // Called with overlay_mutex held. Keep guest render-complete semaphores
+  // out of WSI even while text is hidden. Limit this bridge to the common
+  // single-swapchain, single-graphics-queue path; other paths keep their
+  // existing behavior until their submission dependencies can be tracked.
+  VkResult PresentPlain(DeviceState* device, const QueueState& queue,
+                        std::mutex* queue_mutex,
+                        const VkPresentInfoKHR* info,
+                        PFN_vkQueuePresentKHR fallback) {
+    if (device->vulkan == nullptr || device->graphics_queue_count != 1 ||
+        queue.family != device->graphics_queue_family || queue.index != 0 ||
+        info->swapchainCount != 1 || info->pSwapchains == nullptr ||
+        info->pImageIndices == nullptr || info->waitSemaphoreCount == 0 ||
+        info->pWaitSemaphores == nullptr || queue_mutex == nullptr) {
+      return CallFallback(queue_mutex, queue.queue, info, fallback);
+    }
+    SwapchainState* swapchain = FindSwapchain(device, info->pSwapchains[0]);
+    if (swapchain == nullptr ||
+        info->pImageIndices[0] >= swapchain->images.size()) {
+      return CallFallback(queue_mutex, queue.queue, info, fallback);
+    }
+    auto& slot = swapchain->images[info->pImageIndices[0]].plain_present;
+    return detail::PresentWithImageSemaphore(
+        *info, slot,
+        [&] {
+          pl_vulkan_sem_params params{};
+          params.type = VK_SEMAPHORE_TYPE_BINARY;
+          const VkSemaphore ready =
+              pl_vulkan_sem_create(device->vulkan->gpu, &params);
+          if (ready != VK_NULL_HANDLE && !device->plain_present_logged) {
+            device->plain_present_logged = true;
+            std::fprintf(stderr,
+                         "  [vulkan-overlay] using per-image present "
+                         "semaphores without text drawing\n");
+          }
+          return ready;
+        },
+        [&](const VkSubmitInfo* bridge) {
+          profile::TimedLock queue_lock(*queue_mutex, profile::Area::GraphicsLock);
+          return device->queue_submit(queue.queue, 1, bridge, VK_NULL_HANDLE);
+        },
+        [&](const VkPresentInfoKHR* host) {
+          return CallFallback(queue_mutex, queue.queue, host, fallback);
+        });
   }
 
   bool DispatchWork(DeviceState* device, const WorkItem& item) {
@@ -973,13 +1027,8 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   if (impl_ == nullptr || queue == VK_NULL_HANDLE || present_info == nullptr) {
     return fallback(queue, present_info);
   }
-  // Hidden text skips drawing, not external synchronization of the
-  // imported queue. Forward the original present and its original waits.
-  if (impl_->overlay_may_present != nullptr &&
-      !impl_->overlay_may_present()) {
-    return impl_->CallWithSharedQueueIfNeeded(
-        queue, [&] { return fallback(queue, present_info); });
-  }
+  const bool may_draw = impl_->overlay_may_present == nullptr ||
+                        impl_->overlay_may_present();
   profile::Scope overlay(profile::Area::Overlay);
 
   Impl::DeviceState* device = nullptr;
@@ -994,11 +1043,11 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
       queue_state = *registered_queue;
       shared_queue_mutex =
           impl_->SharedQueueMutex(device, registered_queue);
-      overlay_callbacks_available = impl_->ResolveOverlayCallbacks();
+      overlay_callbacks_available =
+          may_draw && impl_->ResolveOverlayCallbacks();
     }
   }
-  if (device == nullptr || !device->enabled ||
-      !overlay_callbacks_available) {
+  if (device == nullptr) {
     return impl_->CallFallback(shared_queue_mutex, queue, present_info,
                                fallback);
   }
@@ -1007,6 +1056,13 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   // per-device overlay lock protects libplacebo state without holding the
   // global registry lock across a potentially blocking host queue call.
   profile::TimedLock overlay_lock(device->overlay_mutex, profile::Area::GraphicsLock);
+  const auto plain = [&] {
+    return impl_->PresentPlain(device, queue_state, shared_queue_mutex,
+                               present_info, fallback);
+  };
+  if (!device->enabled || !overlay_callbacks_available) {
+    return plain();
+  }
 
   std::array<MocktailTextOverlayFrameInfo, kNightcapTextOverlayMaxLayers>
       frames{};
@@ -1045,21 +1101,18 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
     }
   }
   if (ready == 0) {
-    return impl_->CallFallback(shared_queue_mutex, queue, present_info,
-                               fallback);
+    return plain();
   }
   if (present_info->pSwapchains == nullptr &&
       present_info->swapchainCount != 0) {
-    return impl_->CallFallback(shared_queue_mutex, queue, present_info,
-                               fallback);
+    return plain();
   }
   for (std::uint32_t index = 0; index < present_info->swapchainCount; ++index) {
     Impl::SwapchainState* swapchain = impl_->FindSwapchain(
         device, present_info->pSwapchains[index]);
     if (swapchain == nullptr ||
         !impl_->WrapSwapchainImages(device, swapchain)) {
-      return impl_->CallFallback(shared_queue_mutex, queue, present_info,
-                                 fallback);
+      return plain();
     }
   }
 
@@ -1067,8 +1120,7 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   work_items.reserve(present_info->swapchainCount);
   if (!impl_->BuildWorkItems(device, &queue_state, *present_info,
                              frames.data(), slots, ready, &work_items)) {
-    return impl_->CallFallback(shared_queue_mutex, queue, present_info,
-                               fallback);
+    return plain();
   }
 
   std::vector<VkSemaphore> bridge_semaphores;
