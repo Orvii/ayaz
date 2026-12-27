@@ -791,14 +791,15 @@ target_link_libraries(external_launch_broker_test PRIVATE
 )
 mocktail_apply_compile_options(external_launch_broker_test)
 
-add_executable(engine_pump_rest_test engine_pump_rest_test.cc)
+add_executable(engine_pump_rest_test engine_pump_rest_test.cc engine_pump_low_core_test.cc)
 target_link_libraries(engine_pump_rest_test PRIVATE
   Mocktail::Runtime
   GTest::gtest_main
 )
 mocktail_apply_compile_options(engine_pump_rest_test)
 
-add_executable(supported_launch_policy_test supported_launch_policy_test.cc)
+add_executable(supported_launch_policy_test supported_launch_policy_test.cc
+  mesa_cache_policy_test.cc)
 target_link_libraries(supported_launch_policy_test PRIVATE
   Mocktail::Runtime
   GTest::gtest_main
@@ -1243,6 +1244,37 @@ target_include_directories(texture_resample_test PRIVATE
 target_link_libraries(texture_resample_test PRIVATE GTest::gtest_main
   PkgConfig::LIBPNG)
 mocktail_apply_compile_options(texture_resample_test)
+
+add_executable(gles_guest_features_test gles_guest_features_test.cc
+  gles_guest_render_features_test.cc)
+target_include_directories(gles_guest_features_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(gles_guest_features_test PRIVATE GTest::gtest_main)
+mocktail_apply_compile_options(gles_guest_features_test)
+
+add_executable(gles_context_policy_test gles_context_policy_test.cc)
+target_include_directories(gles_context_policy_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(gles_context_policy_test PRIVATE GTest::gtest_main)
+mocktail_apply_compile_options(gles_context_policy_test)
+
+add_executable(gles_release_context_test gles_release_context_test.cc)
+target_include_directories(gles_release_context_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/graphics)
+target_link_libraries(gles_release_context_test PRIVATE SDL3::SDL3 GTest::gtest_main)
+target_link_options(gles_release_context_test PRIVATE
+  -Wl,--wrap=SDL_EGL_SetAttributeCallbacks
+  -Wl,--wrap=SDL_EGL_GetProcAddress -Wl,--wrap=SDL_GL_GetProcAddress
+  -Wl,--wrap=SDL_GL_ExtensionSupported -Wl,--wrap=SDL_GL_CreateContext
+  -Wl,--wrap=SDL_GL_DestroyContext)
+mocktail_apply_compile_options(gles_release_context_test)
+
+
+add_executable(frame_pacer_test frame_pacer_test.cc)
+target_include_directories(frame_pacer_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(frame_pacer_test PRIVATE GTest::gtest_main Threads::Threads)
+mocktail_apply_compile_options(frame_pacer_test)
 
 add_executable(chrome_trace_writer_test
   chrome_trace_writer_test.cc
@@ -1957,6 +1989,10 @@ if(MOCKTAIL_MEDIANDK_FFMPEG)
   gtest_discover_tests(mediandk_decoder_test)
 endif()
 gtest_discover_tests(texture_resample_test)
+gtest_discover_tests(gles_guest_features_test)
+gtest_discover_tests(gles_context_policy_test)
+gtest_discover_tests(gles_release_context_test)
+gtest_discover_tests(frame_pacer_test)
 gtest_discover_tests(chrome_trace_writer_test)
 add_executable(developer_telemetry_test developer_telemetry_test.cc
   ${PROJECT_SOURCE_DIR}/src/runtime/developer_telemetry.cc)

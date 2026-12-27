@@ -882,6 +882,21 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
   }
 
   if (!direct_vulkan) {
+    // Native desktop GLES uses Mesa-DB unless the caller has selected a
+    // cache implementation. Do not mix mutually exclusive cache modes or
+    // override the cache directory, size, or disabled state.
+    if (IsStrictOpenGlName(config.graphics_backend_name()) &&
+        !config.vr_enabled() && !EnvSet("MOCKTAIL_ANGLE_LIB_DIR") &&
+        !EnvSet("MOCKTAIL_EGL_LIBRARY") && !EnvSet("MOCKTAIL_GLES_LIBRARY") &&
+        std::getenv("MESA_DISK_CACHE_DATABASE") == nullptr &&
+        std::getenv("MESA_DISK_CACHE_MULTI_FILE") == nullptr &&
+        std::getenv("MESA_DISK_CACHE_SINGLE_FILE") == nullptr &&
+        !EnvSet("MESA_DISK_CACHE_READ_ONLY_FOZ_DBS") &&
+        !EnvSet("MESA_DISK_CACHE_READ_ONLY_FOZ_DBS_DYNAMIC_LIST")) {
+      return SetValue("MESA_DISK_CACHE_DATABASE", "1", error) &&
+             SetValue("MESA_DISK_CACHE_MULTI_FILE", "0", error) &&
+             SetValue("MESA_DISK_CACHE_SINGLE_FILE", "0", error);
+    }
     return true;
   }
   const std::vector<HostGpu> gpus = detect_gpus();

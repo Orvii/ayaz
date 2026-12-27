@@ -115,12 +115,15 @@ for 100 µs, and how it rests decides the CPU clock:
 | `sleep` | The governor is `performance`, which GameMode sets | The thread idles at about 3% of a core. The governor holds the clock. |
 | `tpause` | Otherwise, on a CPU with WAITPKG (Intel 12th gen and newer) | The core stays awake in a light C0 state. Frame rate holds; the OS books the time as busy, so the thread shows around 70% of a core, at lower power than a spin. |
 | `mwaitx` | Otherwise, on a CPU with MWAITX (AMD) | The core waits in C0 on MWAITX's timer. The OS books the time as busy. |
+| `sleep` | Native desktop GLES with one or two available CPUs, when the fallback would be spin | Avoids occupying a scarce CPU with empty polls. |
 | `spin` | Otherwise | The core stays awake at full power. |
 
 Under a power-saving governor the CPU clocks a bursty core down unless some
 core stays awake, and Roblox's render thread then runs slower and drops
-frames. That is why `sleep` is not the default there. Startup prints the
-chosen mode:
+frames. That is why `sleep` is generally not the default there. On native desktop
+GLES with one or two available CPUs, the default busy fallback instead
+sleeps to reduce contention. Explicit overrides and the existing hardware
+wait policies retain priority. Startup prints the chosen mode:
 
 ```
   [main] engine pump rest: tpause (MOCKTAIL_ENGINE_PUMP_REST=sleep|tpause|mwaitx|spin)

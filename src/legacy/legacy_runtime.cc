@@ -5132,6 +5132,22 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
       ++registered;
     }
   }
+  // Expose optional native GLES entry points through the synthetic SONAME
+  // as well as the import map, including dynamic lookups that may not be
+  // present in the ELF import list. This does not rewrite guest draws or
+  // change how the application chooses to cache programs.
+  if (has_window && !IsEnabled("MOCKTAIL_GLES_FORCE_STUB") &&
+      !IsEnabled("MOCKTAIL_GLES_NOOP_DRAW_CALLS")) {
+    const auto features = mocktail::window::GuestGlesFeatures();
+    const auto publish = [](const char* name, void* address) {
+      linker::RegisterSyntheticSymbol("libGLESv2.so", name, address);
+      linker::RegisterSymbol(name, address);
+    };
+    mocktail::graphics::RegisterGlesGuestFeatures(
+        features, mocktail::window::GetGLProcAddress, publish);
+    mocktail::graphics::RegisterGlesGuestRenderFeatures(
+        features, mocktail::window::GetGLProcAddress, publish);
+  }
   if (bionic_vulkan_adapter_handle != nullptr) {
     static constexpr const char* kVulkanAdapterExports[] = {
         "vkCreateAndroidSurfaceKHR",

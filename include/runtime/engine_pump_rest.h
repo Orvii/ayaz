@@ -17,8 +17,8 @@ namespace mocktail::runtime {
 // How it rests decides the clock. Under a power-saving governor the CPU clocks
 // a bursty core down unless some core stays awake, and the engine's render
 // thread then runs slower and drops frames. So:
-//   kSleep   nanosleep. The core idles. Correct only when the governor holds
-//            the clock up on its own (performance, which GameMode sets).
+//   kSleep   nanosleep. The core idles. Used with a performance governor
+//            or to avoid the busy fallback on CPU-constrained desktop GLES.
 //   kTpause  TPAUSE in C0.2. The core stays awake at reduced power, the clock
 //            holds, and the OS books the time as busy. Needs WAITPKG.
 //   kMwaitx  The AMD counterpart: MWAITX with its timer, in C0.
@@ -41,6 +41,9 @@ struct EnginePumpRestInputs {
   // empty, unknown, or an instruction the CPU lacks defers to the policy.
   const char* override = nullptr;
   bool cpu_has_mwaitx = false;
+  // A busy fallback can starve the renderer on a small CPU affinity mask.
+  bool native_desktop_gles = false;
+  unsigned available_cpus = 0;
 };
 
 EnginePumpRestMode ChooseEnginePumpRestMode(const EnginePumpRestInputs& inputs);

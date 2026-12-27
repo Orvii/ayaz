@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 
+#include "mocktail/graphics/gles_guest_features.h"
 #include "mocktail/platform/display_refresh_capabilities.h"
 #include "mocktail/status.h"
 #include "window/platform_event_observer.h"
@@ -144,6 +145,9 @@ bool UsesDirectVulkan();
 
 // Returns nullptr before Init() or without a GL backend.
 void* GetGLProcAddress(const char* name);
+
+// Native desktop capabilities captured before the render-thread handoff.
+graphics::GlesGuestFeatures GuestGlesFeatures();
 
 bool SwapBuffers();
 bool SetSwapInterval(int interval);

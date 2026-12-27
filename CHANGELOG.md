@@ -5,7 +5,19 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
+### Added
+
+- Apply the optional host FPS limit to desktop OpenGL.
+
+
 ### Changed
+
+- Prefer GLES 3.2, then 3.1, then 3.0 on native desktop OpenGL.
+- Prefer verified EGL no-release-flush contexts, with normal-flush fallback.
+- Expose supported native GLES framebuffer, texture storage, shader and multi-draw entry points.
+- Sleep between idle engine polls on native GLES hosts with at most two available CPUs.
+- Default native desktop OpenGL to Mesa-DB unless a cache backend is explicitly selected.
+- Keep ANGLE, explicit EGL/GLES library injection and VR on their prior native-default policies.
 
 - Include the bounded host allocator regression suite in CI without requiring jemalloc.
 - Contributor and agent guidance is centralized, and every pull request must include a changelog entry.
