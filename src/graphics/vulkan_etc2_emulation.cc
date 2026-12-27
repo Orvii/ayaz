@@ -7327,6 +7327,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       return result;
     }
     if (defer_gather) {
+      result.source_read_ticket = ticket;
       for (const Work& item : work) {
         state_->deferred_reads[item.source_memory] = ticket;
       }
@@ -7354,6 +7355,10 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
   result.semaphore = batch_dev->timeline;
   result.value = ticket;
   return result;
+}
+
+void VulkanEtc2Emulation::WaitForSubmitSourceReads(std::uint64_t ticket) {
+  state_->WaitUntil(state_->gathered_ticket, ticket);
 }
 
 bool VulkanEtc2Emulation::HasCommands() const {

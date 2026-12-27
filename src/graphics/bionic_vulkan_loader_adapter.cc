@@ -3642,11 +3642,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
   FinishEtc2Encoder(queue);
   SubmitScratchLease<VkSubmitInfo> scratch;
   VkResult prepare_status = VK_SUCCESS;
+  std::uint64_t source_read_ticket = 0;
   const VkSubmitInfo* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch,
-                        AsyncEtc2SubmitEnabled(), &prepare_status);
+                        AsyncEtc2SubmitEnabled(), &prepare_status,
+                        &source_read_ticket);
   preparation.Finish();
   if (prepare_status != VK_SUCCESS) {
+    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
     observation.SetResult(prepare_status, HostDispatchForQueue(queue).device);
     return prepare_status;
   }
@@ -3658,6 +3661,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
       });
   if (result == VK_SUCCESS)
     NoteVrSubmitted(queue, submit_count, prepared);
+  else
+    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
   observation.SetResult(result, HostDispatchForQueue(queue).device);
   return result;
 }
@@ -3683,11 +3688,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
   FinishEtc2Encoder(queue);
   SubmitScratchLease<VkSubmitInfo2> scratch;
   VkResult prepare_status = VK_SUCCESS;
+  std::uint64_t source_read_ticket = 0;
   const VkSubmitInfo2* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch,
-                        AsyncEtc2SubmitEnabled(), &prepare_status);
+                        AsyncEtc2SubmitEnabled(), &prepare_status,
+                        &source_read_ticket);
   preparation.Finish();
   if (prepare_status != VK_SUCCESS) {
+    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
     observation.SetResult(prepare_status, HostDispatchForQueue(queue).device);
     return prepare_status;
   }
@@ -3699,6 +3707,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
       });
   if (result == VK_SUCCESS)
     NoteVrSubmitted2(queue, submit_count, prepared);
+  else
+    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
   observation.SetResult(result, HostDispatchForQueue(queue).device);
   return result;
 }
@@ -3724,11 +3734,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
   FinishEtc2Encoder(queue);
   SubmitScratchLease<VkSubmitInfo2> scratch;
   VkResult prepare_status = VK_SUCCESS;
+  std::uint64_t source_read_ticket = 0;
   const VkSubmitInfo2* prepared =
       PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch,
-                        AsyncEtc2SubmitEnabled(), &prepare_status);
+                        AsyncEtc2SubmitEnabled(), &prepare_status,
+                        &source_read_ticket);
   preparation.Finish();
   if (prepare_status != VK_SUCCESS) {
+    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
     observation.SetResult(prepare_status, HostDispatchForQueue(queue).device);
     return prepare_status;
   }
@@ -3740,6 +3753,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
       });
   if (result == VK_SUCCESS)
     NoteVrSubmitted2(queue, submit_count, prepared);
+  else
+    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
   observation.SetResult(result, HostDispatchForQueue(queue).device);
   return result;
 }

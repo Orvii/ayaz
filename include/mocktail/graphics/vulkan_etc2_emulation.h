@@ -145,6 +145,8 @@ struct Etc2SubmitWait {
   std::uint64_t value = 0;
   std::vector<VkCommandBuffer> decode_commands;
   VkResult status = VK_SUCCESS;
+  // Highest ticket still allowed to read guest-owned source memory.
+  std::uint64_t source_read_ticket = 0;
 };
 
 // How many times this process has hit the ETC2 failure `message`, including
@@ -363,6 +365,9 @@ class VulkanEtc2Emulation final {
   Etc2SubmitWait PrepareSubmit(const VkCommandBuffer* command_buffers,
                                std::uint32_t count, bool allow_async = false,
                                VkQueue queue = VK_NULL_HANDLE);
+  // Before returning a failed submit, finish its deferred guest source reads.
+  // No GPU completion wait is required.
+  void WaitForSubmitSourceReads(std::uint64_t ticket);
   // Destroys the staging buffers owned by a command buffer that is no longer
   // pending, after waiting for any decode still writing into them.
   void ReleaseCommandBuffer(VkCommandBuffer command_buffer);
