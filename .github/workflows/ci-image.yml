@@ -1,0 +1,95 @@
+name: Prepare CI dependency image
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      arch:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
+    outputs:
+      key:
+        description: Exact image archive cache key
+        value: ${{ jobs.prepare.outputs.key }}
+      epoch:
+        description: UTC dependency refresh week
+        value: ${{ jobs.prepare.outputs.epoch }}
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    outputs:
+      key: ${{ steps.identity.outputs.key }}
+      epoch: ${{ steps.identity.outputs.epoch }}
+    steps:
+      - name: Check out image definition
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine image identity
+        id: identity
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          DEFINITION: ${{ hashFiles('Dockerfile.ci', '.dockerignore') }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          case "$TARGET" in contracts|native) ;; *) exit 1 ;; esac
+          test -n "$DEFINITION"
+          epoch=$(date -u +%G-%V)
+          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
+          echo "key=ayaz-ci-image-v1-$TARGET-$ARCH-$DEFINITION-$epoch" >> "$GITHUB_OUTPUT"
+
+      - name: Check for prepared image
+        id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-build/docker-image.tar.zst
+          key: ${{ steps.identity.outputs.key }}
+          lookup-only: true
+
+      - name: Set up Docker Buildx
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+
+      - name: Build dependency image
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
+        with:
+          context: .
+          file: Dockerfile.ci
+          target: ${{ inputs.target }}
+          tags: ayaz-ci:${{ inputs.target }}
+          load: true
+          pull: true
+          build-args: AYAZ_CI_PACKAGE_EPOCH=${{ steps.identity.outputs.epoch }}
+          cache-from: type=gha,scope=ayaz-ci-${{ inputs.target }}-${{ inputs.arch }}
+          cache-to: type=gha,scope=ayaz-ci-${{ inputs.target }}-${{ inputs.arch }},mode=min,ignore-error=true
+
+      - name: Export prepared image
+        if: steps.lookup.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          mkdir -p .ci-build
+          docker image save "ayaz-ci:$TARGET" | zstd -T0 -3 -o .ci-build/docker-image.tar.zst
+          du -h .ci-build/docker-image.tar.zst
+
+      - name: Save prepared image for test jobs
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-build/docker-image.tar.zst
+          key: ${{ steps.identity.outputs.key }}
