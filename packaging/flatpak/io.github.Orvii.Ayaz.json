@@ -175,8 +175,8 @@
         },
         {
           "type": "archive",
-          "url": "https://github.com/KhronosGroup/Vulkan-Headers/archive/d277a0a3cda9c682708c93279f0c72cd6b0ae3f3.tar.gz",
-          "sha256": "cda011ecf44c32e281f11662933a02b42d5e1277243ebb2f1ebef8ee35876aae",
+          "url": "https://github.com/KhronosGroup/Vulkan-Headers/archive/b32b336a4e540ca06c830c48deee337b6f5bca20.tar.gz",
+          "sha256": "6a439d5357cafce3d9bb9a6a0d1be6345983a5cd7eca43c693d18130bcf60bf3",
           "dest": "3rdparty/Vulkan-Headers"
         }
       ]
