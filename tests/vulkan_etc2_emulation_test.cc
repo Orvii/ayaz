@@ -1396,6 +1396,72 @@ TEST(VulkanEtc2EmulationTest, UpscalesAPartialUploadWithItsNeighbours) {
   emulation->ReleaseCommandBuffer(second);
 }
 
+// A later array-layer upload must not replace the layer-zero blocks used
+// by a copy into a streamed, upscaled image and its subsequent partial update.
+TEST(VulkanEtc2EmulationTest, LayerOneUploadDoesNotPoisonLayerZeroUpscale) {
+  const VkDevice device = FakeHandle<VkDevice>(0x65);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x265);
+  const VkCommandBuffer command = FakeHandle<VkCommandBuffer>(0x765);
+  auto emulation = UpscalingEmulation("4", device,
+                                      FakeHandle<VkPhysicalDevice>(0x66));
+  MapSource(*emulation, device, source);
+  VkImageCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  info.format = VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+  info.imageType = VK_IMAGE_TYPE_2D;
+  info.extent = {8, 8, 1};
+  info.mipLevels = 1;
+  info.arrayLayers = 2;
+  VkImage array = VK_NULL_HANDLE;
+  ASSERT_EQ(emulation->CreateImage(device, &info, nullptr, &array), VK_SUCCESS);
+  const VkImage destination = CreateEtc2Image(*emulation, device, 8, 1);
+  ASSERT_EQ(g_created_extent.width, 32u);
+  const auto layer_zero = GreyBlock(0x30);
+  const auto layer_one = GreyBlock(0xB0);
+  for (unsigned layer = 0; layer < 2; ++layer) {
+    const auto& block = layer == 0 ? layer_zero : layer_one;
+    for (unsigned i = 0; i < 4; ++i)
+      std::memcpy(g_source.data() + i * 8, block.data(), 8);
+    VkBufferImageCopy upload{};
+    upload.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+    upload.imageExtent = {8, 8, 1};
+    emulation->CmdCopyBufferToImage(device, command, source, array,
+                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                    1, &upload);
+    ASSERT_EQ(emulation->PrepareSubmit(&command, 1, false).status, VK_SUCCESS);
+    emulation->ReleaseCommandBuffer(command);
+  }
+  VkImageCopy copy{};
+  copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.dstSubresource = copy.srcSubresource;
+  copy.extent = {8, 8, 1};
+  emulation->CmdCopyImage(device, command, array,
+                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+  ASSERT_EQ(emulation->PrepareSubmit(&command, 1, false).status, VK_SUCCESS);
+  emulation->ReleaseCommandBuffer(command);
+  g_uploaded_regions.clear();
+  g_staging.fill(0xAA);
+  const auto patch = GreyBlock(0x70);
+  std::memcpy(g_source.data(), patch.data(), 8);
+  VkBufferImageCopy part{};
+  part.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  part.imageOffset = {4, 4, 0};
+  part.imageExtent = {4, 4, 1};
+  emulation->CmdCopyBufferToImage(device, command, source, destination,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &part);
+  ASSERT_EQ(emulation->PrepareSubmit(&command, 1, false).status, VK_SUCCESS);
+  std::array<std::uint8_t, 32> expected{};
+  for (unsigned i = 0; i < 3; ++i)
+    std::memcpy(expected.data() + i * 8, layer_zero.data(), 8);
+  std::memcpy(expected.data() + 24, patch.data(), 8);
+  const auto* top = UploadedLevel(0);
+  ASSERT_NE(top, nullptr);
+  ASSERT_EQ(top->imageExtent.width, 32u);
+  ExpectStaged(*top, UpscaleSquare(DecodeSquare(expected.data(), 32, 8), 8, 32));
+  emulation->ReleaseCommandBuffer(command);
+}
+
 // Block-rounded uploads (a 1x1 mip sent as 4x4) stop at the mip's edge.
 TEST(VulkanEtc2EmulationTest, ClampsBlockRoundedUploadsToTheMip) {
   const VkDevice device = FakeHandle<VkDevice>(0x14);

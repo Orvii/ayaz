@@ -593,6 +593,7 @@ struct PendingUpload {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   std::uint32_t layers = 0;
+  std::uint32_t base_array_layer = 0;
   std::uint32_t scale = 1;
   // Texels of the region inside the application mip (block-rounded
   // regions overhang it) and the host region they map to, which takes
@@ -1332,6 +1333,7 @@ bool PlanRegions(const ImageRecord& record, VkDevice device, VkBuffer source,
     upload.width = region.imageExtent.width;
     upload.height = region.imageExtent.height;
     upload.layers = region.imageSubresource.layerCount;
+    upload.base_array_layer = region.imageSubresource.baseArrayLayer;
     upload.scale = scale;
     upload.source_width = upload.width;
     upload.source_height = upload.height;
@@ -2431,7 +2433,8 @@ struct VulkanEtc2Emulation::State {
   // Returns the patched blocks a partial upload stored, else null.
   std::shared_ptr<const std::vector<std::uint8_t>> StoreScaledUpload(
       const PendingUpload& upload, const std::uint8_t* compressed) {
-    if (upload.top_level) {
+    // Kept blocks represent layer 0, never another array layer.
+    if (upload.top_level || upload.base_array_layer != 0) {
       return nullptr;
     }
     if (upload.full_mip) {
@@ -3075,8 +3078,13 @@ struct VulkanEtc2Emulation::State {
       if (upload_next) {
         const PendingUpload& upload = uploads[next_upload++];
         if (upload.image == image && upload.mip_level == mip &&
-            !upload.top_level && upload.full_mip && upload.layers == 1) {
-          kept = true;
+            !upload.top_level && upload.base_array_layer == 0) {
+          if (upload.full_mip && upload.layers == 1) {
+            kept = true;
+          } else if (upload.layers != 1) {
+            // StoreScaledUpload invalidates the single-layer cache.
+            kept = false;
+          }
         }
         continue;
       }
@@ -3110,7 +3118,8 @@ struct VulkanEtc2Emulation::State {
     }
     for (std::size_t index = 0; index < uploads->size(); ++index) {
       PendingUpload& upload = (*uploads)[index];
-      if (upload.full_mip || upload.layers != 1) {
+      if (upload.full_mip || upload.layers != 1 ||
+          upload.base_array_layer != 0) {
         continue;
       }
       const std::uint32_t mip = upload.mip_level;
@@ -3121,7 +3130,7 @@ struct VulkanEtc2Emulation::State {
           uploads->begin(), uploads->begin() + static_cast<std::ptrdiff_t>(index),
           [&](const PendingUpload& earlier) {
             return earlier.mip_level == mip && earlier.full_mip &&
-                   earlier.layers == 1;
+                   earlier.layers == 1 && earlier.base_array_layer == 0;
           });
       if (!filled_before &&
           !BlocksWillBeKept(command_buffer, destination, mip)) {
@@ -5627,6 +5636,7 @@ void VulkanEtc2Emulation::State::TranscodeCopy(
     piece.wide = (region.extent.width + 3) / 4;
     piece.high = (region.extent.height + 3) / 4;
     if (region.srcSubresource.layerCount != 1 ||
+        region.srcSubresource.baseArrayLayer != 0 ||
         region.dstSubresource.layerCount != 1 || region.srcOffset.x < 0 ||
         region.srcOffset.y < 0 || region.srcOffset.x % 4 != 0 ||
         region.srcOffset.y % 4 != 0 || piece.wide == 0 || piece.high == 0) {
