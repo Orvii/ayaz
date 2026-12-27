@@ -3,6 +3,7 @@
 
 #include "vulkan_etc2_policy.h"
 #include "etc2_checked_sizes.h"
+#include "etc2_staging_write_run.h"
 #include "etc2_gpu_decode_session.h"
 #include "mocktail/graphics/bc_decoder.h"
 #include "mocktail/graphics/chrome_trace_writer.h"
@@ -4148,11 +4149,13 @@ struct VulkanEtc2Emulation::State {
     std::vector<EmitJob> run;
     std::set<MipKey> run_writes;
     std::set<MipKey> run_reads;
+    detail::Etc2StagingWriteRun run_targets;
     const auto flush = [&]() {
       EmitBatch(std::move(run), DecodeWorkerCount());
       run.clear();
       run_writes.clear();
       run_reads.clear();
+      run_targets.Clear();
     };
     // Every upload but a top level's stores or patches kept blocks; a
     // widened one also reads them.
@@ -4161,11 +4164,17 @@ struct VulkanEtc2Emulation::State {
       const MipKey key{upload.image, upload.mip_level};
       const bool writes = !upload.top_level;
       const bool reads = upload.widened;
+      // Top-level uploads do not write kept blocks, but replaying one can
+      // still alias its staging destination. Never hand identical targets
+      // to separate emit workers in the same run.
+      const void* target = upload.keep_only ? nullptr : upload.target;
       if ((writes && (run_writes.count(key) != 0 ||
                       run_reads.count(key) != 0)) ||
-          (reads && run_writes.count(key) != 0)) {
+          (reads && run_writes.count(key) != 0) ||
+          run_targets.Contains(target)) {
         flush();
       }
+      run_targets.Add(target);
       if (writes) {
         run_writes.insert(key);
       }
