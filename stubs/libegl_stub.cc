@@ -49,7 +49,7 @@ int g_display_handle;
 int g_config_handle;
 int g_context_handle;
 int g_surface_handle;
-std::atomic<int> g_swap_call_count{0};
+std::atomic<unsigned> g_swap_call_count{0};
 thread_local EGLContext g_current_context = nullptr;
 thread_local EGLSurface g_current_draw_surface = nullptr;
 thread_local EGLSurface g_current_read_surface = nullptr;
@@ -418,15 +418,21 @@ EGLBoolean eglSwapBuffers(EGLDisplay display, EGLSurface surface) {
     return kEglFalse;
   }
   const EGLSurface window_surface = WindowSurface();
-  const int call_index = g_swap_call_count.fetch_add(1, std::memory_order_relaxed) + 1;
   const bool surface_matches_window = window_surface != nullptr &&
                                       surface == window_surface;
-  if (TraceEnabled() && (call_index <= 20 || call_index % 60 == 0)) {
-    fprintf(stderr,
-            "[eglstub] eglSwapBuffers #%d display=%p surface=%p window_surface=%p "
-            "matches_window=%d\n",
-            call_index, display, surface, window_surface,
-            surface_matches_window ? 1 : 0);
+  // Trace settings are supplied at launch. Do not touch the shared counter
+  // or scan the environment on the ordinary present path.
+  static const bool trace_swaps = TraceEnabled();
+  if (trace_swaps) {
+    const unsigned call_index =
+        g_swap_call_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (call_index <= 20 || call_index % 60 == 0) {
+      fprintf(stderr,
+              "[eglstub] eglSwapBuffers #%u display=%p surface=%p window_surface=%p "
+              "matches_window=%d\n",
+              call_index, display, surface, window_surface,
+              surface_matches_window ? 1 : 0);
+    }
   }
   if (!surface_matches_window) {
     SetError(kEglNotInitialized);

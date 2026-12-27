@@ -142,6 +142,16 @@ if(BUILD_TESTING AND TARGET GTest::gtest_main)
     Mocktail::GlesTextOverlay
     GTest::gtest_main
   )
+  add_executable(gles_overlay_storage_fallback_test
+    ${MOCKTAIL_PLATFORM_GRAPHICS_ROOT}/tests/gles_overlay_storage_fallback_test.cc
+  )
+  target_include_directories(gles_overlay_storage_fallback_test PRIVATE
+    ${MOCKTAIL_GLES3_INCLUDE_DIR})
+  target_link_libraries(gles_overlay_storage_fallback_test PRIVATE
+    Mocktail::GlesTextOverlay GTest::gtest_main)
+  target_link_options(gles_overlay_storage_fallback_test PRIVATE
+    -Wl,--wrap=SDL_GL_GetProcAddress)
+
   add_executable(bionic_egl_bridge_test
     ${MOCKTAIL_PLATFORM_GRAPHICS_ROOT}/tests/bionic_egl_bridge_test.cc
   )
@@ -176,6 +186,7 @@ if(BUILD_TESTING AND TARGET GTest::gtest_main)
   )
   include(GoogleTest)
   gtest_discover_tests(gles_text_overlay_compositor_test)
+  gtest_discover_tests(gles_overlay_storage_fallback_test)
   gtest_discover_tests(bionic_egl_bridge_test)
   gtest_discover_tests(platform_graphics_foundation_test)
   gtest_discover_tests(display_refresh_capabilities_test)

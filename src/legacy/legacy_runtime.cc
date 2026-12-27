@@ -873,9 +873,8 @@ bool RunTaskSchedulerForegroundOnMainThread(
   }
 }
 
-// The profile trace writer is compiled into the Vulkan adapter, which the host
-// dlopens RTLD_GLOBAL, so the pump slice goes through symbols resolved from it.
-// Until the adapter is loaded there is no writer and nothing is recorded.
+// Select the GLES session in the executable or the original Vulkan adapter
+// entry point. Do not open a second writer for direct Vulkan.
 struct PumpTraceHooks {
   using ActiveFn = mocktail::graphics::ChromeTraceWriter* (*)();
   using ClockFn = std::uint64_t (*)();
@@ -894,8 +893,13 @@ const PumpTraceHooks& PumpTrace() {
   static int attempts = 0;
   if (hooks.active == nullptr && attempts++ < 1000) {
     PumpTraceHooks resolved;
+    static const bool use_adapter =
+        mocktail::window::UsesDirectVulkan() ||
+        IsEnabled("MOCKTAIL_PRELOAD_VULKAN_SHIM") || IsHeadlessMode();
     resolved.active = reinterpret_cast<PumpTraceHooks::ActiveFn>(
-        ::dlsym(RTLD_DEFAULT, "_ZN8mocktail8graphics18ActiveProfileTraceEv"));
+        ::dlsym(RTLD_DEFAULT, use_adapter
+            ? "_ZN8mocktail8graphics18ActiveProfileTraceEv"
+            : "_ZN8mocktail8graphics22ActiveGlesProfileTraceEv"));
     resolved.clock = reinterpret_cast<PumpTraceHooks::ClockFn>(
         ::dlsym(RTLD_DEFAULT, "_ZN8mocktail8graphics15TraceClockNanosEv"));
     resolved.slice = reinterpret_cast<PumpTraceHooks::SliceFn>(::dlsym(
@@ -5131,6 +5135,22 @@ int mocktail::legacy::Run(const runtime::CommandLineOptions& options,
       linker::RegisterSymbol(sym, addr);
       ++registered;
     }
+  }
+  // Expose optional native GLES entry points through the synthetic SONAME
+  // as well as the import map, including dynamic lookups that may not be
+  // present in the ELF import list. This does not rewrite guest draws or
+  // change how the application chooses to cache programs.
+  if (has_window && !IsEnabled("MOCKTAIL_GLES_FORCE_STUB") &&
+      !IsEnabled("MOCKTAIL_GLES_NOOP_DRAW_CALLS")) {
+    const auto features = mocktail::window::GuestGlesFeatures();
+    const auto publish = [](const char* name, void* address) {
+      linker::RegisterSyntheticSymbol("libGLESv2.so", name, address);
+      linker::RegisterSymbol(name, address);
+    };
+    mocktail::graphics::RegisterGlesGuestFeatures(
+        features, mocktail::window::GetGLProcAddress, publish);
+    mocktail::graphics::RegisterGlesGuestRenderFeatures(
+        features, mocktail::window::GetGLProcAddress, publish);
   }
   if (bionic_vulkan_adapter_handle != nullptr) {
     static constexpr const char* kVulkanAdapterExports[] = {

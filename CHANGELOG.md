@@ -5,13 +5,31 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
+### Added
+
+- Record OpenGL frame intervals and optional detailed texture, shader and synchronization timings.
+- Report GLES timer capabilities without changing the game GPU-time display.
+- Apply the optional host FPS limit to desktop OpenGL.
+
+
 ### Changed
+
+- Document standalone GLES benchmark results and rejected optimization trials.
+- Reduce redundant text overlay state and texture updates and bound upload scratch memory.
+- Avoid disabled EGL swap tracing work and separate GLES and Vulkan trace ownership.
+- Prefer GLES 3.2, then 3.1, then 3.0 on native desktop OpenGL.
+- Prefer verified EGL no-release-flush contexts, with normal-flush fallback.
+- Expose supported native GLES framebuffer, texture storage, shader and multi-draw entry points.
+- Sleep between idle engine polls on native GLES hosts with at most two available CPUs.
+- Default native desktop OpenGL to Mesa-DB unless a cache backend is explicitly selected.
+- Keep ANGLE, explicit EGL/GLES library injection and VR on their prior native-default policies.
 
 - Include the bounded host allocator regression suite in CI without requiring jemalloc.
 - Contributor and agent guidance is centralized, and every pull request must include a changelog entry.
 
 ### Fixed
 
+- Keep drawing an uploaded text overlay when storage verification fails; use the allocation fallback.
 - The game no longer freezes for about 1.7 seconds, 45 seconds after launch, in some sessions.
 - The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
   `-- ms`, and the real one comes back with the connection.

@@ -26,6 +26,11 @@
 #include <vector>
 
 #include "mocktail/graphics/angle_probe.h"
+#include "mocktail/graphics/gles_trace_session.h"
+#include "graphics/gles_release_policy.h"
+#include "graphics/gles_upload_profile.h"
+#include "mocktail/graphics/frame_pacer.h"
+#include "mocktail/graphics/gles_context_policy.h"
 #include "mocktail/graphics/gles_text_overlay_compositor.h"
 #include "mocktail/graphics/present_mode_policy.h"
 #include "mocktail/platform/display_refresh_capabilities.h"
@@ -154,6 +159,7 @@ struct WindowState {
   // to ask for the window to be shown.
   std::atomic<bool> visible{false};
   bool direct_vulkan = false;
+  graphics::GlesGuestFeatures guest_gles_features;
   bool input_test_sequence_queued = false;
   bool fullscreen_readiness_requested = false;
   bool fullscreen_readiness_return_requested = false;
@@ -1391,8 +1397,28 @@ bool Init(int width, int height, const char* title) {
   fprintf(stderr, "  [window] SDL3 window created (%dx%d)\n", width, height);
   ShowWindowAccordingToStartupMode();
 
-  SDL_GLContext sdl_context = SDL_GL_CreateContext(g_state.sdl_window);
-  if (!sdl_context && IsEnabledEnv("MOCKTAIL_ALLOW_GLES2_RESEARCH")) {
+  const bool legacy_gles2 = IsEnabledEnv("MOCKTAIL_ALLOW_GLES2_RESEARCH");
+  const bool newest_gles = graphics::UseNativeDesktopGlesDefaults(
+      graphics::PreferNewestGles(std::getenv("MOCKTAIL_VR_ENABLED"),
+                                 legacy_gles2),
+      ShouldUseAngleBackend(), GetEnvNonEmpty("MOCKTAIL_EGL_LIBRARY"),
+      GetEnvNonEmpty("MOCKTAIL_GLES_LIBRARY"));
+  const bool no_release_flush = newest_gles;
+  // The window uses the existing ES3 EGL config. Minor versions are context
+  // attributes, so a failed higher-version request can retry that config.
+  SDL_GLContext sdl_context = graphics::CreateGlesContext(
+      newest_gles, [&](int minor) -> SDL_GLContext {
+        if (newest_gles &&
+            !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor))
+          return nullptr;
+        auto context = graphics::CreateGlesReleaseContext(
+            g_state.sdl_window, no_release_flush);
+        if (newest_gles)
+          fprintf(stderr, "  [gles] requested=3.%d created=%d\n",
+                  minor, context != nullptr);
+        return context;
+      });
+  if (!sdl_context && legacy_gles2) {
     // Current Roblox clients reject GLES2; this path supports older payloads.
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     sdl_context = SDL_GL_CreateContext(g_state.sdl_window);
@@ -1473,6 +1499,65 @@ bool Init(int width, int height, const char* title) {
     return false;
   }
   fprintf(stderr, "  [window] EGL context and surface initialized via SDL3\n");
+  // Inspect the real context before handing it to the guest. Do not issue
+  // timer queries, consume GPU_DISJOINT_EXT, or change advertised extensions.
+  using GetString = const unsigned char* (*)(unsigned int);
+  using GetQueryiv = void (*)(unsigned int, unsigned int, int*);
+  const auto get_string = reinterpret_cast<GetString>(
+      SDL_GL_GetProcAddress("glGetString"));
+  const auto* renderer = get_string ? get_string(0x1F01) : nullptr;
+  const auto* gl_version = get_string ? get_string(0x1F02) : nullptr;
+  fprintf(stderr,
+          "  [gles] actual_version=%s multi_draw_indirect_ext=%d "
+          "multi_draw_arrays_ext=%d angle_multi_draw=%d "
+          "context_flush_control_gl=%d\n",
+          gl_version ? reinterpret_cast<const char*>(gl_version) : "unknown",
+          SDL_GL_ExtensionSupported("GL_EXT_multi_draw_indirect"),
+          SDL_GL_ExtensionSupported("GL_EXT_multi_draw_arrays"),
+          SDL_GL_ExtensionSupported("GL_ANGLE_multi_draw"),
+          SDL_GL_ExtensionSupported("GL_KHR_context_flush_control"));
+  g_state.guest_gles_features = {};
+  if (newest_gles &&
+      context_version_available && context_major >= 3) {
+    using GetInteger = void (*)(unsigned int, int*);
+    const auto get_integer = reinterpret_cast<GetInteger>(
+        SDL_GL_GetProcAddress("glGetIntegerv"));
+    if (get_integer) {
+      auto& features = g_state.guest_gles_features;
+      get_integer(0x821B /* GL_MAJOR_VERSION */, &features.major);
+      get_integer(0x821C /* GL_MINOR_VERSION */, &features.minor);
+      if (features.major >= 3) {
+        get_integer(0x87FE /* GL_NUM_PROGRAM_BINARY_FORMATS */,
+                    &features.binary_formats);
+        features.multi_draw =
+            SDL_GL_ExtensionSupported("GL_EXT_multi_draw_arrays");
+        features.multi_draw_indirect =
+            SDL_GL_ExtensionSupported("GL_EXT_multi_draw_indirect");
+        features.oes_program_binary =
+            SDL_GL_ExtensionSupported("GL_OES_get_program_binary");
+        features.parallel_shader_compile =
+            SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile");
+      }
+    }
+  }
+  const bool timer = SDL_GL_ExtensionSupported("GL_EXT_disjoint_timer_query");
+  const auto get_query = reinterpret_cast<GetQueryiv>(
+      SDL_GL_GetProcAddress("glGetQueryivEXT"));
+  const bool counter = SDL_GL_GetProcAddress("glQueryCounterEXT") != nullptr;
+  const bool result64 =
+      SDL_GL_GetProcAddress("glGetQueryObjectui64vEXT") != nullptr;
+  int elapsed_bits = -1, timestamp_bits = -1;
+  if (timer && get_query) {
+    get_query(0x88BF, 0x8864, &elapsed_bits);  // TIME_ELAPSED, QUERY_COUNTER_BITS
+    get_query(0x8E28, 0x8864, &timestamp_bits);  // TIMESTAMP, QUERY_COUNTER_BITS
+  }
+  fprintf(stderr,
+          "  [gles] renderer=%s disjoint_timer_query=%d get_query=%d "
+          "query_counter=%d result64=%d elapsed_bits=%d timestamp_bits=%d\n",
+          renderer ? reinterpret_cast<const char*>(renderer) : "unknown",
+          timer, get_query != nullptr, counter, result64, elapsed_bits,
+          timestamp_bits);
+
   if (WindowTraceEnabled()) {
     fprintf(
         stderr,
@@ -1562,8 +1647,20 @@ bool MakeCurrentOnThread() {
     }
     return false;
   }
-  if (!SDL_GL_MakeCurrent(g_state.sdl_window,
-                          static_cast<SDL_GLContext>(g_state.egl_context))) {
+  auto* const profile = graphics::ActiveGlesProfileTrace();
+  bool bound;
+  {
+    graphics::TraceScope scope(profile, "SDL_GL_MakeCurrent bind", "gles context");
+    if (profile) {
+      scope.Arg("already_current",
+                SDL_GL_GetCurrentContext() == static_cast<SDL_GLContext>(g_state.egl_context) &&
+                    SDL_GL_GetCurrentWindow() == g_state.sdl_window);
+    }
+    bound = SDL_GL_MakeCurrent(g_state.sdl_window,
+                               static_cast<SDL_GLContext>(g_state.egl_context));
+    scope.Arg("success", bound);
+  }
+  if (!bound) {
     fprintf(stderr, "  [window] MakeCurrentOnThread failed: %s\n",
             SDL_GetError());
     return false;
@@ -1579,7 +1676,15 @@ bool ReleaseCurrentOnThread() {
   if (g_state.egl_context == nullptr) {
     return true;
   }
-  if (!SDL_GL_MakeCurrent(g_state.sdl_window, nullptr)) {
+  auto* const profile = graphics::ActiveGlesProfileTrace();
+  bool released;
+  {
+    graphics::TraceScope scope(profile, "SDL_GL_MakeCurrent release", "gles context");
+    if (profile) scope.Arg("already_released", SDL_GL_GetCurrentContext() == nullptr);
+    released = SDL_GL_MakeCurrent(g_state.sdl_window, nullptr);
+    scope.Arg("success", released);
+  }
+  if (!released) {
     fprintf(stderr, "  [window] ReleaseCurrentOnThread failed: %s\n",
             SDL_GetError());
     return false;
@@ -1946,6 +2051,12 @@ void QueueVirtualKeyPress(uint32_t scancode, bool ctrl) {
   g_virtual_input.push_back(VirtualInput{{}, scancode, ctrl});
   g_virtual_input_pending.store(true, std::memory_order_release);
 }
+graphics::GlesGuestFeatures GuestGlesFeatures() {
+  return g_state.initialised && !g_state.direct_vulkan
+             ? g_state.guest_gles_features
+             : graphics::GlesGuestFeatures{};
+}
+
 void* GetGLProcAddress(const char* name) {
   if (!g_state.initialised || name == nullptr || name[0] == '\0') {
     return nullptr;
@@ -1954,7 +2065,14 @@ void* GetGLProcAddress(const char* name) {
   using Wrap = void *(*)(const char *, void *);
   static auto wrap =
       reinterpret_cast<Wrap>(dlsym(RTLD_DEFAULT, "mocktail_vr_wrap_gles_proc"));
-  return wrap ? wrap(name, raw) : raw;
+  void* resolved = wrap ? wrap(name, raw) : raw;
+  // Preserve the XR wrapper and its dispatch table. Frames-only traces and
+  // unprofiled sessions return the original driver functions unchanged.
+  const char* vr = std::getenv("MOCKTAIL_VR_ENABLED");
+  if (resolved != raw || !raw || (vr && std::strcmp(vr, "1") == 0))
+    return resolved;
+  return graphics::WrapGlesUploadProfile(
+      name, resolved, graphics::ActiveGlesProfileTrace() != nullptr);
 }
 
 void HideForShutdown() {
@@ -2096,6 +2214,9 @@ void RecordResizePresent(const char* backend, int frame) {
 }  // namespace
 
 bool SwapBuffers() {
+  // Sleep before taking the lifecycle lock so shutdown and observer
+  // operations do not wait for the optional frame cap.
+  graphics::PaceDesktopGlFrame();
   auto present_scope = g_present_lifecycle.EnterPresent();
   if (!present_scope) {
     return false;
@@ -2141,9 +2262,36 @@ bool SwapBuffers() {
     g_gles_text_overlay =
         std::make_unique<graphics::GlesTextOverlayCompositor>(source);
   }
-  (void)g_gles_text_overlay->Draw(g_state.sdl_window);
-
-  if (!SDL_GL_SwapWindow(g_state.sdl_window)) {
+  auto* const detailed = graphics::ActiveGlesProfileTrace();
+  if (auto* trace = graphics::ActiveGlesFrameTrace()) {
+    // The lifecycle scope serializes presents, including thread handoff.
+    static std::uint64_t previous = 0;
+    static graphics::FrameCpuSampler sampler;
+    const auto now = graphics::TraceClockNanos();
+    if (previous != 0 && now > previous)
+      trace->Counter("frame interval (ms)", now, (now - previous) / 1e6);
+    previous = now;
+    if (detailed) {
+      graphics::FrameCpuSample cpu;
+      if (sampler.Sample(static_cast<std::uint64_t>(pthread_self()),
+                         graphics::TraceThreadCpuNanos(),
+                         graphics::TraceProcessCpuNanos(), &cpu)) {
+        trace->Counter("process cpu (ms)", now, cpu.process_ms);
+        if (cpu.has_thread)
+          trace->Counter("present thread cpu (ms)", now, cpu.thread_ms);
+      }
+    }
+  }
+  {
+    graphics::TraceScope scope(detailed, "gles overlay", "present");
+    (void)g_gles_text_overlay->Draw(g_state.sdl_window);
+  }
+  bool swapped;
+  {
+    graphics::TraceScope scope(detailed, "SDL_GL_SwapWindow", "present");
+    swapped = SDL_GL_SwapWindow(g_state.sdl_window);
+  }
+  if (!swapped) {
     fprintf(stderr, "  [window] SDL_GL_SwapWindow failed: %s\n",
             SDL_GetError());
     return false;
@@ -2992,6 +3140,7 @@ void Shutdown() {
   g_state.min_swap_interval = 1;
   g_state.max_swap_interval = 1;
   g_state.direct_vulkan = false;
+  g_state.guest_gles_features = {};
   g_state.display_refresh = {};
   g_state.input_test_sequence_queued = false;
   g_state.resize_target_logical_width = 0;
