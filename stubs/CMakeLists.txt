@@ -93,6 +93,7 @@ target_link_libraries(stub_glesv2 PRIVATE dl)
 # The host Vulkan loader owns device commands; this target adapts Android WSI.
 add_library(stub_vulkan SHARED
   ${CMAKE_SOURCE_DIR}/src/graphics/bionic_vulkan_loader_adapter.cc
+  ${CMAKE_SOURCE_DIR}/src/graphics/roblox_storage_image_qualifier.cc
   ${CMAKE_SOURCE_DIR}/src/graphics/chrome_trace_writer.cc
   ${CMAKE_SOURCE_DIR}/src/graphics/deferred_teardown.cc
   ${CMAKE_SOURCE_DIR}/src/graphics/swapchain_retirement.cc
@@ -116,6 +117,7 @@ target_link_libraries(stub_vulkan PRIVATE
   Mocktail::SdlVulkanWsi
   Mocktail::Libplacebo
   PkgConfig::LIBPNG
+  OpenSSL::Crypto
   Threads::Threads
   dl
 )
