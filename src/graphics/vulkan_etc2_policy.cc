@@ -1,5 +1,7 @@
 #include "vulkan_etc2_policy.h"
+#include "etc2_checked_sizes.h"
 
+#include "mocktail/graphics/haswell_pci.h"
 #include "mocktail/graphics/texture_override.h"
 #include "mocktail/graphics/vulkan_etc2_emulation.h"
 
@@ -9,6 +11,14 @@
 #include <iterator>
 
 namespace mocktail::graphics {
+namespace {
+
+constexpr std::uint32_t kIntelVendorId = 0x8086;
+bool IsHaswellIntelGpu(const VkPhysicalDeviceProperties& properties) {
+  return IsHaswellIntelPciId(properties.vendorID, properties.deviceID);
+}
+
+}  // namespace
 
 bool LookupEmulatedEtc2Format(VkFormat format, Etc2EmulatedFormat* out) {
   Etc2EmulatedFormat mapped;
@@ -72,10 +82,12 @@ bool Etc2UploadByteCounts(EtcFormat format, const VkExtent3D& extent,
   const VkDeviceSize blocks =
       ((static_cast<VkDeviceSize>(extent.width) + 3) / 4) *
       ((static_cast<VkDeviceSize>(extent.height) + 3) / 4);
-  *compressed = blocks * EtcBlockBytes(format) * layer_count;
-  *decoded = static_cast<VkDeviceSize>(extent.width) * extent.height *
-             EtcDecodedTexelBytes(format) * layer_count;
-  return true;
+  VkDeviceSize packed = 0, texels = 0, bytes = 0;
+  return detail::MulSize(blocks, EtcBlockBytes(format), &packed) &&
+         detail::MulSize(packed, layer_count, compressed) &&
+         detail::MulSize(extent.width, extent.height, &texels) &&
+         detail::MulSize(texels, EtcDecodedTexelBytes(format), &bytes) &&
+         detail::MulSize(bytes, layer_count, decoded);
 }
 
 std::uint32_t TopLevelCount(std::uint32_t scale) {
@@ -127,26 +139,48 @@ bool Etc2SupportAdvertised(const char* value) { return OnUnlessZero(value); }
 bool Etc2BcTranscodeEnabled(const char* value) { return OnUnlessZero(value); }
 
 bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties) {
-  constexpr std::uint32_t kIntelVendorId = 0x8086;
-  // Ivy Bridge, Haswell and Bay Trail (Mesa's crocus_pci_ids.h), then Cherry
-  // View. Matched by ID: hasvk_report_vk_1_3_version=true makes them report
-  // Vulkan 1.3, and Mesa before 22.0 reports 1.2 on newer Intel GPUs too.
-  constexpr std::uint32_t kHangingIntelIds[] = {
-      0x0152, 0x0162, 0x0156, 0x0166, 0x015a, 0x016a, 0x0402, 0x0412, 0x0422,
-      0x0406, 0x0416, 0x0426, 0x040a, 0x041a, 0x042a, 0x040b, 0x041b, 0x042b,
-      0x040e, 0x041e, 0x042e, 0x0c02, 0x0c12, 0x0c22, 0x0c06, 0x0c16, 0x0c26,
-      0x0c0a, 0x0c1a, 0x0c2a, 0x0c0b, 0x0c1b, 0x0c2b, 0x0c0e, 0x0c1e, 0x0c2e,
-      0x0a02, 0x0a12, 0x0a22, 0x0a06, 0x0a16, 0x0a26, 0x0a0a, 0x0a1a, 0x0a2a,
-      0x0a0b, 0x0a1b, 0x0a2b, 0x0a0e, 0x0a1e, 0x0a2e, 0x0d02, 0x0d12, 0x0d22,
-      0x0d06, 0x0d16, 0x0d26, 0x0d0a, 0x0d1a, 0x0d2a, 0x0d0b, 0x0d1b, 0x0d2b,
-      0x0d0e, 0x0d1e, 0x0d2e, 0x0f31, 0x0f32, 0x0f33, 0x0157, 0x0155, 0x22b0,
-      0x22b1, 0x22b2, 0x22b3};
-  if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+  // Ivy Bridge, Haswell, Bay Trail and Cherry View use the same Mesa driver.
+  // Match PCI IDs rather than the advertised Vulkan version.
+  constexpr std::uint32_t kOtherHangingIntelIds[] = {
+      0x0152, 0x0162, 0x0156, 0x0166, 0x015a, 0x016a, 0x0f31, 0x0f32, 0x0f33,
+      0x0157, 0x0155, 0x22b0, 0x22b1, 0x22b2, 0x22b3};
+  if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ||
+      IsHaswellIntelGpu(properties)) {
     return false;
   }
   return properties.vendorID != kIntelVendorId ||
-         std::find(std::begin(kHangingIntelIds), std::end(kHangingIntelIds),
-                   properties.deviceID) == std::end(kHangingIntelIds);
+         std::find(std::begin(kOtherHangingIntelIds),
+                   std::end(kOtherHangingIntelIds), properties.deviceID) ==
+             std::end(kOtherHangingIntelIds);
+}
+
+bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties) {
+  return !IsHaswellIntelGpu(properties);
+}
+
+bool Etc2AsyncDecodeSupported(const char* value) {
+  // CPU decode can use the timeline path on Haswell too. Keep the explicit
+  // synchronous override for diagnosis; GPU decode policy is independent.
+  return OnUnlessZero(value);
+}
+
+bool VulkanTextOverlaySupported(const char* value) {
+  // Keep text entry visible on Haswell while investigating device loss.
+  // An explicit zero remains available for diagnostic isolation.
+  return OnUnlessZero(value);
+}
+
+Etc2GpuDecodePolicy SelectEtc2GpuDecodePolicy(
+    const VkPhysicalDeviceProperties& properties, const char* value) {
+  if (!OnUnlessZero(value)) return Etc2GpuDecodePolicy::kDisabledByEnvironment;
+  // #28: GPU decode off avoided the reported Haswell device loss. This is
+  // a conservative compatibility fallback, not a proven driver fix.
+  // Exact "1" retains an explicit diagnostic opt-in; other GPUs are unchanged.
+  if (IsHaswellIntelGpu(properties) &&
+      (value == nullptr || std::strcmp(value, "1") != 0)) {
+    return Etc2GpuDecodePolicy::kHaswellCpuFallback;
+  }
+  return Etc2GpuDecodePolicy::kEnabled;
 }
 
 bool Etc2SupportAdvertised() {

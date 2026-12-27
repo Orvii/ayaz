@@ -2,6 +2,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -200,7 +201,7 @@ inline void AddDecode(const VkSubmitInfo2& original, VkSubmitInfo2& target,
 
 template <class Emulation>
 Etc2SubmitWait DecodeWait(Emulation& etc2, VkQueue queue,
-                          const VkSubmitInfo& submit) {
+                          const VkSubmitInfo& submit, bool allow_async = true) {
   if (submit.commandBufferCount == 0) return {};
   // A wait cannot be appended without growing the extension's parallel arrays.
   const bool fixed =
@@ -208,12 +209,12 @@ Etc2SubmitWait DecodeWait(Emulation& etc2, VkQueue queue,
                   VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) ||
       FindFeature(submit.pNext, VK_STRUCTURE_TYPE_DEVICE_GROUP_SUBMIT_INFO);
   return etc2.PrepareSubmit(submit.pCommandBuffers, submit.commandBufferCount,
-                            !fixed, queue);
+                            allow_async && !fixed, queue);
 }
 
 template <class Emulation>
 Etc2SubmitWait DecodeWait(Emulation& etc2, VkQueue queue,
-                          const VkSubmitInfo2& submit) {
+                          const VkSubmitInfo2& submit, bool allow_async = true) {
   const auto count = submit.commandBufferInfoCount;
   if (count == 0) return {};
   constexpr std::size_t kInlineCommands = 8;
@@ -227,17 +228,28 @@ Etc2SubmitWait DecodeWait(Emulation& etc2, VkQueue queue,
   for (std::uint32_t i = 0; i < count; ++i) {
     handles[i] = submit.pCommandBufferInfos[i].commandBuffer;
   }
-  return etc2.PrepareSubmit(handles, count, true, queue);
+  return etc2.PrepareSubmit(handles, count, allow_async, queue);
 }
 
 template <class Emulation, class Submit, class GetScratch>
 const Submit* PrepareEtc2SubmitImpl(Emulation& etc2, VkQueue queue,
                                     std::uint32_t count, const Submit* submits,
-                                    GetScratch get_scratch) {
+                                    GetScratch get_scratch, bool allow_async,
+                                    VkResult* status,
+                                    std::uint64_t* source_read_ticket) {
+  if (status) *status = VK_SUCCESS;
+  if (source_read_ticket) *source_read_ticket = 0;
   if (submits == nullptr || count == 0 || !etc2.HasCommands()) return submits;
   SubmitScratch<Submit>* scratch = nullptr;
   for (std::uint32_t i = 0; i < count; ++i) {
-    const auto wait = DecodeWait(etc2, queue, submits[i]);
+    const auto wait = DecodeWait(etc2, queue, submits[i], allow_async);
+    if (source_read_ticket) {
+      *source_read_ticket = std::max(*source_read_ticket, wait.source_read_ticket);
+    }
+    if (wait.status != VK_SUCCESS) {
+      if (status) *status = wait.status;
+      return nullptr;
+    }
     if (wait.semaphore == VK_NULL_HANDLE && wait.decode_commands.empty())
       continue;
     if (!scratch) {
@@ -254,18 +266,24 @@ const Submit* PrepareEtc2SubmitImpl(Emulation& etc2, VkQueue queue,
 template <class Emulation, class Submit>
 const Submit* PrepareEtc2Submit(Emulation& etc2, VkQueue queue,
                                 std::uint32_t count, const Submit* submits,
-                                SubmitScratch<Submit>& scratch) {
+                                SubmitScratch<Submit>& scratch,
+                                bool allow_async = true,
+                                VkResult* status = nullptr,
+                                std::uint64_t* source_read_ticket = nullptr) {
   scratch.rewritten.clear();
   return PrepareEtc2SubmitImpl(etc2, queue, count, submits,
-                              [&]() -> auto& { return scratch; });
+                              [&]() -> auto& { return scratch; }, allow_async, status, source_read_ticket);
 }
 
 template <class Emulation, class Submit>
 const Submit* PrepareEtc2Submit(Emulation& etc2, VkQueue queue,
                                 std::uint32_t count, const Submit* submits,
-                                SubmitScratchLease<Submit>& scratch) {
+                                SubmitScratchLease<Submit>& scratch,
+                                bool allow_async = true,
+                                VkResult* status = nullptr,
+                                std::uint64_t* source_read_ticket = nullptr) {
   return PrepareEtc2SubmitImpl(etc2, queue, count, submits,
-                              [&]() -> auto& { return scratch.Get(); });
+                              [&]() -> auto& { return scratch.Get(); }, allow_async, status, source_read_ticket);
 }
 
 }  // namespace mocktail::graphics::detail

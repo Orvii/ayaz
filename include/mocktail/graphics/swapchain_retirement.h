@@ -96,7 +96,18 @@ class SwapchainRetirement final {
   bool DropReference(VkSwapchainKHR swapchain);
   void NoteAcquired(VkSwapchainKHR swapchain, std::uint32_t image_index);
   void NotePresented(VkSwapchainKHR swapchain, std::uint32_t image_index);
+  // Only a successful present proves this image was released for reuse.
+  // Conservatively invalidate reuse after any other present failure.
+  void NotePresentResult(VkSwapchainKHR swapchain, std::uint32_t image_index,
+                         VkResult result);
   void NoteResult(VkSwapchainKHR swapchain, VkResult result);
+  // A compatibility policy, not device loss: create and destroy normally,
+  // without handing the guest a previous host swapchain.
+  void DisableReuse(VkDevice device);
+  bool ReuseDisabled(VkDevice device);
+  void MarkDeviceLost(VkDevice device);
+  bool DeviceLost(VkDevice device);
+  void ForgetDevice(VkDevice device);
   // A failed create still retires its oldSwapchain.
   void Retired(VkSwapchainKHR old_swapchain);
   // Returns what to destroy now; the last live swapchain is held instead.
@@ -130,6 +141,9 @@ class SwapchainRetirement final {
   std::mutex mutex_;
   std::unordered_map<VkSwapchainKHR, Live> live_;
   std::unordered_set<VkSwapchainKHR> retired_;
+  std::unordered_set<VkDevice> lost_devices_;
+  std::atomic<bool> has_lost_devices_{false};
+  std::unordered_set<VkDevice> reuse_disabled_;
   std::unordered_map<VkSurfaceKHR, SurfaceUse> surfaces_;
   HeldSwapchain held_;
   std::atomic<bool> enabled_{false};

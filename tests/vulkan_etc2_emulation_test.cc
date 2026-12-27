@@ -104,6 +104,62 @@ TEST(VulkanEtc2EmulationTest, SkipsGpuBcTranscodeOnSoftwareAndHasvkIntel) {
   }
 }
 
+TEST(VulkanEtc2EmulationTest, HaswellGpuDecodeDefaultsToCpu) {
+  VkPhysicalDeviceProperties properties{};
+  properties.vendorID = 0x8086;
+  properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  for (const auto id : {0x0402u, 0x0412u, 0x0416u, 0x0a16u, 0x0a26u,
+                        0x0c22u, 0x0d26u}) {
+    SCOPED_TRACE(id);
+    properties.deviceID = id;
+    for (const auto version : {VK_API_VERSION_1_2, VK_API_VERSION_1_3}) {
+      properties.apiVersion = version;
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, nullptr),
+                Etc2GpuDecodePolicy::kHaswellCpuFallback);
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, ""),
+                Etc2GpuDecodePolicy::kHaswellCpuFallback);
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "invalid"),
+                Etc2GpuDecodePolicy::kHaswellCpuFallback);
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "0"),
+                Etc2GpuDecodePolicy::kDisabledByEnvironment);
+      EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "1"),
+                Etc2GpuDecodePolicy::kEnabled);
+      EXPECT_FALSE(GpuBcTranscodeSupported(properties));
+    }
+    EXPECT_FALSE(VulkanHostObjectReuseSupported(properties));
+  }
+}
+
+TEST(VulkanEtc2EmulationTest, HaswellGpuDecodePolicyLeavesOtherDevicesUnchanged) {
+  VkPhysicalDeviceProperties properties{};
+  for (const auto& ids : std::array<std::array<std::uint32_t, 2>, 10>{{
+           {0x8086, 0x0162}, {0x8086, 0x0f31}, {0x8086, 0x22b0},
+           {0x8086, 0x1616}, {0x8086, 0x1916}, {0x8086, 0x56a0},
+           {0x1002, 0x0402}, {0x10de, 0x0402}, {0x10005, 0x0000},
+           {0x10005, 0x0402},
+       }}) {
+    SCOPED_TRACE(ids[0]);
+    SCOPED_TRACE(ids[1]);
+    properties.vendorID = ids[0];
+    properties.deviceID = ids[1];
+    EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, nullptr),
+              Etc2GpuDecodePolicy::kEnabled);
+    EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, ""),
+              Etc2GpuDecodePolicy::kEnabled);
+    EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "0"),
+              Etc2GpuDecodePolicy::kDisabledByEnvironment);
+    EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "1"),
+              Etc2GpuDecodePolicy::kEnabled);
+    EXPECT_TRUE(VulkanHostObjectReuseSupported(properties));
+  }
+  // These two policies are no longer device-dependent.
+  for (auto value : {static_cast<const char*>(nullptr), "0", "auto", "1"}) {
+    const bool enabled = value == nullptr || value[0] != '0';
+    EXPECT_EQ(Etc2AsyncDecodeSupported(value), enabled);
+    EXPECT_EQ(VulkanTextOverlaySupported(value), enabled);
+  }
+}
+
 TEST(VulkanEtc2EmulationTest, ParsesSmallTextureUpscale) {
   EXPECT_EQ(SmallTextureUpscale(nullptr), 4u);
   EXPECT_EQ(SmallTextureUpscale(""), 4u);
@@ -359,6 +415,16 @@ VKAPI_ATTR void VKAPI_CALL FakeCopyImage(VkCommandBuffer, VkImage,
                                          const VkImageCopy* copies) {
   ++g_copy_image_calls;
   g_image_copies.insert(g_image_copies.end(), copies, copies + count);
+}
+
+VKAPI_ATTR void VKAPI_CALL FakeCopyImage2ForBoundsTest(
+    VkCommandBuffer, const VkCopyImageInfo2* info) {
+  ++g_copy_image_calls;
+  for (uint32_t i = 0; i < info->regionCount; ++i) {
+    const auto& r = info->pRegions[i];
+    g_image_copies.push_back({r.srcSubresource, r.srcOffset,
+                              r.dstSubresource, r.dstOffset, r.extent});
+  }
 }
 
 VKAPI_ATTR void VKAPI_CALL FakeBlitImage(VkCommandBuffer, VkImage,
@@ -1350,6 +1416,72 @@ TEST(VulkanEtc2EmulationTest, UpscalesAPartialUploadWithItsNeighbours) {
   emulation->ReleaseCommandBuffer(second);
 }
 
+// A later array-layer upload must not replace the layer-zero blocks used
+// by a copy into a streamed, upscaled image and its subsequent partial update.
+TEST(VulkanEtc2EmulationTest, LayerOneUploadDoesNotPoisonLayerZeroUpscale) {
+  const VkDevice device = FakeHandle<VkDevice>(0x65);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x265);
+  const VkCommandBuffer command = FakeHandle<VkCommandBuffer>(0x765);
+  auto emulation = UpscalingEmulation("4", device,
+                                      FakeHandle<VkPhysicalDevice>(0x66));
+  MapSource(*emulation, device, source);
+  VkImageCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  info.format = VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+  info.imageType = VK_IMAGE_TYPE_2D;
+  info.extent = {8, 8, 1};
+  info.mipLevels = 1;
+  info.arrayLayers = 2;
+  VkImage array = VK_NULL_HANDLE;
+  ASSERT_EQ(emulation->CreateImage(device, &info, nullptr, &array), VK_SUCCESS);
+  const VkImage destination = CreateEtc2Image(*emulation, device, 8, 1);
+  ASSERT_EQ(g_created_extent.width, 32u);
+  const auto layer_zero = GreyBlock(0x30);
+  const auto layer_one = GreyBlock(0xB0);
+  for (unsigned layer = 0; layer < 2; ++layer) {
+    const auto& block = layer == 0 ? layer_zero : layer_one;
+    for (unsigned i = 0; i < 4; ++i)
+      std::memcpy(g_source.data() + i * 8, block.data(), 8);
+    VkBufferImageCopy upload{};
+    upload.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+    upload.imageExtent = {8, 8, 1};
+    emulation->CmdCopyBufferToImage(device, command, source, array,
+                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                    1, &upload);
+    ASSERT_EQ(emulation->PrepareSubmit(&command, 1, false).status, VK_SUCCESS);
+    emulation->ReleaseCommandBuffer(command);
+  }
+  VkImageCopy copy{};
+  copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.dstSubresource = copy.srcSubresource;
+  copy.extent = {8, 8, 1};
+  emulation->CmdCopyImage(device, command, array,
+                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+  ASSERT_EQ(emulation->PrepareSubmit(&command, 1, false).status, VK_SUCCESS);
+  emulation->ReleaseCommandBuffer(command);
+  g_uploaded_regions.clear();
+  g_staging.fill(0xAA);
+  const auto patch = GreyBlock(0x70);
+  std::memcpy(g_source.data(), patch.data(), 8);
+  VkBufferImageCopy part{};
+  part.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  part.imageOffset = {4, 4, 0};
+  part.imageExtent = {4, 4, 1};
+  emulation->CmdCopyBufferToImage(device, command, source, destination,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &part);
+  ASSERT_EQ(emulation->PrepareSubmit(&command, 1, false).status, VK_SUCCESS);
+  std::array<std::uint8_t, 32> expected{};
+  for (unsigned i = 0; i < 3; ++i)
+    std::memcpy(expected.data() + i * 8, layer_zero.data(), 8);
+  std::memcpy(expected.data() + 24, patch.data(), 8);
+  const auto* top = UploadedLevel(0);
+  ASSERT_NE(top, nullptr);
+  ASSERT_EQ(top->imageExtent.width, 32u);
+  ExpectStaged(*top, UpscaleSquare(DecodeSquare(expected.data(), 32, 8), 8, 32));
+  emulation->ReleaseCommandBuffer(command);
+}
+
 // Block-rounded uploads (a 1x1 mip sent as 4x4) stop at the mip's edge.
 TEST(VulkanEtc2EmulationTest, ClampsBlockRoundedUploadsToTheMip) {
   const VkDevice device = FakeHandle<VkDevice>(0x14);
@@ -2246,6 +2378,159 @@ TEST(VulkanEtc2EmulationTest, ReadsAndBlitsTheOwnLevelsOfAnUpscaledImage) {
   for (const VkImageBlit& recorded : g_blits) {
     EXPECT_EQ(recorded.srcSubresource.mipLevel, 2u);
     EXPECT_EQ(recorded.dstSubresource.mipLevel, 0u);
+  }
+}
+
+TEST(VulkanEtc2EmulationTest, ReadbackCannotWriteDecodedTexelsPastGuestBuffer) {
+  const VkDevice device = FakeHandle<VkDevice>(0x2a);
+  const VkCommandBuffer command = FakeHandle<VkCommandBuffer>(0x72a);
+  auto emulation = UpscalingEmulation(
+      "4", device, FakeHandle<VkPhysicalDevice>(0x3a));
+  const VkImage image = CreateEtc2Image(*emulation, device, 8, 4);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1};
+  region.imageExtent = {4, 4, 1};
+  VkBufferCreateInfo buffer_info{};
+  buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  for (bool modern : {false, true}) {
+    for (auto size : {VkDeviceSize{8}, VkDeviceSize{63}, VkDeviceSize{64}}) {
+      SCOPED_TRACE(size);
+      buffer_info.size = size;
+      VkBuffer buffer = VK_NULL_HANDLE;
+      ASSERT_EQ(emulation->CreateBuffer(device, &buffer_info, nullptr, &buffer),
+                VK_SUCCESS);
+      g_readback_mips.clear();
+      if (modern) {
+        VkBufferImageCopy2 region2{};
+        region2.sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2;
+        region2.imageSubresource = region.imageSubresource;
+        region2.imageExtent = region.imageExtent;
+        VkCopyImageToBufferInfo2 info{};
+        info.sType = VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2;
+        info.srcImage = image;
+        info.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        info.dstBuffer = buffer;
+        info.regionCount = 1;
+        info.pRegions = &region2;
+        emulation->CmdCopyImageToBuffer2(device, command, &info);
+      } else {
+        emulation->CmdCopyImageToBuffer(device, command, image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
+      }
+      EXPECT_EQ(g_readback_mips.size(), size == 64 ? 1u : 0u);
+      EXPECT_EQ(emulation->PrepareSubmit(&command, 1, false).status,
+                size == 64 ? VK_SUCCESS : VK_ERROR_UNKNOWN);
+      emulation->ReleaseCommandBuffer(command);
+      emulation->DestroyBuffer(device, buffer, nullptr);
+    }
+  }
+}
+
+TEST(VulkanEtc2EmulationTest, RejectsInvalidGuestCopySubresourcesBeforeHost) {
+  const VkDevice device = FakeHandle<VkDevice>(0x68);
+  const auto command = FakeHandle<VkCommandBuffer>(0x768);
+  const auto get = +[](VkDevice d, const char* name) -> PFN_vkVoidFunction {
+    if (std::strcmp(name, "vkCmdCopyImage2") == 0)
+      return reinterpret_cast<PFN_vkVoidFunction>(FakeCopyImage2ForBoundsTest);
+    return FakeGetDeviceProcAddr(d, name);
+  };
+  for (const char* scale : {"1", "4"}) {
+    ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", scale, 1), 0);
+    VulkanEtc2Emulation emulation;
+    ASSERT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+    emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x69),
+                             true, CoherentMemory(), get);
+    const auto src = CreateEtc2Image(emulation, device, 8, 2);
+    const auto dst = CreateEtc2Image(emulation, device, 8, 2);
+    const VkImageCopy valid{{VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1},
+                            {0, 0, 0},
+                            {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1},
+                            {0, 0, 0}, {4, 4, 1}};
+    for (bool modern : {false, true}) {
+      for (unsigned bad = 0; bad < 5; ++bad) {
+        SCOPED_TRACE(scale);
+        SCOPED_TRACE(modern);
+        SCOPED_TRACE(bad);
+        auto region = valid;
+        if (bad == 1) region.srcSubresource.mipLevel = 2;
+        if (bad == 2) region.dstSubresource.mipLevel = 2;
+        if (bad == 3) region.srcSubresource.baseArrayLayer = 1;
+        if (bad == 4) region.dstSubresource.layerCount = 2;
+        g_image_copies.clear();
+        g_blits.clear();
+        if (modern) {
+          VkImageCopy2 r{};
+          r.sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2;
+          r.srcSubresource = region.srcSubresource;
+          r.dstSubresource = region.dstSubresource;
+          r.extent = region.extent;
+          VkCopyImageInfo2 info{};
+          info.sType = VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2;
+          info.srcImage = src;
+          info.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+          info.dstImage = dst;
+          info.dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+          info.regionCount = 1;
+          info.pRegions = &r;
+          emulation.CmdCopyImage2(device, command, &info);
+        } else {
+          emulation.CmdCopyImage(device, command, src,
+              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst,
+              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        }
+        EXPECT_EQ(g_image_copies.size(), bad == 0 ? 1u : 0u);
+        EXPECT_TRUE(g_blits.empty());
+        EXPECT_EQ(emulation.PrepareSubmit(&command, 1, false).status,
+                  bad == 0 ? VK_SUCCESS : VK_ERROR_UNKNOWN);
+        emulation.ReleaseCommandBuffer(command);
+      }
+    }
+  }
+}
+
+TEST(VulkanEtc2EmulationTest, ReadbackChecksSourceEvenWithoutTrackedBuffer) {
+  const VkDevice device = FakeHandle<VkDevice>(0x6b);
+  const auto command = FakeHandle<VkCommandBuffer>(0x76b);
+  const auto buffer = FakeHandle<VkBuffer>(0x26b);
+  auto emulation = UpscalingEmulation("4", device,
+                                      FakeHandle<VkPhysicalDevice>(0x6c));
+  const auto image = CreateEtc2Image(*emulation, device, 8, 2);
+  for (bool modern : {false, true}) {
+    for (unsigned bad = 0; bad < 5; ++bad) {
+      SCOPED_TRACE(modern);
+      SCOPED_TRACE(bad);
+      VkBufferImageCopy region{};
+      region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1};
+      region.imageExtent = {4, 4, 1};
+      if (bad == 1) region.imageSubresource.mipLevel = 2;
+      if (bad == 2) region.imageSubresource.baseArrayLayer = 1;
+      if (bad == 3) region.imageOffset.x = 1;
+      if (bad == 4) region.imageExtent.height = 5;
+      g_readback_mips.clear();
+      if (modern) {
+        VkBufferImageCopy2 r{};
+        r.sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2;
+        r.imageSubresource = region.imageSubresource;
+        r.imageOffset = region.imageOffset;
+        r.imageExtent = region.imageExtent;
+        VkCopyImageToBufferInfo2 info{};
+        info.sType = VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2;
+        info.srcImage = image;
+        info.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        info.dstBuffer = buffer;
+        info.regionCount = 1;
+        info.pRegions = &r;
+        emulation->CmdCopyImageToBuffer2(device, command, &info);
+      } else {
+        emulation->CmdCopyImageToBuffer(device, command, image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
+      }
+      EXPECT_EQ(g_readback_mips.size(), bad == 0 ? 1u : 0u);
+      EXPECT_EQ(emulation->PrepareSubmit(&command, 1, false).status,
+                bad == 0 ? VK_SUCCESS : VK_ERROR_UNKNOWN);
+      emulation->ReleaseCommandBuffer(command);
+    }
   }
 }
 
@@ -3460,6 +3745,53 @@ void ExpectReleaseWaitsOnlyForTheGather(
   emulation.ReleaseCommandBuffer(second);
 }
 
+TEST(VulkanEtc2EmulationTest, FailedSubmitWaitsForDeferredSourceReads) {
+  const auto device = FakeHandle<VkDevice>(0x53);
+  const auto source = FakeHandle<VkBuffer>(0x253);
+  const auto memory = FakeHandle<VkDeviceMemory>(kSourceMemory);
+  const auto first = FakeHandle<VkCommandBuffer>(0x7530);
+  const auto second = FakeHandle<VkCommandBuffer>(0x7531);
+  g_source.fill(0);
+  g_staging.fill(0xAA);
+  ResetSignalledValues();
+  VulkanEtc2Emulation emulation;
+  emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x2C), true,
+                           HostVisibleMemory(), FakeGetDeviceProcAddr, true);
+  RecordDecodeOf134(&emulation, device, source, memory, first);
+  HoldDecodeSignals(true);
+  const auto one = emulation.PrepareSubmit(&first, 1, true);
+  const bool held = one.semaphore != VK_NULL_HANDLE && WaitForHeldSignal();
+  if (!held) HoldDecodeSignals(false);
+  ASSERT_TRUE(held);
+  EXPECT_NE(one.source_read_ticket, 0u);
+  // The first gather is complete even though the driver signal is blocked.
+  auto gathered = std::async(std::launch::async, [&] {
+    emulation.WaitForSubmitSourceReads(one.source_read_ticket);
+  });
+  const bool ready = gathered.wait_for(std::chrono::seconds(2)) ==
+                     std::future_status::ready;
+  if (!ready) HoldDecodeSignals(false);
+  gathered.wait();
+  ASSERT_TRUE(ready);
+
+  RecordDecodeOf134(&emulation, device, source, memory, second);
+  const auto two = emulation.PrepareSubmit(&second, 1, true);
+  EXPECT_GT(two.source_read_ticket, one.source_read_ticket);
+  // Simulate a failed host submission: no GPU wait can protect this source.
+  auto pending = std::async(std::launch::async, [&] {
+    emulation.WaitForSubmitSourceReads(two.source_read_ticket);
+  });
+  const bool waited = pending.wait_for(std::chrono::milliseconds(100)) ==
+                      std::future_status::timeout;
+  HoldDecodeSignals(false);
+  pending.wait();
+  EXPECT_TRUE(waited);
+  EXPECT_TRUE(WaitForSignalled(two.value));
+  emulation.ReleaseCommandBuffer(first);
+  emulation.ReleaseCommandBuffer(second);
+  emulation.DestroyDevice(device);
+}
+
 TEST(VulkanEtc2EmulationTest, UnmapWaitsOnlyForTheGather) {
   ExpectReleaseWaitsOnlyForTheGather(
       0x50, [](VulkanEtc2Emulation& emulation, VkDevice device,
@@ -3487,6 +3819,38 @@ TEST(VulkanEtc2EmulationTest, MakesStagingBeforeTheFirstUpload) {
   emulation.DestroyDevice(device);
   EXPECT_EQ(g_create_buffer_calls, 1u);
   EXPECT_EQ(g_destroy_buffer_calls, 1u);
+}
+
+TEST(VulkanEtc2EmulationTest, HaswellFallbackKeepsCpuStagingAndDecodes) {
+  const VkDevice device = FakeHandle<VkDevice>(0x90);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x290);
+  const VkDeviceMemory source_memory = FakeHandle<VkDeviceMemory>(kSourceMemory);
+  const VkCommandBuffer command_buffer = FakeHandle<VkCommandBuffer>(0x790);
+  g_source.fill(0);
+  g_staging.fill(0xAA);
+  ResetSignalledValues();
+  VulkanEtc2Emulation emulation;
+  emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x91), true,
+                           HostVisibleMemory(), FakeGetDeviceProcAddr, true);
+  VkPhysicalDeviceProperties properties{};
+  properties.vendorID = 0x8086;
+  properties.deviceID = 0x0402;
+  ::testing::internal::CaptureStderr();
+  const bool enabled = emulation.EnableGpuDecode(
+      device, FakeHandle<VkQueue>(0x92), 0,
+      SelectEtc2GpuDecodePolicy(properties, nullptr));
+  const std::string log = ::testing::internal::GetCapturedStderr();
+  EXPECT_FALSE(enabled);
+  EXPECT_NE(log.find("ETC2 GPU decode off on Haswell"), std::string::npos)
+      << log;
+  RecordDecodeOf134(&emulation, device, source, source_memory, command_buffer);
+  const Etc2SubmitWait wait =
+      emulation.PrepareSubmit(&command_buffer, 1, true);
+  ASSERT_NE(wait.semaphore, VK_NULL_HANDLE);
+  ASSERT_TRUE(WaitForSignalled(wait.value));
+  emulation.ReleaseCommandBuffer(command_buffer);
+  EXPECT_EQ(g_staging[0], 134);
+  emulation.DestroyDevice(device);
 }
 
 TEST(VulkanEtc2EmulationTest, ReleasingOtherMemoryDoesNotWaitForDecodes) {

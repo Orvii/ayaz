@@ -49,6 +49,15 @@ void DeferredTeardown::PostConcurrent(std::function<void()> work) {
   }).detach();
 }
 
+void DeferredTeardown::RunOrPostConcurrent(bool run_inline,
+                                            std::function<void()> work) {
+  if (run_inline) {
+    work();
+  } else {
+    PostConcurrent(std::move(work));
+  }
+}
+
 bool DeferredTeardown::Busy() {
   std::lock_guard<std::mutex> lock(mutex_);
   return !IdleLocked();

@@ -64,6 +64,29 @@ bool Etc2BcTranscodeEnabled(const char* value);
 // driver, are skipped with it, matched by PCI ID.
 bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties);
 
+// Haswell needs fresh host devices and swapchains across guest recreation.
+// Independent of the GPU decoder override.
+bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties);
+
+// CPU upload preparation uses the asynchronous path when supported by the
+// device timeline feature. Exact "0" disables it on every GPU.
+bool Etc2AsyncDecodeSupported(const char* value);
+
+// Same-surface Vulkan text compositing defaults on for every GPU.
+// "0" disables it for diagnostic isolation.
+bool VulkanTextOverlaySupported(const char* value);
+
+// Independent of the BC encoder policy: only Haswell defaults to CPU ETC2
+// decode (#28). "0" disables GPU decode everywhere; exact "1" explicitly
+// opts into the existing GPU decoder on Haswell for diagnostic use.
+enum class Etc2GpuDecodePolicy {
+  kEnabled,
+  kDisabledByEnvironment,
+  kHaswellCpuFallback,
+};
+Etc2GpuDecodePolicy SelectEtc2GpuDecodePolicy(
+    const VkPhysicalDeviceProperties& properties, const char* value);
+
 // Factor for ETC2 colour images up to kSmallTextureMaxExtent: 1 leaves them;
 // 2, 4 or 8 add log2(factor) levels above the image's own, upscaled from
 // level 0. 4 unless MOCKTAIL_SMALL_TEXTURE_UPSCALE holds a number, which is
@@ -119,6 +142,9 @@ struct Etc2SubmitWait {
   VkSemaphore semaphore = VK_NULL_HANDLE;
   std::uint64_t value = 0;
   std::vector<VkCommandBuffer> decode_commands;
+  VkResult status = VK_SUCCESS;
+  // Highest ticket still allowed to read guest-owned source memory.
+  std::uint64_t source_read_ticket = 0;
 };
 
 // How many times this process has hit the ETC2 failure `message`, including
@@ -173,13 +199,17 @@ class VulkanEtc2Emulation final {
   // `park_gpu_decoder` keeps a ready decoder for the next EnableGpuDecode on
   // the same kept VkDevice. It owns objects on that device, so
   // DropParkedGpuDecoder must run before the device is destroyed.
-  void DestroyDevice(VkDevice device, bool park_gpu_decoder = false);
+  // A lost device with an active GPU decoder is not eligible for GPU decode
+  // again on this physical device during this emulation session.
+  void DestroyDevice(VkDevice device, bool park_gpu_decoder = false,
+                     bool device_lost = false);
   void DropParkedGpuDecoder(VkDevice device);
 
   void RegisterQueue(VkDevice device, VkQueue queue,
                      std::uint32_t queue_family);
-  bool EnableGpuDecode(VkDevice device, VkQueue queue,
-                       std::uint32_t queue_family);
+  bool EnableGpuDecode(
+      VkDevice device, VkQueue queue, std::uint32_t queue_family,
+      Etc2GpuDecodePolicy policy = Etc2GpuDecodePolicy::kEnabled);
   void SetEncoderBuildWait(std::chrono::milliseconds wait);
   bool EncoderPending() const;
   bool EncoderBuilding(VkDevice device);
@@ -207,6 +237,8 @@ class VulkanEtc2Emulation final {
       const VkAllocationCallbacks* allocator, VkDescriptorSetLayout* layout);
   // Called after a successful vkAllocateMemory, so the CPU never maps memory
   // the host cannot read.
+  VkResult CreateBuffer(VkDevice device, const VkBufferCreateInfo* info,
+                        const VkAllocationCallbacks* allocator, VkBuffer* buffer);
   void TrackAllocation(VkDevice device, const VkMemoryAllocateInfo* info,
                        VkDeviceMemory memory);
   VkResult BindBufferMemory(VkDevice device, VkBuffer buffer,
@@ -331,6 +363,9 @@ class VulkanEtc2Emulation final {
   Etc2SubmitWait PrepareSubmit(const VkCommandBuffer* command_buffers,
                                std::uint32_t count, bool allow_async = false,
                                VkQueue queue = VK_NULL_HANDLE);
+  // Before returning a failed submit, finish its deferred guest source reads.
+  // No GPU completion wait is required.
+  void WaitForSubmitSourceReads(std::uint64_t ticket);
   // Destroys the staging buffers owned by a command buffer that is no longer
   // pending, after waiting for any decode still writing into them.
   void ReleaseCommandBuffer(VkCommandBuffer command_buffer);

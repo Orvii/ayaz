@@ -615,7 +615,10 @@ add_library(vulkan_host_fixture SHARED fixtures/vulkan_host_fixture.cc)
 target_link_libraries(vulkan_host_fixture PRIVATE Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_host_fixture)
 
-add_executable(vulkan_loader_adapter_test vulkan_loader_adapter_test.cc)
+add_executable(vulkan_loader_adapter_test
+  vulkan_loader_adapter_test.cc
+  command_reset_retirement_test.cc
+)
 target_include_directories(vulkan_loader_adapter_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include)
 target_link_options(vulkan_loader_adapter_test PRIVATE -Wl,--export-dynamic)
@@ -1267,6 +1270,8 @@ mocktail_apply_compile_options(vulkan_object_reuse_test)
 
 add_executable(swapchain_retirement_test
   swapchain_retirement_test.cc
+  swapchain_present_failure_test.cc
+  swapchain_reuse_disabled_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/swapchain_retirement.cc
 )
 target_include_directories(swapchain_retirement_test PRIVATE
@@ -1278,6 +1283,7 @@ mocktail_apply_compile_options(swapchain_retirement_test)
 
 add_executable(deferred_teardown_test
   deferred_teardown_test.cc
+  inline_swapchain_teardown_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/deferred_teardown.cc
 )
 target_include_directories(deferred_teardown_test PRIVATE
@@ -1315,7 +1321,14 @@ add_dependencies(vulkan_driver_pin_test vulkan_driver_pin_fixture)
 mocktail_apply_compile_options(vulkan_driver_pin_test)
 
 add_executable(vulkan_etc2_emulation_test
+  etc2_staging_write_run_test.cc
   etc2-submit-test.cc
+  etc2_submit_failure_test.cc
+  etc2_gpu_decode_session_test.cc
+  etc2_device_recreation_test.cc
+  etc2_upload_validation_test.cc
+  etc2_checked_sizes_test.cc
+  etc2_barrier_bounds_test.cc
   vulkan_etc2_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc
