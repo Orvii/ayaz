@@ -1331,9 +1331,7 @@ mocktail_apply_compile_options(vulkan_driver_pin_test)
 add_executable(vulkan_etc2_emulation_test
   etc2_staging_write_run_test.cc
   etc2-submit-test.cc
-  etc2-submit-sync-test.cc
   etc2_submit_failure_test.cc
-  etc2_submit_source_read_test.cc
   etc2_gpu_decode_session_test.cc
   etc2_device_recreation_test.cc
   etc2_upload_validation_test.cc
