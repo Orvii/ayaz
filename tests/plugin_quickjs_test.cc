@@ -61,41 +61,4 @@ TEST_F(QuickJsTest, StopsAtTheMemoryLimit) {
   EXPECT_EQ(Eval("1 + 1"), "2");
 }
 
-TEST(QuickJsEntropyTest, ExplicitEntropyFailureDoesNotFallBackToOs) {
-  unsigned calls = 0;
-  JSRuntimeOptions options{};
-  options.version = JS_RUNTIME_OPTIONS_VERSION;
-  options.random_opaque = &calls;
-  options.random_bytes = [](void* opaque, uint8_t*, size_t) -> int {
-    ++*static_cast<unsigned*>(opaque);
-    return -1;
-  };
-  JSRuntime* runtime = JS_NewRuntime3(&options);
-  EXPECT_EQ(runtime, nullptr);
-  EXPECT_EQ(calls, 1u);
-  if (runtime != nullptr) JS_FreeRuntime(runtime);
-}
-
-TEST(QuickJsEntropyTest, ExplicitEntropyCallbackSeedsRuntimeAndContext) {
-  unsigned calls = 0;
-  JSRuntimeOptions options{};
-  options.version = JS_RUNTIME_OPTIONS_VERSION;
-  options.random_opaque = &calls;
-  options.random_bytes = [](void* opaque, uint8_t* bytes, size_t size) -> int {
-    ++*static_cast<unsigned*>(opaque);
-    // Deterministic only for this test.
-    for (size_t i = 0; i < size; ++i) bytes[i] = static_cast<uint8_t>(i + 1);
-    return 0;
-  };
-  JSRuntime* runtime = JS_NewRuntime3(&options);
-  ASSERT_NE(runtime, nullptr);
-  const unsigned after_runtime = calls;
-  JSContext* context = JS_NewContext(runtime);
-  EXPECT_NE(context, nullptr);
-  EXPECT_GT(after_runtime, 0u);
-  EXPECT_GT(calls, after_runtime);
-  if (context != nullptr) JS_FreeContext(context);
-  JS_FreeRuntime(runtime);
-}
-
 }  // namespace

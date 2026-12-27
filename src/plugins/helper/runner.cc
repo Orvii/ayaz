@@ -9,7 +9,6 @@
 #include <utility>
 #include <vector>
 
-#include "plugins/helper/quickjs_entropy.h"
 #include "plugins/helper/sdk_source.h"
 
 namespace nightcap::plugins::helper {
@@ -657,12 +656,7 @@ JSValue PluginRunner::NativeSetDispatcher(JSContext* context, JSValueConst,
 
 bool PluginRunner::Boot() {
   budget_.limit = start_.memory_limit_bytes;
-  JSRuntimeOptions options{};
-  options.version = JS_RUNTIME_OPTIONS_VERSION;
-  options.malloc_functions = &kBudgetFunctions;
-  options.malloc_opaque = &budget_;
-  options.random_bytes = mocktail_quickjs_entropy;
-  runtime_ = JS_NewRuntime3(&options);
+  runtime_ = JS_NewRuntime2(&kBudgetFunctions, &budget_);
   if (runtime_ == nullptr) {
     Finish(ExitReason::kError, "could not create the JavaScript runtime");
     return false;
