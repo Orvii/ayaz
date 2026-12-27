@@ -33,13 +33,12 @@ the guest timeline feature, GPU decode policy and texture quality unchanged.
 diagnosis; `0` forces synchronous preparation on every GPU. This may
 increase CPU submit latency.
 
-On Haswell, the same-surface Vulkan text compositor also defaults off.
-This avoids importing the game device into libplacebo and adding overlay
-dispatches and semaphore hand-offs to presentation. The in-game text HUD
-is unavailable in this mode; texture quality and guest device features
-are unchanged. `MOCKTAIL_VULKAN_TEXT_OVERLAY=1` opts in for diagnosis,
-while `0` disables this compositor on any GPU. This is an isolation
-measure, not a proven fix for #28.
+The same-surface Vulkan text compositor defaults on, including Haswell,
+when the device supports the required interop. This preserves the text
+entry surface while investigating #28. `MOCKTAIL_VULKAN_TEXT_OVERLAY=0`
+remains an explicit diagnostic opt-out. Device loss has been reproduced
+with the compositor both enabled and disabled; enabling it is not a
+hang fix. CPU ETC2 preparation and texture quality policies are unchanged.
 `MOCKTAIL_ETC2_GPU_DECODE=0` still forces CPU decode;
 exact `1` opts into GPU decoding on Haswell for diagnosis only and may cause
 device loss. The mitigation still needs validation on affected hardware; it

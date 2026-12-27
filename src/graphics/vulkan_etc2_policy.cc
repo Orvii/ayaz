@@ -176,11 +176,11 @@ bool Etc2AsyncDecodeSupported(const VkPhysicalDeviceProperties& properties,
          (value != nullptr && std::strcmp(value, "1") == 0);
 }
 
-bool VulkanTextOverlaySupported(const VkPhysicalDeviceProperties& properties,
+bool VulkanTextOverlaySupported(const VkPhysicalDeviceProperties&,
                                 const char* value) {
-  if (!OnUnlessZero(value)) return false;
-  return !IsHaswellIntelGpu(properties) ||
-         (value != nullptr && std::strcmp(value, "1") == 0);
+  // Keep text entry visible on Haswell while investigating device loss.
+  // An explicit zero remains available for diagnostic isolation.
+  return OnUnlessZero(value);
 }
 
 Etc2GpuDecodePolicy SelectEtc2GpuDecodePolicy(

@@ -14,7 +14,8 @@ TEST(VulkanHaswellPolicyTest, HaswellCompatibilityDefaultsAndOptIns) {
     for (auto value : {static_cast<const char*>(nullptr), "0", "auto", "1"}) {
       const bool enabled = value != nullptr && value[0] == '1';
       EXPECT_EQ(Etc2AsyncDecodeSupported(props, value), enabled);
-      EXPECT_EQ(VulkanTextOverlaySupported(props, value), enabled);
+      EXPECT_EQ(VulkanTextOverlaySupported(props, value),
+                value == nullptr || value[0] != '0');
     }
   }
 }
