@@ -1321,6 +1321,7 @@ add_dependencies(vulkan_driver_pin_test vulkan_driver_pin_fixture)
 mocktail_apply_compile_options(vulkan_driver_pin_test)
 
 add_executable(vulkan_etc2_emulation_test
+  etc2_present_prerequisites_test.cc
   etc2_staging_write_run_test.cc
   etc2-submit-test.cc
   etc2_submit_failure_test.cc

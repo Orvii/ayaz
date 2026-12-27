@@ -3920,6 +3920,19 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
     Scope pacing(Area::Pacing);
     mocktail::graphics::PaceHostFrame();
   }
+  // WSI requires every signal in the present dependency chain to have been
+  // issued. CPU decoding remains asynchronous until this boundary; wait for
+  // its host timeline signal before taking any queue or compositor lock.
+  const VkResult prerequisites =
+      state.etc2.WaitForPresentPrerequisites(dispatch.device);
+  if (prerequisites != VK_SUCCESS) {
+    if (present_info != nullptr && present_info->pResults != nullptr) {
+      std::fill_n(present_info->pResults, present_info->swapchainCount,
+                  prerequisites);
+    }
+    observation.SetResult(prerequisites, dispatch.device);
+    return prerequisites;
+  }
   mocktail::graphics::ChromeTraceWriter* const trace =
       mocktail::graphics::ActiveProfileTrace();
   mocktail::graphics::TraceScope scope(trace, "vkQueuePresentKHR", "present");

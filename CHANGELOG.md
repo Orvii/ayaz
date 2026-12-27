@@ -19,6 +19,7 @@ Release notes on GitHub are taken from the matching section here.
 - Apply the libplacebo legacy Vulkan barrier fix so empty source and destination stage
   masks use valid fallback stages when synchronization2 is unavailable.
 
+- Complete pending CPU texture timeline signals before Vulkan presentation while keeping decode submissions asynchronous. Reject presentation after a failed host signal.
 - Validate ETC2 upload spans and Vulkan resource retirement; serialize guest and temporary ETC2 source mappings and preserve mappings when a reserved unmap fails.
 
 ### Changed
