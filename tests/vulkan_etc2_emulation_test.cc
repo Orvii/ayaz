@@ -2295,6 +2295,52 @@ TEST(VulkanEtc2EmulationTest, ReadsAndBlitsTheOwnLevelsOfAnUpscaledImage) {
   }
 }
 
+TEST(VulkanEtc2EmulationTest, ReadbackCannotWriteDecodedTexelsPastGuestBuffer) {
+  const VkDevice device = FakeHandle<VkDevice>(0x2a);
+  const VkCommandBuffer command = FakeHandle<VkCommandBuffer>(0x72a);
+  auto emulation = UpscalingEmulation(
+      "4", device, FakeHandle<VkPhysicalDevice>(0x3a));
+  const VkImage image = CreateEtc2Image(*emulation, device, 8, 4);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1};
+  region.imageExtent = {4, 4, 1};
+  VkBufferCreateInfo buffer_info{};
+  buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  for (bool modern : {false, true}) {
+    for (auto size : {VkDeviceSize{8}, VkDeviceSize{63}, VkDeviceSize{64}}) {
+      SCOPED_TRACE(size);
+      buffer_info.size = size;
+      VkBuffer buffer = VK_NULL_HANDLE;
+      ASSERT_EQ(emulation->CreateBuffer(device, &buffer_info, nullptr, &buffer),
+                VK_SUCCESS);
+      g_readback_mips.clear();
+      if (modern) {
+        VkBufferImageCopy2 region2{};
+        region2.sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2;
+        region2.imageSubresource = region.imageSubresource;
+        region2.imageExtent = region.imageExtent;
+        VkCopyImageToBufferInfo2 info{};
+        info.sType = VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2;
+        info.srcImage = image;
+        info.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        info.dstBuffer = buffer;
+        info.regionCount = 1;
+        info.pRegions = &region2;
+        emulation->CmdCopyImageToBuffer2(device, command, &info);
+      } else {
+        emulation->CmdCopyImageToBuffer(device, command, image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
+      }
+      EXPECT_EQ(g_readback_mips.size(), size == 64 ? 1u : 0u);
+      EXPECT_EQ(emulation->PrepareSubmit(&command, 1, false).status,
+                size == 64 ? VK_SUCCESS : VK_ERROR_UNKNOWN);
+      emulation->ReleaseCommandBuffer(command);
+      emulation->DestroyBuffer(device, buffer, nullptr);
+    }
+  }
+}
+
 // Barriers find their device again after it is destroyed and registered anew.
 TEST(VulkanEtc2EmulationTest, BarriersFollowADeviceRegisteredAgain) {
   const VkDevice device = FakeHandle<VkDevice>(0x2f);

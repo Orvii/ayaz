@@ -26,6 +26,21 @@ TEST(Etc2CheckedSizesTest, RejectsInvalidPitchAndOverflow) {
                                       &row, &layer, &span));
   EXPECT_FALSE(AddSize(std::numeric_limits<VkDeviceSize>::max(), 1, &span));
 }
+TEST(Etc2CheckedSizesTest, ReadbackHostFootprintIncludesPitchLayersAndDepth) {
+  VkDeviceSize span = 0;
+  ASSERT_TRUE(HostImageCopySpan({4, 4, 1}, 1, 0, 0, 1, 4, &span));
+  EXPECT_EQ(span, 64u);
+  ASSERT_TRUE(HostImageCopySpan({4, 4, 1}, 1, 0, 0, 4, 8, &span));
+  EXPECT_EQ(span, 8u);
+  ASSERT_TRUE(HostImageCopySpan({4, 4, 1}, 2, 8, 8, 1, 4, &span));
+  EXPECT_EQ(span, 368u);
+  ASSERT_TRUE(HostImageCopySpan({4, 4, 2}, 1, 8, 8, 1, 4, &span));
+  EXPECT_EQ(span, 368u);
+  const auto max = std::numeric_limits<uint32_t>::max();
+  EXPECT_FALSE(HostImageCopySpan({max, max, max}, max, 0, 0, 1, 4, &span));
+  EXPECT_FALSE(HostImageCopySpan({4, 4, 1}, 1, 3, 0, 1, 4, &span));
+}
+
 TEST(Etc2CheckedSizesTest, RejectsOverflowingUploadByteCounts) {
   VkDeviceSize compressed = 0, decoded = 0;
   const auto max = std::numeric_limits<uint32_t>::max();

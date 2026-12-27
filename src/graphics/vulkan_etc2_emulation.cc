@@ -3765,6 +3765,37 @@ struct VulkanEtc2Emulation::State {
                : found;
   }
 
+  template <typename Region>
+  bool ReadbackFits(VkDevice device, VkImage source, VkBuffer destination,
+                    std::uint32_t count, const Region* regions) {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto image = images.find(source);
+    const auto buffer = buffer_sizes.find(destination);
+    if (image == images.end() || image->second.device != device ||
+        buffer == buffer_sizes.end() || buffer->second.device != device) {
+      return true;
+    }
+    if (count != 0 && regions == nullptr) return false;
+    const auto& record = image->second;
+    const VkDeviceSize block = record.transcoded ? 4 : 1;
+    const VkDeviceSize bytes = record.transcoded
+        ? BcBlockBytes(BcFormatFor(record.format.etc_format))
+        : EtcDecodedTexelBytes(record.format.etc_format);
+    for (std::uint32_t index = 0; index < count; ++index) {
+      const auto& region = regions[index];
+      VkDeviceSize span = 0;
+      if (!detail::HostImageCopySpan(
+              region.imageExtent, region.imageSubresource.layerCount,
+              region.bufferRowLength, region.bufferImageHeight, block, bytes,
+              &span) ||
+          region.bufferOffset > buffer->second.size ||
+          span > buffer->second.size - region.bufferOffset) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   void RecordPreparationError(VkDevice device, VkCommandBuffer command_buffer,
                               VkResult error) {
     std::lock_guard<std::mutex> lock(mutex);
@@ -6224,6 +6255,12 @@ void VulkanEtc2Emulation::CmdCopyImageToBuffer(
   if (dev == nullptr || dev->copy_image_to_buffer == nullptr) {
     return;
   }
+  if (dev->emulated &&
+      !state_->ReadbackFits(device, source, destination, region_count, regions)) {
+    LogFailure("ETC2 readback exceeds host destination buffer");
+    state_->RecordPreparationError(device, command_buffer, VK_ERROR_UNKNOWN);
+    return;
+  }
   const std::uint32_t top = state_->TopLevelsOf(device, source);
   std::vector<VkBufferImageCopy> shifted;
   dev->copy_image_to_buffer(
@@ -6239,6 +6276,13 @@ void VulkanEtc2Emulation::CmdCopyImageToBuffer2(
     const VkCopyImageToBufferInfo2* info) {
   const HostDevice* dev = state_->Find(device);
   if (dev == nullptr || dev->copy_image_to_buffer2 == nullptr) {
+    return;
+  }
+  if (dev->emulated && info != nullptr &&
+      !state_->ReadbackFits(device, info->srcImage, info->dstBuffer,
+                            info->regionCount, info->pRegions)) {
+    LogFailure("ETC2 readback exceeds host destination buffer");
+    state_->RecordPreparationError(device, command_buffer, VK_ERROR_UNKNOWN);
     return;
   }
   const std::uint32_t top =
