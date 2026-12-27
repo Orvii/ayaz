@@ -449,10 +449,10 @@ target_link_libraries(mocktail_failure_dialog PRIVATE
 )
 mocktail_apply_compile_options(mocktail_failure_dialog)
 
-# QuickJS-ng's release amalgamation. Built without QJS_BUILD_LIBC, so the
-# engine has no file, network, process or environment code at all.
+# QuickJS-ng's release amalgamation, without QJS_BUILD_LIBC. The generated
+# build copy delegates entropy to a narrow host adapter; no engine OS fallback.
 enable_language(C)
-add_library(qjs STATIC third_party/quickjs-ng/quickjs-amalgam.c)
+include(cmake/MocktailQuickjs.cmake)
 set_target_properties(qjs PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
 target_include_directories(qjs SYSTEM PUBLIC third_party/quickjs-ng)
 target_compile_options(qjs PRIVATE -w)
