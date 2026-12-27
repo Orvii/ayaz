@@ -2029,17 +2029,19 @@ void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held) {
   }
   void* const library =
       HoldLibraryOf(reinterpret_cast<const void*>(host_destroy));
-  // Concurrent: a slow destroy must not delay the next one, or a new swapchain
-  // on the same window waits for every queued destroy in turn.
-  Teardown().PostConcurrent([held, host_destroy, library] {
+  // No-reuse devices must finish their own swapchain destroy before
+  // returning, but do not need to drain unrelated background work.
+  const bool inline_destroy = Retirement().ReuseDisabled(held.device);
+  Teardown().RunOrPostConcurrent(
+      inline_destroy, [held, host_destroy, library, inline_destroy] {
     const std::uint64_t start_ns = MonotonicNanos();
     host_destroy(held.device, held.swapchain, held.Allocator());
     const std::uint64_t elapsed_ms = (MonotonicNanos() - start_ns) / 1000000;
     if (elapsed_ms >= 100) {
       Retirement().Enable();
       std::fprintf(stderr,
-                   "  [vulkan] old swapchain destroyed in the background "
-                   "after %llu ms\n",
+                   "  [vulkan] old swapchain destroyed %s after %llu ms\n",
+                   inline_destroy ? "inline" : "in the background",
                    static_cast<unsigned long long>(elapsed_ms));
     }
     ReleaseLibrary(library);
@@ -3306,8 +3308,7 @@ vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
   }
   PostSwapchainDestroy(now);
   if (Retirement().ReuseDisabled(device)) {
-    Teardown().Drain();
-    return;
+    return;  // Its host swapchain destroy already completed inline.
   }
   if (Retirement().Enabled()) {
     return;

@@ -23,6 +23,9 @@ class DeferredTeardown final {
   // Runs at once on its own thread, alongside other concurrent work, up to
   // kMaxConcurrent at a time; past that it queues like Post.
   void PostConcurrent(std::function<void()> work);
+  // Complete this operation on the calling thread, or defer it. Inline
+  // work does not wait for unrelated work in this teardown queue.
+  void RunOrPostConcurrent(bool run_inline, std::function<void()> work);
   bool Busy();
   void Drain();
   // False if work is still queued or running after `timeout`.

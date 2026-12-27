@@ -1287,6 +1287,7 @@ mocktail_apply_compile_options(swapchain_retirement_test)
 
 add_executable(deferred_teardown_test
   deferred_teardown_test.cc
+  inline_swapchain_teardown_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/deferred_teardown.cc
 )
 target_include_directories(deferred_teardown_test PRIVATE
