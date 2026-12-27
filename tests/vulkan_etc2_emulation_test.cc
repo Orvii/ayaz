@@ -3750,6 +3750,53 @@ void ExpectReleaseWaitsOnlyForTheGather(
   emulation.ReleaseCommandBuffer(second);
 }
 
+TEST(VulkanEtc2EmulationTest, FailedSubmitWaitsForDeferredSourceReads) {
+  const auto device = FakeHandle<VkDevice>(0x53);
+  const auto source = FakeHandle<VkBuffer>(0x253);
+  const auto memory = FakeHandle<VkDeviceMemory>(kSourceMemory);
+  const auto first = FakeHandle<VkCommandBuffer>(0x7530);
+  const auto second = FakeHandle<VkCommandBuffer>(0x7531);
+  g_source.fill(0);
+  g_staging.fill(0xAA);
+  ResetSignalledValues();
+  VulkanEtc2Emulation emulation;
+  emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x2C), true,
+                           HostVisibleMemory(), FakeGetDeviceProcAddr, true);
+  RecordDecodeOf134(&emulation, device, source, memory, first);
+  HoldDecodeSignals(true);
+  const auto one = emulation.PrepareSubmit(&first, 1, true);
+  const bool held = one.semaphore != VK_NULL_HANDLE && WaitForHeldSignal();
+  if (!held) HoldDecodeSignals(false);
+  ASSERT_TRUE(held);
+  EXPECT_NE(one.source_read_ticket, 0u);
+  // The first gather is complete even though the driver signal is blocked.
+  auto gathered = std::async(std::launch::async, [&] {
+    emulation.WaitForSubmitSourceReads(one.source_read_ticket);
+  });
+  const bool ready = gathered.wait_for(std::chrono::seconds(2)) ==
+                     std::future_status::ready;
+  if (!ready) HoldDecodeSignals(false);
+  gathered.wait();
+  ASSERT_TRUE(ready);
+
+  RecordDecodeOf134(&emulation, device, source, memory, second);
+  const auto two = emulation.PrepareSubmit(&second, 1, true);
+  EXPECT_GT(two.source_read_ticket, one.source_read_ticket);
+  // Simulate a failed host submission: no GPU wait can protect this source.
+  auto pending = std::async(std::launch::async, [&] {
+    emulation.WaitForSubmitSourceReads(two.source_read_ticket);
+  });
+  const bool waited = pending.wait_for(std::chrono::milliseconds(100)) ==
+                      std::future_status::timeout;
+  HoldDecodeSignals(false);
+  pending.wait();
+  EXPECT_TRUE(waited);
+  EXPECT_TRUE(WaitForSignalled(two.value));
+  emulation.ReleaseCommandBuffer(first);
+  emulation.ReleaseCommandBuffer(second);
+  emulation.DestroyDevice(device);
+}
+
 TEST(VulkanEtc2EmulationTest, UnmapWaitsOnlyForTheGather) {
   ExpectReleaseWaitsOnlyForTheGather(
       0x50, [](VulkanEtc2Emulation& emulation, VkDevice device,
