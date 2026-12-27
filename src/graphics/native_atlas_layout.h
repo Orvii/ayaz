@@ -15,9 +15,9 @@
 
 namespace mocktail::graphics::detail {
 
-// Compatibility for the native 3D atlases whose first submitted barrier
-// assumes shader-read layout. The caller enables this only on a Haswell
-// device with exactly one unprotected graphics queue.
+// Image upload compatibility on the registered unprotected graphics queue.
+// First-use layout initialization stays limited to the two native 3D atlases.
+// Transfer scope repair also covers ordinary and ETC2 2D mip updates.
 class NativeAtlasLayouts {
  public:
   void Enable(VkDevice device, uint32_t family, PFN_vkGetDeviceProcAddr get) {
@@ -70,7 +70,6 @@ class NativeAtlasLayouts {
     if (d->second.pending.emplace(image, ++generation_).second) {
       ++d->second.created;
       ++pending_;
-      d->second.candidates[image] = generation_;
       if (d->second.created == 1)
         std::fprintf(stderr, "  [vulkan] tracking fresh native 3D atlas layouts\n");
     }
@@ -82,16 +81,16 @@ class NativeAtlasLayouts {
     auto d = devices_.find(device);
     if (d != devices_.end()) {
       if (d->second.pending.erase(image)) --pending_;
-      d->second.candidates.erase(image);
     }
   }
 
-  // The observed atlas transition names transfer stages but no destination
-  // access. Layout transitions write image memory, so its following copy
-  // needs TRANSFER_WRITE visibility. Repeated uploads also need execution
-  // ordering after earlier shader reads; no source access is needed for WAR.
-  // Limit the repair to this exact native image and whole, same-owner
-  // SHADER_READ_ONLY -> TRANSFER_DST transition. Preserve all guest scopes.
+  // Both native 3D atlas uploads and ETC2 2D mip copies were observed with
+  // transfer stages but no destination access. Layout transitions write image
+  // memory, so the following copy needs TRANSFER_WRITE visibility. Previous
+  // shader reads also need execution ordering; no source access is needed for
+  // WAR. Restrict this to same-owner color SHADER_READ_ONLY -> TRANSFER_DST
+  // transitions and preserve the exact guest mip/layer range and all scopes.
+  // This does not infer or initialize an unknown 2D image layout.
   const VkImageMemoryBarrier* RepairBarrierScopes(
       VkDevice device, uint32_t count, const VkImageMemoryBarrier* barriers,
       VkPipelineStageFlags* source_stage,
@@ -318,7 +317,6 @@ class NativeAtlasLayouts {
     unsigned created = 0;
     VkCommandPool pool = VK_NULL_HANDLE;
     std::unordered_map<VkImage, uint64_t> pending;
-    std::unordered_map<VkImage, uint64_t> candidates;
     PFN_vkCreateCommandPool create_pool = nullptr;
     PFN_vkDestroyCommandPool destroy_pool = nullptr;
     PFN_vkAllocateCommandBuffers allocate = nullptr;
@@ -330,18 +328,13 @@ class NativeAtlasLayouts {
 
   template<class Barrier>
   static bool NeedsTransferScope(const Device& device, const Barrier& barrier) {
-    if (device.candidates.find(barrier.image) == device.candidates.end() ||
-        barrier.pNext ||
+    if (barrier.image == VK_NULL_HANDLE || barrier.pNext ||
         barrier.oldLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
         barrier.newLayout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
       return false;
     const auto& range = barrier.subresourceRange;
     return range.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
-        range.baseMipLevel == 0 &&
-        (range.levelCount == 1 || range.levelCount == VK_REMAINING_MIP_LEVELS) &&
-        range.baseArrayLayer == 0 &&
-        (range.layerCount == 1 ||
-         range.layerCount == VK_REMAINING_ARRAY_LAYERS) &&
+        range.levelCount != 0 && range.layerCount != 0 &&
         barrier.srcQueueFamilyIndex == barrier.dstQueueFamilyIndex &&
         (barrier.srcQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED ||
          barrier.srcQueueFamilyIndex == device.family);

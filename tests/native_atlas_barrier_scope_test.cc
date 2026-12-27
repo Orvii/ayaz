@@ -141,11 +141,12 @@ TEST_F(NativeAtlasBarrierScopeTest, FreshPreludeAndLaterUploadsBothRemainValid) 
   EXPECT_EQ(prelude_count, 1u);
 }
 
-TEST_F(NativeAtlasBarrierScopeTest, ExistingScopesAndOtherImagesArePreserved) {
+TEST_F(NativeAtlasBarrierScopeTest, ExistingScopesAndUnrelatedTransitionsArePreserved) {
   VkImageMemoryBarrier guest[] = {ScopeBarrier(), ScopeBarrier()};
   guest[0].srcAccessMask = VK_ACCESS_MEMORY_READ_BIT;
   guest[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
   guest[1].image = ScopeHandle<VkImage>(0x99);
+  guest[1].newLayout = VK_IMAGE_LAYOUT_GENERAL;
   VkPipelineStageFlags source = VK_PIPELINE_STAGE_TRANSFER_BIT;
   VkPipelineStageFlags destination = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
   std::vector<VkImageMemoryBarrier> scratch;
@@ -176,7 +177,7 @@ TEST_F(NativeAtlasBarrierScopeTest, CompleteMemoryWriteScopeNeedsNoBarrierCopy) 
 
 TEST_F(NativeAtlasBarrierScopeTest, UnsupportedTransitionsStayUntouched) {
   auto guest = ScopeBarrier();
-  guest.image = ScopeHandle<VkImage>(0x99);
+  guest.image = VK_NULL_HANDLE;
   ExpectUnchanged(guest);
   guest = ScopeBarrier();
   guest.newLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -188,7 +189,16 @@ TEST_F(NativeAtlasBarrierScopeTest, UnsupportedTransitionsStayUntouched) {
   guest.dstQueueFamilyIndex = 2;
   ExpectUnchanged(guest);
   guest = ScopeBarrier();
-  guest.subresourceRange.baseMipLevel = 1;
+  guest.subresourceRange.levelCount = 0;
+  ExpectUnchanged(guest);
+  guest = ScopeBarrier();
+  guest.subresourceRange.layerCount = 0;
+  ExpectUnchanged(guest);
+  guest = ScopeBarrier();
+  guest.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+  ExpectUnchanged(guest);
+  guest = ScopeBarrier();
+  guest.srcQueueFamilyIndex = guest.dstQueueFamilyIndex = 2;
   ExpectUnchanged(guest);
   guest = ScopeBarrier();
   VkBaseInStructure extension{};
@@ -196,12 +206,49 @@ TEST_F(NativeAtlasBarrierScopeTest, UnsupportedTransitionsStayUntouched) {
   ExpectUnchanged(guest);
 }
 
-TEST_F(NativeAtlasBarrierScopeTest, DestroyedOrReusedNonCandidateImageIsNotRepaired) {
-  layouts.Destroyed(device, atlas);
-  ExpectUnchanged(ScopeBarrier());
-  auto other = ScopeImage();
-  other.extent.depth = 32;
-  layouts.Created(device, atlas, other);
+TEST_F(NativeAtlasBarrierScopeTest, CapturedEtc2MipGetsScopesWithoutAnAtlasPrelude) {
+  const auto texture = ScopeHandle<VkImage>(0x77);
+  auto image = ScopeImage();
+  image.imageType = VK_IMAGE_TYPE_2D;
+  image.format = VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+  image.extent = {128, 128, 1};
+  image.mipLevels = 8;
+  ASSERT_FALSE(NativeAtlasLayouts::Candidate(image));
+  layouts.Created(device, texture, image);
+  auto guest = ScopeBarrier();
+  guest.image = texture;
+  guest.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, 0, 1};
+  VkPipelineStageFlags source = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  VkPipelineStageFlags destination = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  std::vector<VkImageMemoryBarrier> scratch;
+  const auto* host = layouts.RepairBarrierScopes(device, 1, &guest, &source,
+                                                &destination, &scratch);
+  ASSERT_NE(host, &guest);
+  EXPECT_TRUE(host->dstAccessMask & VK_ACCESS_TRANSFER_WRITE_BIT);
+  EXPECT_TRUE(source & VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+  EXPECT_EQ(host->subresourceRange.baseMipLevel, 1u);
+  EXPECT_EQ(host->subresourceRange.levelCount, 1u);
+  EXPECT_EQ(host->subresourceRange.baseArrayLayer, 0u);
+  EXPECT_EQ(host->subresourceRange.layerCount, 1u);
+  EXPECT_EQ(host->oldLayout, guest.oldLayout);
+  EXPECT_EQ(host->newLayout, guest.newLayout);
+  EXPECT_EQ(guest.dstAccessMask, 0u);
+  layouts.Record(device, command, 1, host);
+  EXPECT_FALSE(layouts.HasCommands());
+  VkSubmitInfo submit{};
+  submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  submit.commandBufferCount = 1;
+  submit.pCommandBuffers = &command;
+  EXPECT_EQ(layouts.Forward(device, 1, &submit, [&](const VkSubmitInfo* forwarded) {
+    EXPECT_EQ(forwarded, &submit);
+    EXPECT_EQ(forwarded->commandBufferCount, 1u);
+    return VK_SUCCESS;
+  }), VK_SUCCESS);
+  EXPECT_EQ(prelude_count, 0u);
+}
+
+TEST_F(NativeAtlasBarrierScopeTest, DestroyedDeviceStopsScopeRepair) {
+  layouts.DestroyDevice(device);
   ExpectUnchanged(ScopeBarrier());
 }
 
@@ -228,6 +275,33 @@ TEST_F(NativeAtlasBarrierScopeTest, ModernBarrierRepairsSameHazardAndPreservesGu
   std::vector<VkImageMemoryBarrier2> already_scoped;
   EXPECT_EQ(layouts.RepairBarrierScopes2(device, 1, host, &already_scoped), host);
   EXPECT_TRUE(already_scoped.empty());
+}
+
+TEST_F(NativeAtlasBarrierScopeTest, ModernPartialMipAndLayerRangesStayExact) {
+  VkImageMemoryBarrier2 guest{};
+  guest.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+  guest.image = ScopeHandle<VkImage>(0x78);
+  guest.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  guest.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  guest.srcQueueFamilyIndex = guest.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  guest.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 2, 3, 1, 2};
+  guest.srcStageMask = guest.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+  std::vector<VkImageMemoryBarrier2> scratch;
+  const auto* host = layouts.RepairBarrierScopes2(device, 1, &guest, &scratch);
+  ASSERT_NE(host, &guest);
+  EXPECT_TRUE(host->srcStageMask & VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+  EXPECT_EQ(host->dstStageMask, VK_PIPELINE_STAGE_2_COPY_BIT);
+  EXPECT_TRUE(host->dstAccessMask & VK_ACCESS_2_TRANSFER_WRITE_BIT);
+  EXPECT_EQ(host->subresourceRange.baseMipLevel, 2u);
+  EXPECT_EQ(host->subresourceRange.levelCount, 3u);
+  EXPECT_EQ(host->subresourceRange.baseArrayLayer, 1u);
+  EXPECT_EQ(host->subresourceRange.layerCount, 2u);
+  EXPECT_EQ(guest.dstAccessMask, 0u);
+  VkBaseInStructure extension{};
+  guest.pNext = &extension;
+  std::vector<VkImageMemoryBarrier2> excluded;
+  EXPECT_EQ(layouts.RepairBarrierScopes2(device, 1, &guest, &excluded), &guest);
+  EXPECT_TRUE(excluded.empty());
 }
 
 TEST_F(NativeAtlasBarrierScopeTest, OtherDeviceCannotRepairAtlas) {
