@@ -43,6 +43,31 @@ void ExpectRelocationDefault(HostGpuDetector detect, const char* backend,
   EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
+TEST(HaswellRelocationLaunchTest, OnlySingleHaswellDefaultsToFreshSurface) {
+  for (auto detect : {Haswell, Broadwell, PassthroughHaswell, Amd}) {
+    const pid_t child = fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+      setenv("VK_DRIVER_FILES", "/nonexistent/test-icd.json", 1);
+      setenv("MOCKTAIL_GRAPHICS_BACKEND", "direct-vulkan", 1);
+      setenv("MOCKTAIL_VR_ENABLED", "0", 1);
+      unsetenv("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE");
+      ProcessEnvironment environment;
+      auto config = RuntimeConfig::FromEnvironment(environment);
+      if (!ApplyGraphicsLaunchPolicy(&config, nullptr, nullptr, detect, nullptr)) {
+        std::_Exit(2);
+      }
+      const char* value = std::getenv("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE");
+      std::_Exit(detect == Haswell ? (value && std::string(value) == "0" ? 0 : 3)
+                                  : (value == nullptr ? 0 : 4));
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+  }
+}
+
 TEST(HaswellRelocationLaunchTest, DefaultsToKernelRelocation) {
   ExpectRelocationDefault(Haswell, "direct-vulkan", nullptr, "0");
 }

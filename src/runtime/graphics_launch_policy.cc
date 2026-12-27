@@ -902,6 +902,13 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
         return (gpu.kernel_driver.empty() || gpu.kernel_driver == "i915") &&
                graphics::IsHaswellIntelPciId(gpu.vendor, gpu.device);
       });
+  // The shared host surface is a workaround for other drivers, not a
+  // requirement on a single Haswell GPU. Let normal surface retirement run.
+  if (haswell && gpus.size() == 1 && gpus.front().kernel_driver == "i915" &&
+      !config.vr_enabled() &&
+      !SetDefault("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE", "0", error)) {
+    return false;
+  }
   if (haswell && !EnvSet("HASVK_USERSPACE_RELOCS")) {
     if (!SetDefault("HASVK_USERSPACE_RELOCS", "0", error)) return false;
     std::fprintf(stderr, "  [runtime] Haswell: using HASVK kernel relocation (#28)\n");

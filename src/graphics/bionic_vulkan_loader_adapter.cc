@@ -2364,7 +2364,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateAndroidSurfaceKHR(
   if (!EnsureInitialized()) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  if (const VkSurfaceKHR shared = WindowSurface().Acquire(instance, allocator);
+  const char* reuse_setting = std::getenv("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE");
+  const bool cache_surface = reuse_setting == nullptr ||
+                             std::strcmp(reuse_setting, "0") != 0;
+  if (const VkSurfaceKHR shared = cache_surface
+          ? WindowSurface().Acquire(instance, allocator) : VK_NULL_HANDLE;
       shared != VK_NULL_HANDLE && surface != nullptr) {
     *surface = shared;
     std::fprintf(stderr,
@@ -2380,8 +2384,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateAndroidSurfaceKHR(
   if (!State().host_wsi.CreateSurface(instance, allocator, surface).ok()) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  WindowSurface().Store(instance, *surface, allocator);
-  std::fprintf(stderr, "  [vulkan] Android surface mapped to SDL WSI\n");
+  if (cache_surface) WindowSurface().Store(instance, *surface, allocator);
+  std::fprintf(stderr, "  [vulkan] Android surface mapped to SDL WSI%s\n",
+               cache_surface ? "" : " (fresh host surface)");
   return VK_SUCCESS;
 }
 
