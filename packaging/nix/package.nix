@@ -10,6 +10,9 @@
   pkg-config,
   vulkan-headers,
   makeWrapper,
+  meson,
+  python3,
+  shaderc,
 
   capstone,
   curl,
@@ -23,7 +26,6 @@
   elfutils,
   ffmpeg,
   libglvnd,
-  libplacebo,
   libpng,
   libsecret,
   libsoup_3,
@@ -45,6 +47,11 @@ let
   vulkanHeadersSrc = fetchurl {
     url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/b32b336a4e540ca06c830c48deee337b6f5bca20.tar.gz";
     hash = "sha256-akOdU1fK/OPZu5pqDRvmNFmDpc1+ykPGk9GBMLz2C/M=";
+  };
+
+  libplaceboSrc = fetchurl {
+    url = "https://github.com/haasn/libplacebo/archive/refs/tags/v7.387.0.tar.gz";
+    hash = "sha256-+eYtN3SpxM/RmOw6uqiClKqt4uMcBNWrArz0q8mLHfU=";
   };
 
   # The VR renderer needs only SMAA's lookup textures and licence.
@@ -74,6 +81,8 @@ stdenv.mkDerivation (finalAttrs: {
   inherit version;
   inherit src;
 
+  # Meson is used only by the nested libplacebo build.
+  dontUseMesonConfigure = true;
   nativeBuildInputs = [
     cmake
     git
@@ -82,6 +91,8 @@ stdenv.mkDerivation (finalAttrs: {
     pkg-config
     vulkan-headers
     makeWrapper
+    meson
+    (python3.withPackages (ps: [ ps.jinja2 ]))
   ];
 
   buildInputs = [
@@ -99,7 +110,7 @@ stdenv.mkDerivation (finalAttrs: {
     elfutils
     ffmpeg
     libglvnd
-    libplacebo
+    shaderc
     libpng
     libsecret
     libsoup_3
@@ -135,6 +146,7 @@ stdenv.mkDerivation (finalAttrs: {
     "-DMOCKTAIL_DEFAULT_SIGNING_TRUST_MANIFEST=${placeholder "out"}/share/mocktail/metadata/roblox_signing_certificates.json"
     "-DMOCKTAIL_ENABLE_VR=ON"
     "-DMOCKTAIL_USE_SYSTEM_OPENXR=ON"
+    "-DMOCKTAIL_LIBPLACEBO_ARCHIVE=${libplaceboSrc}"
     "-DBUILD_TESTING=OFF"
   ];
 

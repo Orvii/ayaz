@@ -177,7 +177,7 @@ sudo apt install build-essential cmake git ninja-build pkg-config lld \
   nlohmann-json3-dev libyaml-dev libpng-dev libelf-dev libminizip-dev \
   libcapstone-dev libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
   libsecret-1-dev libutf8proc-dev libfontconfig1-dev libegl-dev libvulkan-dev \
-  libplacebo-dev libavcodec-dev zlib1g-dev
+  libplacebo-dev libavcodec-dev zlib1g-dev meson libshaderc-dev python3-jinja2
 ```
 
 </details>
@@ -189,7 +189,7 @@ sudo apt install build-essential cmake git ninja-build pkg-config lld \
 sudo pacman -S --needed base-devel cmake git ninja pkgconf lld sdl3 sdl3_ttf \
   curl openssl nlohmann-json libyaml libpng libelf minizip capstone gtk4 \
   libadwaita libsecret webkitgtk-6.0 libutf8proc fontconfig libglvnd \
-  libplacebo ffmpeg vulkan-headers vulkan-icd-loader zlib
+  libplacebo ffmpeg vulkan-headers vulkan-icd-loader zlib meson shaderc python-jinja
 ```
 
 </details>
@@ -204,10 +204,17 @@ sudo dnf install gcc-c++ make cmake git ninja-build pkgconf-pkg-config lld \
   minizip-ng-compat-devel capstone-devel gtk4-devel libadwaita-devel \
   webkitgtk6.0-devel libsecret-devel utf8proc-devel fontconfig-devel \
   libglvnd-devel vulkan-headers vulkan-loader-devel libplacebo-devel \
-  ffmpeg-free-devel zlib-ng-compat-devel
+  ffmpeg-free-devel zlib-ng-compat-devel meson shaderc-devel python3-jinja2
 ```
 
 </details>
+
+CMake uses libplacebo 7.387.0 for both the Vulkan adapter and its tests.
+If pkg-config reports that exact release, it is reused; otherwise CMake builds
+the SHA-256-pinned source in the build directory with Meson, shaderc, Python
+(Jinja2), and the Vulkan loader development files. No system install is performed.
+Offline builds can pass `-DMOCKTAIL_LIBPLACEBO_ARCHIVE=/absolute/path/to/archive.tar.gz`
+with the same pinned archive. Mesa remains a host driver, not a bundled library.
 
 Follow the [quick start](#quick-start) to build the player and its settings
 window. To install the build for your user with an app-menu entry and support
