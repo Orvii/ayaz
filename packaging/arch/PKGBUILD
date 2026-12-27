@@ -30,6 +30,7 @@ depends=(
   'openssl'
   'sdl3>=3.4'
   'sdl3_ttf'
+  'shaderc'
   'vulkan-icd-loader'
   'webkitgtk-6.0'
   'zlib'
@@ -38,8 +39,10 @@ makedepends=(
   'cmake>=3.20'
   'git'
   'lld'
+  'meson'
   'ninja'
   'pkgconf'
+  'python-jinja'
 )
 optdepends=('gamemode: Feral GameMode integration')
 options=('!debug' 'strip')
