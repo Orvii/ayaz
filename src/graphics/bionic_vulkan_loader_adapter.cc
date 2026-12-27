@@ -98,6 +98,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice device,
                                                const VkFence *fences,
                                                VkBool32 wait_all,
                                                std::uint64_t timeout);
+VKAPI_ATTR VkResult VKAPI_CALL vkGetFenceStatus(VkDevice device, VkFence fence);
 VKAPI_ATTR VkResult VKAPI_CALL vkResetFences(VkDevice device,
                                              std::uint32_t fence_count,
                                              const VkFence *fences);
@@ -246,6 +247,7 @@ struct AdapterState {
     PFN_vkAcquireNextImageKHR acquire_next_image = nullptr;
     PFN_vkAcquireNextImage2KHR acquire_next_image2 = nullptr;
     PFN_vkWaitForFences wait_for_fences = nullptr;
+    PFN_vkGetFenceStatus get_fence_status = nullptr;
     PFN_vkWaitSemaphores wait_semaphores = nullptr;
     PFN_vkWaitSemaphoresKHR wait_semaphores_khr = nullptr;
     PFN_vkDeviceWaitIdle device_wait_idle = nullptr;
@@ -885,6 +887,8 @@ void RegisterHostDeviceDispatch(VkDevice device,
       get_device_proc_addr(device, "vkAcquireNextImage2KHR"));
   dispatch.wait_for_fences = reinterpret_cast<PFN_vkWaitForFences>(
       get_device_proc_addr(device, "vkWaitForFences"));
+  dispatch.get_fence_status = reinterpret_cast<PFN_vkGetFenceStatus>(
+      get_device_proc_addr(device, "vkGetFenceStatus"));
   dispatch.wait_semaphores = reinterpret_cast<PFN_vkWaitSemaphores>(
       get_device_proc_addr(device, "vkWaitSemaphores"));
   dispatch.wait_semaphores_khr = reinterpret_cast<PFN_vkWaitSemaphoresKHR>(
@@ -1162,6 +1166,7 @@ PFN_vkVoidFunction AdapterProc(const char* name) {
   MOCKTAIL_VK_PROC(vkAcquireNextImageKHR)
   MOCKTAIL_VK_PROC(vkAcquireNextImage2KHR)
   MOCKTAIL_VK_PROC(vkWaitForFences)
+  MOCKTAIL_VK_PROC(vkGetFenceStatus)
   MOCKTAIL_VK_PROC(vkResetFences)
   MOCKTAIL_VK_PROC(vkCreateCommandPool)
   MOCKTAIL_VK_PROC(vkCmdPipelineBarrier)
@@ -1435,6 +1440,14 @@ class VulkanCallObservation final {
 
   VulkanCallObservation(const VulkanCallObservation&) = delete;
   VulkanCallObservation& operator=(const VulkanCallObservation&) = delete;
+
+  // Only a reported loss is sticky. A timeout or watchdog stall is not loss.
+  // Keep actual idle/wait and destruction paths available for cleanup.
+  bool RejectLostDevice(VkDevice device) {
+    if (!Retirement().DeviceLost(device)) return false;
+    SetResult(VK_ERROR_DEVICE_LOST, device);
+    return true;
+  }
 
   void SetResult(VkResult result, VkDevice device = VK_NULL_HANDLE) {
     result_ = result;
@@ -3077,6 +3090,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
     VkDevice device, const VkSwapchainCreateInfoKHR* create_info,
     const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain) {
   VulkanCallObservation observation("vkCreateSwapchainKHR");
+  if (observation.RejectLostDevice(device)) return VK_ERROR_DEVICE_LOST;
   const AdapterCallScope nested_call;
   const auto host_create = reinterpret_cast<PFN_vkCreateSwapchainKHR>(
       HostDeviceProc(device, "vkCreateSwapchainKHR"));
@@ -3298,6 +3312,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkAcquireNextImageKHR");
+  if (observation.RejectLostDevice(device)) return VK_ERROR_DEVICE_LOST;
   const AdapterCallScope nested_call;
   const PFN_vkAcquireNextImageKHR host_acquire =
       HostDispatchForDevice(device).acquire_next_image;
@@ -3330,6 +3345,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkAcquireNextImage2KHR");
+  if (observation.RejectLostDevice(device)) return VK_ERROR_DEVICE_LOST;
   const AdapterCallScope nested_call;
   const PFN_vkAcquireNextImage2KHR host_acquire =
       HostDispatchForDevice(device).acquire_next_image2;
@@ -3374,6 +3390,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(
   if (fps_trace) {
     FenceWaitTrace().Record(fence_start_ns);
   }
+  observation.SetResult(result, device);
+  return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetFenceStatus(VkDevice device, VkFence fence) {
+  VulkanCallObservation observation("vkGetFenceStatus");
+  const auto host_status = HostDispatchForDevice(device).get_fence_status;
+  const VkResult result = host_status != nullptr
+                              ? host_status(device, fence)
+                              : VK_ERROR_INITIALIZATION_FAILED;
   observation.SetResult(result, device);
   return result;
 }
@@ -3597,8 +3623,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit");
-  const PFN_vkQueueSubmit host_submit =
-      HostDispatchForQueue(queue).queue_submit;
+  const auto& dispatch = HostDispatchForQueue(queue);
+  if (observation.RejectLostDevice(dispatch.device)) return VK_ERROR_DEVICE_LOST;
+  const PFN_vkQueueSubmit host_submit = dispatch.queue_submit;
   if (host_submit == nullptr) {
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
@@ -3637,8 +3664,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit2");
-  const PFN_vkQueueSubmit2 host_submit =
-      HostDispatchForQueue(queue).queue_submit2;
+  const auto& dispatch = HostDispatchForQueue(queue);
+  if (observation.RejectLostDevice(dispatch.device)) return VK_ERROR_DEVICE_LOST;
+  const PFN_vkQueueSubmit2 host_submit = dispatch.queue_submit2;
   if (host_submit == nullptr) {
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
@@ -3677,8 +3705,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit2KHR");
-  const PFN_vkQueueSubmit2KHR host_submit =
-      HostDispatchForQueue(queue).queue_submit2_khr;
+  const auto& dispatch = HostDispatchForQueue(queue);
+  if (observation.RejectLostDevice(dispatch.device)) return VK_ERROR_DEVICE_LOST;
+  const PFN_vkQueueSubmit2KHR host_submit = dispatch.queue_submit2_khr;
   if (host_submit == nullptr) {
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
@@ -3714,8 +3743,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueBindSparse(
     VkQueue queue, std::uint32_t bind_info_count,
     const VkBindSparseInfo* bind_info, VkFence fence) {
   VulkanCallObservation observation("vkQueueBindSparse");
-  const PFN_vkQueueBindSparse host_bind =
-      HostDispatchForQueue(queue).queue_bind_sparse;
+  const auto& dispatch = HostDispatchForQueue(queue);
+  if (observation.RejectLostDevice(dispatch.device)) return VK_ERROR_DEVICE_LOST;
+  const PFN_vkQueueBindSparse host_bind = dispatch.queue_bind_sparse;
   if (host_bind == nullptr) {
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
@@ -3877,8 +3907,15 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
   VulkanCallObservation observation("vkQueuePresentKHR(adapter)");
   const AdapterCallScope nested_call;
   AdapterState& state = State();
-  const PFN_vkQueuePresentKHR host_present =
-      HostDispatchForQueue(queue).queue_present;
+  const auto& dispatch = HostDispatchForQueue(queue);
+  if (observation.RejectLostDevice(dispatch.device)) {
+    if (present_info != nullptr && present_info->pResults != nullptr) {
+      std::fill_n(present_info->pResults, present_info->swapchainCount,
+                  VK_ERROR_DEVICE_LOST);
+    }
+    return VK_ERROR_DEVICE_LOST;
+  }
+  const PFN_vkQueuePresentKHR host_present = dispatch.queue_present;
   const NotePresentFn note_present =
       state.note_present.load(std::memory_order_acquire);
   if (host_present == nullptr) {

@@ -561,6 +561,8 @@ int RunDeviceLossScenario(LossPath path) {
     g_query_lost_device = lost;
     if (vkGetQueryPoolResults(lost, VK_NULL_HANDLE, 0, 0, 0, nullptr, 0, 0) !=
         VK_ERROR_DEVICE_LOST) return 53;
+    // A later successful host result cannot revive the lost logical device.
+    g_query_lost_device = VK_NULL_HANDLE;
     swap_info.oldSwapchain = first;
     VkSwapchainKHR replacement = VK_NULL_HANDLE;
     if (vkCreateSwapchainKHR(lost, &swap_info, nullptr, &replacement) !=

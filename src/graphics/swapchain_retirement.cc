@@ -199,11 +199,19 @@ bool SwapchainRetirement::ReuseDisabled(VkDevice device) {
 void SwapchainRetirement::MarkDeviceLost(VkDevice device) {
   std::lock_guard<std::mutex> lock(mutex_);
   lost_devices_.insert(device);
+  has_lost_devices_.store(true, std::memory_order_release);
+}
+
+bool SwapchainRetirement::DeviceLost(VkDevice device) {
+  if (!has_lost_devices_.load(std::memory_order_acquire)) return false;
+  std::lock_guard<std::mutex> lock(mutex_);
+  return lost_devices_.count(device) != 0;
 }
 
 void SwapchainRetirement::ForgetDevice(VkDevice device) {
   std::lock_guard<std::mutex> lock(mutex_);
   lost_devices_.erase(device);
+  has_lost_devices_.store(!lost_devices_.empty(), std::memory_order_release);
   reuse_disabled_.erase(device);
 }
 

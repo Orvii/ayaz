@@ -106,6 +106,7 @@ class SwapchainRetirement final {
   void DisableReuse(VkDevice device);
   bool ReuseDisabled(VkDevice device);
   void MarkDeviceLost(VkDevice device);
+  bool DeviceLost(VkDevice device);
   void ForgetDevice(VkDevice device);
   // A failed create still retires its oldSwapchain.
   void Retired(VkSwapchainKHR old_swapchain);
@@ -141,6 +142,7 @@ class SwapchainRetirement final {
   std::unordered_map<VkSwapchainKHR, Live> live_;
   std::unordered_set<VkSwapchainKHR> retired_;
   std::unordered_set<VkDevice> lost_devices_;
+  std::atomic<bool> has_lost_devices_{false};
   std::unordered_set<VkDevice> reuse_disabled_;
   std::unordered_map<VkSurfaceKHR, SurfaceUse> surfaces_;
   HeldSwapchain held_;

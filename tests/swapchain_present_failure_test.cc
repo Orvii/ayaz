@@ -46,5 +46,19 @@ TEST(SwapchainPresentFailureTest, SuboptimalIsNotReusable) {
   retirement.NotePresentResult(kSwapchain, 0, VK_SUBOPTIMAL_KHR);
   EXPECT_EQ(retirement.Reuse(kDevice, kSwapchain, shape), VK_NULL_HANDLE);
 }
+TEST(SwapchainPresentFailureTest, DeviceLossIsStickyUntilDeviceTeardown) {
+  SwapchainRetirement retirement;
+  const auto other = reinterpret_cast<VkDevice>(0x101);
+  EXPECT_FALSE(retirement.DeviceLost(kDevice));
+  retirement.MarkDeviceLost(kDevice);
+  EXPECT_TRUE(retirement.DeviceLost(kDevice));
+  EXPECT_FALSE(retirement.DeviceLost(other));
+  retirement.MarkDeviceLost(other);
+  retirement.ForgetDevice(kDevice);
+  EXPECT_FALSE(retirement.DeviceLost(kDevice));
+  EXPECT_TRUE(retirement.DeviceLost(other));
+  retirement.ForgetDevice(other);
+  EXPECT_FALSE(retirement.DeviceLost(other));
+}
 }  // namespace
 }  // namespace mocktail::graphics
