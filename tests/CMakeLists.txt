@@ -801,7 +801,10 @@ target_link_libraries(engine_pump_rest_test PRIVATE
 )
 mocktail_apply_compile_options(engine_pump_rest_test)
 
-add_executable(supported_launch_policy_test supported_launch_policy_test.cc)
+add_executable(supported_launch_policy_test
+  supported_launch_policy_test.cc
+  haswell_relocation_launch_test.cc
+)
 target_link_libraries(supported_launch_policy_test PRIVATE
   Mocktail::Runtime
   GTest::gtest_main

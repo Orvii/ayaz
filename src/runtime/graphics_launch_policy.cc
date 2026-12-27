@@ -1,6 +1,7 @@
 #include "runtime/graphics_launch_policy.h"
 
 #include "runtime/frame_rate_policy.h"
+#include "mocktail/graphics/haswell_pci.h"
 
 #include <dlfcn.h>
 #include <elf.h>
@@ -139,6 +140,10 @@ std::vector<HostGpu> DetectHostGpus() {
     HostGpu gpu;
     if (!(input >> raw) || !ParsePciVendor(raw, &gpu.vendor)) {
       continue;
+    }
+    std::ifstream device_id(device + "/device");
+    if (device_id >> raw) {
+      (void)ParsePciVendor(raw, &gpu.device);
     }
     std::error_code error;
     const std::filesystem::path driver =
@@ -888,6 +893,18 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
   VulkanIcdPolicy icd;
   if (!ApplyVulkanIcdPolicy(gpus, load_icds, &icd, error)) {
     return false;
+  }
+  // ORV-6: kernel relocation is a Haswell compatibility mitigation,
+  // not a proven hang fix. Set before probing/using the host Vulkan driver.
+  // Respect an explicit user override and a selected non-Intel ICD.
+  const bool haswell = (icd.vendor == 0 || icd.vendor == kPciVendorIntel) &&
+      std::any_of(gpus.begin(), gpus.end(), [](const HostGpu& gpu) {
+        return (gpu.kernel_driver.empty() || gpu.kernel_driver == "i915") &&
+               graphics::IsHaswellIntelPciId(gpu.vendor, gpu.device);
+      });
+  if (haswell && !EnvSet("HASVK_USERSPACE_RELOCS")) {
+    if (!SetDefault("HASVK_USERSPACE_RELOCS", "0", error)) return false;
+    std::fprintf(stderr, "  [runtime] Haswell: using HASVK kernel relocation (#28)\n");
   }
   if (icd.vendor == 0 && !icd.user_pinned && probe != nullptr) {
     const auto probe_started = std::chrono::steady_clock::now();

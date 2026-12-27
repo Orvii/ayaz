@@ -1,6 +1,7 @@
 #include "vulkan_etc2_policy.h"
 #include "etc2_checked_sizes.h"
 
+#include "mocktail/graphics/haswell_pci.h"
 #include "mocktail/graphics/texture_override.h"
 #include "mocktail/graphics/vulkan_etc2_emulation.h"
 
@@ -13,20 +14,8 @@ namespace mocktail::graphics {
 namespace {
 
 constexpr std::uint32_t kIntelVendorId = 0x8086;
-// Haswell graphics PCI IDs from the existing Mesa-derived BC encoder guard.
-constexpr std::uint32_t kHaswellIntelIds[] = {
-    0x0402, 0x0412, 0x0422, 0x0406, 0x0416, 0x0426, 0x040a, 0x041a, 0x042a,
-    0x040b, 0x041b, 0x042b, 0x040e, 0x041e, 0x042e, 0x0c02, 0x0c12, 0x0c22,
-    0x0c06, 0x0c16, 0x0c26, 0x0c0a, 0x0c1a, 0x0c2a, 0x0c0b, 0x0c1b, 0x0c2b,
-    0x0c0e, 0x0c1e, 0x0c2e, 0x0a02, 0x0a12, 0x0a22, 0x0a06, 0x0a16, 0x0a26,
-    0x0a0a, 0x0a1a, 0x0a2a, 0x0a0b, 0x0a1b, 0x0a2b, 0x0a0e, 0x0a1e, 0x0a2e,
-    0x0d02, 0x0d12, 0x0d22, 0x0d06, 0x0d16, 0x0d26, 0x0d0a, 0x0d1a, 0x0d2a,
-    0x0d0b, 0x0d1b, 0x0d2b, 0x0d0e, 0x0d1e, 0x0d2e};
-
 bool IsHaswellIntelGpu(const VkPhysicalDeviceProperties& properties) {
-  return properties.vendorID == kIntelVendorId &&
-         std::find(std::begin(kHaswellIntelIds), std::end(kHaswellIntelIds),
-                   properties.deviceID) != std::end(kHaswellIntelIds);
+  return IsHaswellIntelPciId(properties.vendorID, properties.deviceID);
 }
 
 }  // namespace

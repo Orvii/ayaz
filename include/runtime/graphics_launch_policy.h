@@ -22,6 +22,7 @@ std::string SelectVulkanIcdManifest(
 struct HostGpu {
   unsigned int vendor = 0;    // PCI vendor ID.
   std::string kernel_driver;  // Bound kernel driver; empty when unknown.
+  unsigned int device = 0;    // PCI device ID; zero when unknown.
 };
 
 struct VulkanIcdSelection {

@@ -26,6 +26,11 @@ previous decode policy. Haswell also creates fresh host VkDevice and
 swapchain objects on guest recreation, rather than retaining the old
 objects. This removes reuse as a variable in the investigation of #28;
 it may increase recreation latency and is not a proven hang fix.
+On hosts with a detected Haswell GPU, direct Vulkan also defaults to
+`HASVK_USERSPACE_RELOCS=0` unless a non-Intel ICD is selected or the user
+provides an override. This uses the installed Mesa HASVK driver and its
+kernel relocation path without a private driver build. A hang after Alt+Tab
+was observed with this setting; it is a mitigation, not a stability fix.
 CPU ETC2 upload preparation on Haswell also defaults to synchronous decode,
 without the emulation-owned host-signalled timeline semaphore. This leaves
 the guest timeline feature, GPU decode policy and texture quality unchanged.
