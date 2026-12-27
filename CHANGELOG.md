@@ -21,6 +21,7 @@ Release notes on GitHub are taken from the matching section here.
 
 - Complete pending CPU texture timeline signals before Vulkan presentation while keeping decode submissions asynchronous. Reject presentation after a failed host signal.
 - Match one known Roblox write-only compute shader to its signed image views on supported non-VR Haswell devices, without changing texture storage.
+- Keep per-image Vulkan presentation semaphores active when text overlay drawing is disabled, without importing libplacebo.
 - Preserve presentation semaphore handoff and initialize native atlas image layouts; bound Haswell Vulkan recovery attempts. The underlying GPU-hang cause remains under investigation.
 - Validate ETC2 upload spans and Vulkan resource retirement; serialize guest and temporary ETC2 source mappings and preserve mappings when a reserved unmap fails.
 

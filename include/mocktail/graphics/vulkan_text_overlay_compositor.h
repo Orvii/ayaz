@@ -20,6 +20,12 @@ class VulkanTextOverlayCompositor final {
   VulkanTextOverlayCompositor& operator=(const VulkanTextOverlayCompositor&) =
       delete;
 
+  // Register the core-Vulkan presentation bridge on graphics queue zero.
+  // This path does not import libplacebo or require optional device features.
+  bool RegisterPresentationDevice(
+      VkDevice device, std::uint32_t graphics_queue_family,
+      PFN_vkGetDeviceProcAddr get_device_proc_addr);
+
   // enabled_features must match vkCreateDevice. Proc callbacks resolve host
   // functions directly, bypassing the Android adapter.
   bool RegisterDevice(VkInstance instance, VkPhysicalDevice physical_device,
@@ -42,7 +48,7 @@ class VulkanTextOverlayCompositor final {
                          const VkImage* images, std::uint32_t image_count);
   VkResult DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain);
 
-  // Adapter operations serialize only queues imported by libplacebo.
+  // Adapter operations serialize the registered graphics queue only.
   VkResult QueueSubmit(VkQueue queue, std::uint32_t submit_count,
                        const VkSubmitInfo* submits, VkFence fence,
                        PFN_vkQueueSubmit fallback);

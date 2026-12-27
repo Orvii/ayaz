@@ -1189,6 +1189,7 @@ mocktail_apply_compile_options(vulkan_present_progress_gate_test)
 
 add_executable(vulkan_text_overlay_compositor_test
   vulkan_text_overlay_compositor_test.cc
+  vulkan_plain_present_registration_test.cc
   overlay_present_handoff_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
 )

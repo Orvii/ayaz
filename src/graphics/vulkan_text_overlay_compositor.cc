@@ -172,6 +172,8 @@ struct VulkanTextOverlayCompositor::Impl {
     PFN_vkQueueSubmit queue_submit = nullptr;
     PFN_vkQueueWaitIdle queue_wait_idle = nullptr;
     PFN_vkDeviceWaitIdle device_wait_idle = nullptr;
+    PFN_vkCreateSemaphore create_semaphore = nullptr;
+    PFN_vkDestroySemaphore destroy_semaphore = nullptr;
     std::vector<std::string> extension_names;
     std::vector<const char*> extension_pointers;
     std::mutex queue_mutex;
@@ -194,6 +196,24 @@ struct VulkanTextOverlayCompositor::Impl {
     std::vector<QueueState> queues;
     std::vector<std::unique_ptr<SwapchainState>> swapchains;
   };
+
+  static bool ResolvePresentationDispatch(DeviceState* state) {
+    const auto resolve = state->get_device_proc_addr;
+    const auto device = state->device;
+    state->queue_submit = ResolveDeviceFunction<PFN_vkQueueSubmit>(
+        resolve, device, "vkQueueSubmit");
+    state->queue_wait_idle = ResolveDeviceFunction<PFN_vkQueueWaitIdle>(
+        resolve, device, "vkQueueWaitIdle");
+    state->device_wait_idle = ResolveDeviceFunction<PFN_vkDeviceWaitIdle>(
+        resolve, device, "vkDeviceWaitIdle");
+    state->create_semaphore = ResolveDeviceFunction<PFN_vkCreateSemaphore>(
+        resolve, device, "vkCreateSemaphore");
+    state->destroy_semaphore = ResolveDeviceFunction<PFN_vkDestroySemaphore>(
+        resolve, device, "vkDestroySemaphore");
+    return state->queue_submit != nullptr && state->queue_wait_idle != nullptr &&
+           state->device_wait_idle != nullptr &&
+           state->create_semaphore != nullptr && state->destroy_semaphore != nullptr;
+  }
 
   struct LayerDraw {
     std::uint32_t slot = 0;
@@ -363,10 +383,10 @@ struct VulkanTextOverlayCompositor::Impl {
       DestroyImage(device, &image);
       // This semaphore can predate a failed attempt to wrap the texture.
       // Destroy it only during swapchain teardown, not wrap failure.
-      if (image.plain_present.ready != VK_NULL_HANDLE &&
-          device->vulkan != nullptr) {
-        pl_vulkan_sem_destroy(device->vulkan->gpu,
-                              &image.plain_present.ready);
+      if (image.plain_present.ready != VK_NULL_HANDLE) {
+        device->destroy_semaphore(device->device, image.plain_present.ready,
+                                   nullptr);
+        image.plain_present.ready = VK_NULL_HANDLE;
       }
     }
     swapchain->images.clear();
@@ -626,7 +646,7 @@ struct VulkanTextOverlayCompositor::Impl {
                         std::mutex* queue_mutex,
                         const VkPresentInfoKHR* info,
                         PFN_vkQueuePresentKHR fallback) {
-    if (device->vulkan == nullptr || device->graphics_queue_count != 1 ||
+    if (device->create_semaphore == nullptr || device->graphics_queue_count != 1 ||
         queue.family != device->graphics_queue_family || queue.index != 0 ||
         info->swapchainCount != 1 || info->pSwapchains == nullptr ||
         info->pImageIndices == nullptr || info->waitSemaphoreCount == 0 ||
@@ -642,15 +662,18 @@ struct VulkanTextOverlayCompositor::Impl {
     return detail::PresentWithImageSemaphore(
         *info, slot,
         [&] {
-          pl_vulkan_sem_params params{};
-          params.type = VK_SEMAPHORE_TYPE_BINARY;
-          const VkSemaphore ready =
-              pl_vulkan_sem_create(device->vulkan->gpu, &params);
-          if (ready != VK_NULL_HANDLE && !device->plain_present_logged) {
+          VkSemaphoreCreateInfo params{};
+          params.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+          VkSemaphore ready = VK_NULL_HANDLE;
+          if (device->create_semaphore(device->device, &params, nullptr, &ready) !=
+              VK_SUCCESS) {
+            return VkSemaphore{VK_NULL_HANDLE};
+          }
+          if (!device->plain_present_logged) {
             device->plain_present_logged = true;
             std::fprintf(stderr,
-                         "  [vulkan-overlay] using per-image present "
-                         "semaphores without text drawing\n");
+                         "  [vulkan] using per-image present semaphores "
+                         "without text drawing\n");
           }
           return ready;
         },
@@ -720,6 +743,27 @@ VulkanTextOverlayCompositor::~VulkanTextOverlayCompositor() {
   impl_ = nullptr;
 }
 
+bool VulkanTextOverlayCompositor::RegisterPresentationDevice(
+    VkDevice device, std::uint32_t graphics_queue_family,
+    PFN_vkGetDeviceProcAddr get_device_proc_addr) {
+  if (impl_ == nullptr || device == VK_NULL_HANDLE ||
+      graphics_queue_family == UINT32_MAX || get_device_proc_addr == nullptr) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  if (impl_->FindDevice(device) != nullptr) return true;
+  std::unique_ptr<Impl::DeviceState> state(new (std::nothrow) Impl::DeviceState);
+  if (state == nullptr) return false;
+  state->device = device;
+  state->graphics_queue_family = graphics_queue_family;
+  state->graphics_queue_count = 1;
+  state->get_device_proc_addr = get_device_proc_addr;
+  state->enabled = false;
+  if (!Impl::ResolvePresentationDispatch(state.get())) return false;
+  impl_->devices.push_back(std::move(state));
+  return true;
+}
+
 bool VulkanTextOverlayCompositor::RegisterDevice(
     VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
     std::uint32_t api_version, const char* const* enabled_extensions,
@@ -740,8 +784,8 @@ bool VulkanTextOverlayCompositor::RegisterDevice(
   }
 
   std::lock_guard<std::mutex> lock(impl_->mutex);
-  if (impl_->FindDevice(device) != nullptr) {
-    return true;
+  if (const auto* existing = impl_->FindDevice(device); existing != nullptr) {
+    return existing->vulkan != nullptr;
   }
   std::unique_ptr<Impl::DeviceState> state(new (std::nothrow)
                                                Impl::DeviceState);
@@ -756,16 +800,7 @@ bool VulkanTextOverlayCompositor::RegisterDevice(
   state->graphics_queue_count = graphics_queue_count;
   state->get_instance_proc_addr = get_instance_proc_addr;
   state->get_device_proc_addr = get_device_proc_addr;
-  state->queue_submit = ResolveDeviceFunction<PFN_vkQueueSubmit>(
-      get_device_proc_addr, device, "vkQueueSubmit");
-  state->queue_wait_idle = ResolveDeviceFunction<PFN_vkQueueWaitIdle>(
-      get_device_proc_addr, device, "vkQueueWaitIdle");
-  state->device_wait_idle = ResolveDeviceFunction<PFN_vkDeviceWaitIdle>(
-      get_device_proc_addr, device, "vkDeviceWaitIdle");
-  if (state->queue_submit == nullptr || state->queue_wait_idle == nullptr ||
-      state->device_wait_idle == nullptr) {
-    return false;
-  }
+  if (!Impl::ResolvePresentationDispatch(state.get())) return false;
   state->extension_names.reserve(enabled_extension_count);
   for (std::uint32_t index = 0; index < enabled_extension_count; ++index) {
     if (enabled_extensions[index] == nullptr) {
@@ -867,21 +902,13 @@ bool VulkanTextOverlayCompositor::RegisterSwapchain(
   if (impl_ == nullptr || device == VK_NULL_HANDLE ||
       swapchain == VK_NULL_HANDLE || images == nullptr || image_count == 0 ||
       create_info.imageExtent.width == 0 ||
-      create_info.imageExtent.height == 0 ||
-      create_info.imageExtent.width >
-          static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
-      create_info.imageExtent.height >
-          static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
-      create_info.imageArrayLayers != 1 ||
-      (create_info.imageUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0 ||
-      create_info.preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
-      !IsSupportedSwapchainFormat(create_info.imageFormat)) {
+      create_info.imageExtent.height == 0) {
     return false;
   }
 
   std::lock_guard<std::mutex> lock(impl_->mutex);
   Impl::DeviceState* state = impl_->FindDevice(device);
-  if (state == nullptr || state->vulkan == nullptr ||
+  if (state == nullptr ||
       !GraphicsFamilyCanUseSwapchain(state->graphics_queue_family,
                                      create_info)) {
     return false;
@@ -901,6 +928,16 @@ bool VulkanTextOverlayCompositor::RegisterSwapchain(
   candidate->format = create_info.imageFormat;
   candidate->extent = create_info.imageExtent;
   candidate->usage = create_info.imageUsage;
+  // Drawing limitations must not disable presentation synchronization.
+  candidate->enabled = state->vulkan != nullptr &&
+      create_info.imageExtent.width <=
+          static_cast<std::uint32_t>(std::numeric_limits<int>::max()) &&
+      create_info.imageExtent.height <=
+          static_cast<std::uint32_t>(std::numeric_limits<int>::max()) &&
+      create_info.imageArrayLayers == 1 &&
+      (create_info.imageUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0 &&
+      create_info.preTransform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR &&
+      IsSupportedSwapchainFormat(create_info.imageFormat);
   candidate->images.reserve(image_count);
   for (std::uint32_t index = 0; index < image_count; ++index) {
     if (images[index] == VK_NULL_HANDLE) {
@@ -1041,7 +1078,7 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
       shared_queue_mutex =
           impl_->SharedQueueMutex(device, registered_queue);
       overlay_callbacks_available =
-          may_draw && impl_->ResolveOverlayCallbacks();
+          device->enabled && may_draw && impl_->ResolveOverlayCallbacks();
     }
   }
   if (device == nullptr) {
@@ -1107,7 +1144,7 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   for (std::uint32_t index = 0; index < present_info->swapchainCount; ++index) {
     Impl::SwapchainState* swapchain = impl_->FindSwapchain(
         device, present_info->pSwapchains[index]);
-    if (swapchain == nullptr ||
+    if (swapchain == nullptr || !swapchain->enabled ||
         !impl_->WrapSwapchainImages(device, swapchain)) {
       return plain();
     }

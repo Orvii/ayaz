@@ -2998,8 +2998,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   }
   const bool overlay_allowed = mocktail::graphics::VulkanTextOverlaySupported(
       std::getenv("MOCKTAIL_VULKAN_TEXT_OVERLAY"));
-  // Without a registered device, the compositor forwards the original
-  // present; it never imports the device or wraps its swapchain images.
+  // Text drawing is optional, but presentation semaphore ownership is not.
+  // If import is disabled or unavailable, register only core Vulkan dispatch
+  // so guest frame semaphores are consumed before per-image WSI waits.
   const bool registered =
       overlay_allowed && enabled.placebo_required &&
       graphics_family != UINT32_MAX &&
@@ -3009,6 +3010,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
           create_info->enabledExtensionCount, graphics_family, graphics_count,
           &enabled.root, host_get_instance_proc_addr,
           host_get_device_proc_addr);
+  if (!registered && graphics_family != UINT32_MAX &&
+      create_info->queueCreateInfoCount == 1 &&
+      create_info->pQueueCreateInfos[0].queueCount == 1 &&
+      graphics_queue_flags == 0 &&
+      !FindFeature(create_info->pNext,
+                   VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO)) {
+    State().text_overlay.RegisterPresentationDevice(
+        *device, graphics_family, host_get_device_proc_addr);
+  }
   if (!overlay_allowed) {
     std::fprintf(stderr,
                  "  [vulkan] same-surface Vulkan text compositor disabled "
