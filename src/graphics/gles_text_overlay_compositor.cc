@@ -51,6 +51,7 @@ constexpr std::uint64_t kMaximumOverlayBytes = 64ULL * 1024ULL * 1024ULL;
   F(PFNGLLINKPROGRAMPROC, LinkProgram)                                         \
   F(PFNGLPIXELSTOREIPROC, PixelStorei)                                         \
   F(PFNGLSHADERSOURCEPROC, ShaderSource)                                       \
+  F(PFNGLTEXSUBIMAGE2DPROC, TexSubImage2D)                                     \
   F(PFNGLTEXIMAGE2DPROC, TexImage2D)                                           \
   F(PFNGLTEXPARAMETERIPROC, TexParameteri)                                     \
   F(PFNGLUNIFORM1IPROC, Uniform1i)                                             \
@@ -63,6 +64,11 @@ struct Gl {
   OVERLAY_GL_FUNCTIONS(DECLARE_GL)
 #undef DECLARE_GL
 
+  // Keep the ES 3.0 header baseline; this optional entry point is ES 3.1.
+  using GetTexLevelParameterivFn =
+      void (GL_APIENTRY *)(GLenum, GLint, GLenum, GLint*);
+  GetTexLevelParameterivFn GetTexLevelParameteriv = nullptr;
+
   bool Load() {
 #define LOAD_GL(type, name)                                                    \
   name = reinterpret_cast<type>(SDL_GL_GetProcAddress("gl" #name));            \
@@ -70,6 +76,12 @@ struct Gl {
     return false;
     OVERLAY_GL_FUNCTIONS(LOAD_GL)
 #undef LOAD_GL
+    GLint major = 0, minor = 0;
+    GetIntegerv(GL_MAJOR_VERSION, &major);
+    GetIntegerv(GL_MINOR_VERSION, &minor);
+    if (major > 3 || (major == 3 && minor >= 1))
+      GetTexLevelParameteriv = reinterpret_cast<GetTexLevelParameterivFn>(
+          SDL_GL_GetProcAddress("glGetTexLevelParameteriv"));
     return true;
   }
 };
@@ -96,13 +108,10 @@ struct SavedGlState {
     gl.GetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
     gl.GetIntegerv(GL_VIEWPORT, viewport.data());
     gl.GetIntegerv(GL_ACTIVE_TEXTURE, &active_texture);
-    gl.ActiveTexture(GL_TEXTURE0);
+    if (active_texture != GL_TEXTURE0)
+      gl.ActiveTexture(GL_TEXTURE0);
     gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
     gl.GetIntegerv(GL_SAMPLER_BINDING, &sampler);
-    gl.GetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack_buffer);
-    for (std::size_t i = 0; i < unpack.size(); ++i) {
-      gl.GetIntegerv(kUnpackParameters[i], &unpack[i]);
-    }
     gl.GetIntegerv(GL_BLEND_SRC_RGB, &blend_src_rgb);
     gl.GetIntegerv(GL_BLEND_DST_RGB, &blend_dst_rgb);
     gl.GetIntegerv(GL_BLEND_SRC_ALPHA, &blend_src_alpha);
@@ -113,34 +122,111 @@ struct SavedGlState {
     for (std::size_t i = 0; i < enabled.size(); ++i) {
       enabled[i] = gl.IsEnabled(kCapabilities[i]);
     }
-    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    if (framebuffer != 0)
+      gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     gl.GetIntegerv(GL_DRAW_BUFFER0, &backbuffer_draw_buffer);
   }
 
   ~SavedGlState() {
-    const GLenum draw_buffer = static_cast<GLenum>(backbuffer_draw_buffer);
-    gl.DrawBuffers(1, &draw_buffer);
-    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
-    gl.Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-    gl.UseProgram(program);
-    gl.BindVertexArray(vertex_array);
-    gl.BindTexture(GL_TEXTURE_2D, texture);
-    gl.BindSampler(0, sampler);
-    gl.ActiveTexture(active_texture);
-    gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack_buffer);
-    for (std::size_t i = 0; i < unpack.size(); ++i) {
-      gl.PixelStorei(kUnpackParameters[i], unpack[i]);
+    if (draw_state_applied) {
+      if (backbuffer_draw_buffer != GL_BACK) {
+        const GLenum draw_buffer = static_cast<GLenum>(backbuffer_draw_buffer);
+        gl.DrawBuffers(1, &draw_buffer);
+      }
+      if (viewport_changed)
+        gl.Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+      if (program_changed)
+        gl.UseProgram(program);
+      if (vertex_array_changed)
+        gl.BindVertexArray(vertex_array);
+      if (sampler != 0)
+        gl.BindSampler(0, sampler);
+      if (blend_func_changed)
+        gl.BlendFuncSeparate(blend_src_rgb, blend_dst_rgb, blend_src_alpha,
+                             blend_dst_alpha);
+      if (blend_equation_changed)
+        gl.BlendEquationSeparate(blend_equation_rgb, blend_equation_alpha);
+      if (color_mask_changed)
+        gl.ColorMask(color_mask[0], color_mask[1], color_mask[2], color_mask[3]);
+      for (std::size_t i = 0; i < enabled.size(); ++i) {
+        const bool wanted = kCapabilities[i] == GL_BLEND;
+        if (bool(enabled[i]) != wanted)
+          (enabled[i] ? gl.Enable : gl.Disable)(kCapabilities[i]);
+      }
     }
-    gl.BlendFuncSeparate(blend_src_rgb, blend_dst_rgb, blend_src_alpha,
-                         blend_dst_alpha);
-    gl.BlendEquationSeparate(blend_equation_rgb, blend_equation_alpha);
-    gl.ColorMask(color_mask[0], color_mask[1], color_mask[2], color_mask[3]);
-    for (std::size_t i = 0; i < enabled.size(); ++i) {
-      (enabled[i] ? gl.Enable : gl.Disable)(kCapabilities[i]);
+    if (framebuffer != 0)
+      gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+    gl.BindTexture(GL_TEXTURE_2D, texture);
+    if (active_texture != GL_TEXTURE0)
+      gl.ActiveTexture(active_texture);
+    if (unpack_saved) {
+      gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack_buffer);
+      for (std::size_t i = 0; i < unpack.size(); ++i)
+        gl.PixelStorei(kUnpackParameters[i], unpack[i]);
     }
   }
 
+  void PrepareDraw(GLuint overlay_program, GLuint overlay_vao,
+                   int pixel_width, int pixel_height) {
+    draw_state_applied = true;
+    for (std::size_t i = 0; i < enabled.size(); ++i) {
+      const bool wanted = kCapabilities[i] == GL_BLEND;
+      if (bool(enabled[i]) != wanted)
+        (wanted ? gl.Enable : gl.Disable)(kCapabilities[i]);
+    }
+    blend_equation_changed =
+        blend_equation_rgb != GL_FUNC_ADD || blend_equation_alpha != GL_FUNC_ADD;
+    if (blend_equation_changed)
+      gl.BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+    blend_func_changed =
+        blend_src_rgb != GL_SRC_ALPHA || blend_dst_rgb != GL_ONE_MINUS_SRC_ALPHA ||
+        blend_src_alpha != GL_ONE || blend_dst_alpha != GL_ONE_MINUS_SRC_ALPHA;
+    if (blend_func_changed)
+      gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
+                           GL_ONE_MINUS_SRC_ALPHA);
+    color_mask_changed =
+        !std::all_of(color_mask.begin(), color_mask.end(),
+                     [](GLboolean channel) { return channel == GL_TRUE; });
+    if (color_mask_changed)
+      gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    if (backbuffer_draw_buffer != GL_BACK) {
+      const GLenum back = GL_BACK;
+      gl.DrawBuffers(1, &back);
+    }
+    viewport_changed = viewport != std::array<GLint, 4>{0, 0, pixel_width, pixel_height};
+    if (viewport_changed)
+      gl.Viewport(0, 0, pixel_width, pixel_height);
+    program_changed = static_cast<GLuint>(program) != overlay_program;
+    if (program_changed)
+      gl.UseProgram(overlay_program);
+    vertex_array_changed = static_cast<GLuint>(vertex_array) != overlay_vao;
+    if (vertex_array_changed)
+      gl.BindVertexArray(overlay_vao);
+    if (sampler != 0)
+      gl.BindSampler(0, 0);
+  }
+
+  // Cached textures never need pixel unpack state. Save it lazily, once
+  // for all successful copies in this draw.
+  void PrepareUpload() {
+    if (unpack_saved)
+      return;
+    gl.GetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack_buffer);
+    for (std::size_t i = 0; i < unpack.size(); ++i)
+      gl.GetIntegerv(kUnpackParameters[i], &unpack[i]);
+    unpack_saved = true;
+    gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    gl.PixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  }
+
   Gl &gl;
+  bool unpack_saved = false, draw_state_applied = false;
+  bool viewport_changed = false, program_changed = false;
+  bool vertex_array_changed = false, blend_func_changed = false;
+  bool blend_equation_changed = false, color_mask_changed = false;
   GLint program = 0, vertex_array = 0, framebuffer = 0;
   GLint active_texture = GL_TEXTURE0, texture = 0, sampler = 0;
   GLint unpack_buffer = 0, backbuffer_draw_buffer = GL_BACK;
@@ -153,10 +239,22 @@ struct SavedGlState {
       enabled{};
 };
 
+// Retain at most 1 MiB of zeroed CPU scratch across revisions. Larger
+// copies use temporary storage, and every copy is wiped on all exits.
+constexpr std::size_t kRetainedOverlayScratch = 1U << 20;
 struct PixelCopy {
-  explicit PixelCopy(std::size_t bytes) : pixels(bytes) {}
-  ~PixelCopy() { explicit_bzero(pixels.data(), pixels.size()); }
-  std::vector<std::uint8_t> pixels;
+  PixelCopy(std::vector<std::uint8_t>& scratch, std::size_t bytes)
+      : pixels(bytes <= kRetainedOverlayScratch ? scratch : temporary) {
+    pixels.resize(bytes);
+  }
+  ~PixelCopy() {
+    explicit_bzero(pixels.data(), pixels.size());
+    // Vector geometric growth must not retain more than the scratch budget.
+    if (&pixels != &temporary && pixels.capacity() > kRetainedOverlayScratch)
+      std::vector<std::uint8_t>().swap(pixels);
+  }
+  std::vector<std::uint8_t> temporary;
+  std::vector<std::uint8_t>& pixels;
 };
 
 bool ValidFrame(const MocktailTextOverlayFrameInfo &frame) {
@@ -271,27 +369,53 @@ void main() { color = texture(image, uv); }
 
   struct Layer {
     GLuint texture = 0;
-    bool uploaded = false;
+    bool uploaded = false, parameters_set = false, storage_verified = false;
     std::uint64_t revision = 0;
     std::uint32_t width = 0, height = 0;
   };
 
-  bool Upload(Layer &layer, const MocktailTextOverlayFrameInfo &frame) {
-    gl.BindTexture(GL_TEXTURE_2D, layer.texture);
+  bool Upload(Layer &layer, const MocktailTextOverlayFrameInfo &frame,
+              SavedGlState &saved) {
     if (layer.uploaded && layer.revision == frame.revision &&
         layer.width == frame.width && layer.height == frame.height)
       return true;
-    PixelCopy copy(static_cast<std::size_t>(frame.rgba_bytes));
+    PixelCopy copy(scratch, static_cast<std::size_t>(frame.rgba_bytes));
     if (!source.copy(frame.revision, copy.pixels.data(), copy.pixels.size())) {
       layer.uploaded = false;
       return false;
     }
-    gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, frame.width, frame.height, 0,
-                  GL_RGBA, GL_UNSIGNED_BYTE, copy.pixels.data());
-    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    saved.PrepareUpload();
+    gl.BindTexture(GL_TEXTURE_2D, layer.texture);
+    if (layer.storage_verified && layer.width == frame.width &&
+        layer.height == frame.height) {
+      gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.width, frame.height,
+                       GL_RGBA, GL_UNSIGNED_BYTE, copy.pixels.data());
+    } else {
+      gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, frame.width, frame.height, 0,
+                    GL_RGBA, GL_UNSIGNED_BYTE, copy.pixels.data());
+      layer.storage_verified = false;
+      // ES 3.1 can verify that storage exists without draining guest GL
+      // errors. ES 3.0 keeps the original allocation path.
+      if (gl.GetTexLevelParameteriv) {
+        GLint width = 0, height = 0, format = 0;
+        gl.GetTexLevelParameteriv(GL_TEXTURE_2D, 0, 0x1000 /* GL_TEXTURE_WIDTH */, &width);
+        gl.GetTexLevelParameteriv(GL_TEXTURE_2D, 0, 0x1001 /* GL_TEXTURE_HEIGHT */, &height);
+        gl.GetTexLevelParameteriv(GL_TEXTURE_2D, 0, 0x1003 /* GL_TEXTURE_INTERNAL_FORMAT */,
+                                  &format);
+        layer.storage_verified = width == static_cast<GLint>(frame.width) &&
+                                 height == static_cast<GLint>(frame.height) &&
+                                 format == GL_RGBA8;
+        // Verification gates reuse only. The allocation path remains the
+        // fallback, including drawing the revision just uploaded.
+      }
+    }
+    if (!layer.parameters_set) {
+      gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      layer.parameters_set = true;
+    }
     layer.revision = frame.revision;
     layer.width = frame.width;
     layer.height = frame.height;
@@ -306,6 +430,9 @@ void main() { color = texture(image, uv); }
   GLint bounds_location = -1, image_location = -1, max_texture_size = 0;
   bool initialized = false, failed = false, failure_logged = false;
   bool ready_logged = false;
+  bool bounds_set = false;
+  std::array<GLfloat, 4> last_bounds{};
+  std::vector<std::uint8_t> scratch;
   std::array<Layer, kNightcapTextOverlayMaxLayers> layers{};
 };
 
@@ -368,12 +495,6 @@ bool GlesTextOverlayCompositor::Draw(SDL_Window *window) {
     }
     state.initialized = true;
   }
-  gl.BindSampler(0, 0);
-  gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-  gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-  gl.PixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-  gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
   std::array<std::uint64_t, kNightcapTextOverlayMaxLayers> held{};
   for (std::size_t slot = 0; slot < held.size(); ++slot)
     held[slot] = state.layers[slot].uploaded ? state.layers[slot].revision : 0;
@@ -385,22 +506,14 @@ bool GlesTextOverlayCompositor::Draw(SDL_Window *window) {
       ok = state.Fail("text overlay exceeds GL_MAX_TEXTURE_SIZE");
       continue;
     }
-    ready[i] = state.Upload(state.layers[slots[i]], frames[i]);
+    ready[i] = state.Upload(state.layers[slots[i]], frames[i], saved);
     ok = ok && ready[i];
   }
-  for (GLenum capability : kCapabilities)
-    gl.Disable(capability);
-  gl.Enable(GL_BLEND);
-  gl.BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
-  gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
-                       GL_ONE_MINUS_SRC_ALPHA);
-  gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  const GLenum back = GL_BACK;
-  gl.DrawBuffers(1, &back);
-  gl.Viewport(0, 0, pixel_width, pixel_height);
-  gl.UseProgram(state.program);
-  gl.BindVertexArray(state.vertex_array);
-  gl.Uniform1i(state.image_location, 0);
+  if (std::none_of(ready.begin(), ready.begin() + shown,
+                   [](bool layer_ready) { return layer_ready; }))
+    return ok;
+  saved.PrepareDraw(state.program, state.vertex_array, pixel_width, pixel_height);
+  // The private program sampler is initialized to texture unit zero on link.
   bool drew = false;
   for (std::uint32_t i = 0; i < shown; ++i) {
     if (!ready[i])
@@ -410,10 +523,17 @@ bool GlesTextOverlayCompositor::Draw(SDL_Window *window) {
     const double x_scale = 2.0 / frame.coordinate_width;
     const double y_scale = 2.0 / frame.coordinate_height;
     gl.BindTexture(GL_TEXTURE_2D, state.layers[slots[i]].texture);
-    gl.Uniform4f(state.bounds_location, frame.x * x_scale - 1.0,
-                 1.0 - frame.y * y_scale,
-                 (static_cast<double>(frame.x) + frame.width) * x_scale - 1.0,
-                 1.0 - (static_cast<double>(frame.y) + frame.height) * y_scale);
+    const std::array<GLfloat, 4> bounds{
+        static_cast<GLfloat>(frame.x * x_scale - 1.0),
+        static_cast<GLfloat>(1.0 - frame.y * y_scale),
+        static_cast<GLfloat>((static_cast<double>(frame.x) + frame.width) * x_scale - 1.0),
+        static_cast<GLfloat>(1.0 - (static_cast<double>(frame.y) + frame.height) * y_scale)};
+    if (!state.bounds_set || state.last_bounds != bounds) {
+      gl.Uniform4f(state.bounds_location, bounds[0], bounds[1], bounds[2],
+                   bounds[3]);
+      state.last_bounds = bounds;
+      state.bounds_set = true;
+    }
     gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   }
   if (drew && !state.ready_logged) {

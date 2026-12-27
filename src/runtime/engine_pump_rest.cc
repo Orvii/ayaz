@@ -1,6 +1,7 @@
 #include "runtime/engine_pump_rest.h"
 
 #include <sys/prctl.h>
+#include <sched.h>
 #include <time.h>
 
 #if defined(__x86_64__)
@@ -103,8 +104,12 @@ EnginePumpRestMode ChooseEnginePumpRestMode(
     return EnginePumpRestMode::kSleep;
   }
   if (inputs.cpu_has_waitpkg) return EnginePumpRestMode::kTpause;
-  return inputs.cpu_has_mwaitx ? EnginePumpRestMode::kMwaitx
-                               : EnginePumpRestMode::kSpin;
+  if (inputs.cpu_has_mwaitx) return EnginePumpRestMode::kMwaitx;
+  if (inputs.native_desktop_gles && inputs.available_cpus > 0 &&
+      inputs.available_cpus <= 2) {
+    return EnginePumpRestMode::kSleep;
+  }
+  return EnginePumpRestMode::kSpin;
 }
 
 bool CpuGovernorIsPerformance(const char* path) {
@@ -154,6 +159,23 @@ EnginePumpRestMode ActiveEnginePumpRestMode() {
     inputs.cpu_has_waitpkg = CpuHasWaitPkg();
     inputs.cpu_has_mwaitx = CpuHasMwaitx();
     inputs.override = std::getenv("MOCKTAIL_ENGINE_PUMP_REST");
+    const char* backend = std::getenv("MOCKTAIL_GRAPHICS_BACKEND");
+    const char* angle = std::getenv("MOCKTAIL_ANGLE_LIB_DIR");
+    const char* vr = std::getenv("MOCKTAIL_VR_ENABLED");
+    inputs.native_desktop_gles =
+        backend && (std::strcmp(backend, "opengl") == 0 ||
+                    std::strcmp(backend, "gles") == 0) &&
+        !(angle && *angle) && !(vr && std::strcmp(vr, "1") == 0);
+    for (const char* key : {"MOCKTAIL_EGL_LIBRARY", "MOCKTAIL_GLES_LIBRARY"}) {
+      const char* library = std::getenv(key);
+      if (library && *library) inputs.native_desktop_gles = false;
+    }
+    if (inputs.native_desktop_gles) {
+      cpu_set_t affinity;
+      CPU_ZERO(&affinity);
+      if (sched_getaffinity(0, sizeof(affinity), &affinity) == 0)
+        inputs.available_cpus = CPU_COUNT(&affinity);
+    }
     return ChooseEnginePumpRestMode(inputs);
   }();
   return mode;
