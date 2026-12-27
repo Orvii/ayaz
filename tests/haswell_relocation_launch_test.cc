@@ -101,6 +101,47 @@ TEST(HaswellRelocationLaunchTest, HaswellAutoFifoMatchesDriverPolicy) {
   }
 }
 
+TEST(HaswellRelocationLaunchTest, FastClearMitigationIsScopedAndOverridable) {
+  struct Case {
+    HostGpuDetector detect;
+    const char* backend;
+    const char* existing;
+    const char* expected;
+  };
+  for (const Case& test : {
+           Case{Haswell, "direct-vulkan", nullptr, "nofc"},
+           Case{Haswell, "direct-vulkan", "", ""},
+           Case{Haswell, "direct-vulkan", "sync", "sync"},
+           Case{Broadwell, "direct-vulkan", nullptr, nullptr},
+           Case{PassthroughHaswell, "direct-vulkan", nullptr, nullptr},
+           Case{Amd, "direct-vulkan", nullptr, nullptr},
+           Case{Haswell, "opengl", nullptr, nullptr}}) {
+    const pid_t child = fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+      if (setenv("VK_DRIVER_FILES", "/nonexistent/test-icd.json", 1) ||
+          setenv("MOCKTAIL_GRAPHICS_BACKEND", test.backend, 1) ||
+          setenv("MOCKTAIL_VR_ENABLED", "0", 1) ||
+          unsetenv("INTEL_DEBUG") ||
+          (test.existing && setenv("INTEL_DEBUG", test.existing, 1))) {
+        std::_Exit(1);
+      }
+      ProcessEnvironment environment;
+      auto config = RuntimeConfig::FromEnvironment(environment);
+      if (!ApplyGraphicsLaunchPolicy(&config, nullptr, nullptr,
+                                     test.detect, nullptr)) std::_Exit(2);
+      const char* value = std::getenv("INTEL_DEBUG");
+      std::_Exit(test.expected
+          ? (value && std::string(value) == test.expected ? 0 : 3)
+          : (value == nullptr ? 0 : 4));
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+  }
+}
+
 TEST(HaswellRelocationLaunchTest, DefaultsToKernelRelocation) {
   ExpectRelocationDefault(Haswell, "direct-vulkan", nullptr, "0");
 }
