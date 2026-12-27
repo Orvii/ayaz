@@ -1164,6 +1164,7 @@ mocktail_apply_compile_options(host_surface_commit_gate_test)
 
 add_executable(vulkan_present_progress_gate_test
   vulkan_present_progress_gate_test.cc
+  vulkan_hang_restart_test.cc
 )
 target_link_libraries(vulkan_present_progress_gate_test PRIVATE
   mocktail_window

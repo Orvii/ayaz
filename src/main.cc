@@ -32,6 +32,7 @@
 #include "legacy/legacy_runtime.h"
 #include "libc_shim/libc_shim.h"
 #include "mocktail/audio/fmod_jni_audio_bridge.h"
+#include "mocktail/graphics/haswell_pci.h"
 #include "mocktail/audio/webrtc_jni_audio_bridge.h"
 #include "mocktail/audio/roblox_output_device_bridge.h"
 #include "mocktail/vr/headset_detection.h"
@@ -1120,6 +1121,29 @@ int main(int argc, char* argv[]) {
     std::cerr << "[FATAL] " << command_line_error << '\n';
     return EXIT_FAILURE;
   }
+  // Only ordinary, single-Haswell desktop launches use process recovery.
+  // Capture the scrubbed original command before logging redirects stdout.
+  if (!isolated_canary && !runtime_config.config.headless() &&
+      !runtime_config.config.vr_enabled() &&
+      runtime_config.config.graphics_backend() == mocktail::runtime::GraphicsBackend::kVulkan &&
+      !environment.HasNonEmpty("APPIMAGE") && !environment.HasNonEmpty("FLATPAK_ID") &&
+      !environment.HasNonEmpty("MOCKTAIL_LAUNCH_PROGRAM") &&
+      !environment.HasNonEmpty("MOCKTAIL_AUTO_EXIT_AFTER_PRESENT_MS") &&
+      !environment.HasNonEmpty("MOCKTAIL_PROFILE_TRACE") &&
+      !command_line.options.allow_unverified_build &&
+      environment.GetOr("MOCKTAIL_VULKAN_HANG_RESTART", "1") != "0" &&
+      !environment.HasNonEmpty(mocktail::runtime::kVulkanHangRestartedVariable)) {
+    const auto gpus = mocktail::runtime::DetectHostGpus();
+    if (gpus.size() == 1 && gpus[0].kernel_driver == "i915" &&
+        mocktail::graphics::IsHaswellIntelPciId(gpus[0].vendor, gpus[0].device)) {
+      auto launch = mocktail::runtime::ReadLaunchCommand(getpid());
+      if (launch) {
+        (void)mocktail::runtime::ArmVulkanHangRestart(
+            "/proc/self/exe", std::move(*launch),
+            {instance_lock->path(), roblox_data_lock->path()});
+      }
+    }
+  }
   mocktail::runtime::FailureDialogMonitor failure_dialog;
   mocktail::runtime::MemoryLimitWatchdog memory_limit_watchdog;
   const bool use_memory_limit =
@@ -1139,6 +1163,9 @@ int main(int argc, char* argv[]) {
     } else if (session_log.attempted()) {
       std::cerr << "  [session] automatic logging unavailable: "
                 << session_log.error() << '\n';
+    }
+    if (mocktail::runtime::VulkanHangRestartArmed()) {
+      std::cerr << "  [vulkan] one-shot Haswell process recovery armed\n";
     }
     std::cout << process_launch_diagnostics << std::flush;
     if (!mocktail::compat::InstallCrashReporter()) {

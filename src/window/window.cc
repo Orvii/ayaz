@@ -34,6 +34,7 @@
 #include "mocktail/platform/sdl_window_icon.h"
 #include "runtime/memory_limit.h"
 #include "runtime/owned_pthread.h"
+#include "runtime/running_instance.h"
 #include "window/host_surface_commit_gate.h"
 #include "window/input_pump_pacer.h"
 #include "window/main_thread_command_gate.h"
@@ -42,6 +43,7 @@
 #include "window/roblox_fullscreen_menu_request_gate.h"
 #include "window/video_driver_policy.h"
 #include "window/vulkan_present_progress_gate.h"
+#include "window/vulkan_hang_restart_gate.h"
 #include "window/vulkan_surface_recovery_gate.h"
 #include "window/window_fullscreen_request_gate.h"
 #include "window/window_fullscreen_state_sync.h"
@@ -1600,9 +1602,13 @@ bool HasPresentedFrame() { return g_real_swap_count.load() > 0; }
 
 namespace {
 std::atomic<bool> g_app_exiting{false};
+std::atomic<bool> g_vulkan_restart_visible{false};
 }
 
-void NoteAppExiting() { g_app_exiting.store(true, std::memory_order_release); }
+void NoteAppExiting() {
+  g_app_exiting.store(true, std::memory_order_release);
+  runtime::DisarmVulkanHangRestart();
+}
 
 std::uint64_t PresentedFrameCount() {
   return static_cast<std::uint64_t>(
@@ -1653,11 +1659,34 @@ void LogVulkanPresentStall(const VulkanPresentStallReport& report,
 void WatchForStalls() {
   pthread_setname_np(pthread_self(), "nightcap-stall");
   NightcapStallTrigger trigger;
+  VulkanHangRestartGate restart_gate;
   while (!g_app_exiting.load(std::memory_order_acquire)) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const std::uint64_t last_ns =
         g_nightcap_last_present_ns.load(std::memory_order_relaxed);
     const std::uint64_t now_ns = SDL_GetTicksNS();
+    if (runtime::VulkanHangRestartArmed()) {
+      VulkanPresentStallReport report;
+      const bool eligible = g_vulkan_restart_visible.load(std::memory_order_acquire) &&
+                            !g_app_exiting.load(std::memory_order_acquire);
+      const bool blocked = eligible && g_vulkan_present_progress_gate.SnapshotStall(
+          now_ns, NightcapStallTrigger::kStallNs, &report);
+      if (restart_gate.Observe(now_ns, eligible, blocked ? &report : nullptr)) {
+        VulkanPresentStallReport fresh;
+        if (g_vulkan_restart_visible.load(std::memory_order_acquire) &&
+            !g_app_exiting.load(std::memory_order_acquire) &&
+            g_vulkan_present_progress_gate.SnapshotStall(
+                SDL_GetTicksNS(), VulkanHangRestartGate::kThresholdNs, &fresh) &&
+            fresh.stage == report.stage && fresh.call_sequence == report.call_sequence &&
+            fresh.frame_count == report.frame_count && fresh.thread_id == report.thread_id &&
+            fresh.elapsed_ns >= VulkanHangRestartGate::kThresholdNs) {
+          LogVulkanPresentStall(fresh, SDL_GetTicksNS(), "recovery");
+          fprintf(stderr, "  [vulkan] persistent host present stall; requesting one process restart\n");
+          runtime::RequestVulkanHangRestart();
+          fprintf(stderr, "  [vulkan] process restart unavailable or cancelled\n");
+        }
+      }
+    }
     if (!trigger.ShouldReport(
             last_ns, g_nightcap_drawing_gate.IsDrawing(last_ns), now_ns)) {
       continue;
@@ -2523,11 +2552,15 @@ void MaybeRecoverVulkanSurface() {
 
 void MaybeReportVulkanPresentStall() {
   if (!g_state.direct_vulkan || g_state.sdl_window == nullptr) {
+    g_vulkan_restart_visible.store(false, std::memory_order_release);
     return;
   }
   const SDL_WindowFlags flags = SDL_GetWindowFlags(g_state.sdl_window);
   const bool window_can_present =
       (flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0;
+  g_vulkan_restart_visible.store(window_can_present && !g_state.quit_requested &&
+                                    (flags & SDL_WINDOW_INPUT_FOCUS) != 0,
+                                std::memory_order_release);
   VulkanPresentStallReport report;
   if (!g_vulkan_present_progress_gate.Poll(SDL_GetTicksNS(), window_can_present,
                                           &report)) {
@@ -2712,6 +2745,12 @@ bool PumpEvents() {
          event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) &&
         !ShouldIgnoreCloseRequest()) {
       g_state.quit_requested = true;
+      runtime::DisarmVulkanHangRestart();
+    }
+    if (event.type == SDL_EVENT_WINDOW_HIDDEN ||
+        event.type == SDL_EVENT_WINDOW_MINIMIZED ||
+        event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+      g_vulkan_restart_visible.store(false, std::memory_order_release);
     }
     if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
       if (g_pointer_capture_owner != nullptr &&
@@ -2929,6 +2968,7 @@ uint64_t PaceInputPump() {
 }
 
 void Shutdown() {
+  g_vulkan_restart_visible.store(false, std::memory_order_release);
   g_input_pump_pacer.Reset();
   g_pre_text_input_pump_gate.Deactivate();
   g_platform_event_observer.Deactivate();

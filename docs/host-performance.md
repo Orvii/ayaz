@@ -90,5 +90,14 @@ For [#28](https://github.com/Orvii/ayaz/issues/28), share the exact embedded
 build revision, hardware/driver and settings, sanitized watchdog and thread
 dump lines, and any corresponding i915 reset or returned Vulkan error. A DRM
 wait stack alone does not identify the Vulkan API, and an outstanding call
-may never return `VK_ERROR_DEVICE_LOST`. The watchdog reports evidence only:
-it does not cancel waits, change timeouts, synthesize results, or free resources.
+may never return `VK_ERROR_DEVICE_LOST`. The diagnostic watchdog does not cancel
+waits, change Vulkan timeouts, synthesize results, or free resources.
+On an ordinary single-Haswell desktop launch, a separate recovery gate can
+restart the Ayaz process once if the same render-thread host present remains
+blocked for 30 seconds of observations while the last observed window state
+is visible and focused. A pre-armed Linux helper waits for the old process to
+exit and for the instance and data locks to become available before starting a
+fresh client. The game session is lost, and join links are not replayed. If the
+old process cannot exit or the locks remain held, no second client is started.
+Set `MOCKTAIL_VULKAN_HANG_RESTART=0` to disable this fallback without disabling
+the watchdog. Recovery is not prevention of a GPU hang.
