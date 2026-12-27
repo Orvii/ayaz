@@ -1,6 +1,7 @@
 # Ayaz performance edge evidence
 
-Audit base: `0b0adfa`. The fixture tests exercise evidence handling only. No
+Source audit: `0b0adfa`, with the merged session-I/O behavior checked on
+`6d5878a`. The fixture tests exercise evidence handling only. No
 game was launched, and no client, host, driver, or embedded code was changed.
 
 ## #3 — Worker preset: policy and runtime are separate gates
@@ -65,7 +66,7 @@ driver build, rather than treating the feature bit as native support. The [Ayaz 
 message](../src/graphics/vulkan_etc2_emulation.cc#L4394-L4398) is useful for A/B,
 but the [encoder message](../src/graphics/vulkan_etc2_emulation.cc#L6275-L6292)
 reports eligibility, not actual allocation. The [BC telemetry
-counters](../src/runtime/developer_telemetry.cc#L505-L526) are corroboration,
+counters](../src/runtime/developer_telemetry.cc#L520-L532) are corroboration,
 not a source of complete per-image format coverage: the underlying counts are
 [published with batched encoder-stat logs](../src/graphics/vulkan_etc2_emulation.cc#L153-L215),
 use estimated costs, and can trail events. A zero delta is not proof of no BC.
@@ -111,7 +112,7 @@ fallback is the client-observed result.
    native API use. Do not implement an ADPF bridge before use and meaningful host
    semantics are verified.
 2. Reuse the real current/supported SDL refresh data shared with #1, not
-   [`GetDisplayRefreshCapabilities`](../src/window/window.cc#L1810-L1830)
+   [`GetDisplayRefreshCapabilities`](../src/window/window.cc#L1818-L1839)
    unconditionally: it can deliberately advertise `240 Hz` to the engine under
    unthrottled presentation. The [native callback](../src/legacy/legacy_runtime.cc#L4222-L4251)
    is separate from the JNI getter. Specify invalid/no-display fallback explicitly,
@@ -151,11 +152,12 @@ and XR acceptance remain unverified here.
 ## #35 / PR #41 — Log sink backpressure vs gameplay timing
 
 [Issue #35](https://github.com/Orvii/ayaz/issues/35).
-[`RunTeeProcess`](../src/runtime/session_log.cc#L254-L296) has an inline disk write on
-the drain path at the base. [#41](https://github.com/Orvii/ayaz/pull/41) already
-implements the bounded disk-writer branch and tests blocked sink, overflow, and
-pressure deltas. Its synthetic 200 ms sink result (1 MiB producer ~200 to
-~0.56 ms without loss; 8 MiB drops ~6 MiB) verifies a throughput tradeoff,
+Before [#41](https://github.com/Orvii/ayaz/pull/41), the tee wrote to disk on
+its drain path. The merged change (`775e362`) separates disk writes, bounds the
+queue, and tests blocked sinks, overflow, and pressure deltas. See the
+[session-I/O policy and benchmark](session-io.md). In its synthetic 200 ms sink
+test, the 1 MiB producer went from ~200 ms to 0.51–0.64 ms without loss; the
+8 MiB producer dropped 6 MiB. That verifies a throughput tradeoff,
 not a #33 gameplay fix. Review normal/no-pressure and naturally pressured
 matched runs on the same Haswell host with an exact base/candidate build and
 identical route, logging, workload and timing settings. Align monotonic
