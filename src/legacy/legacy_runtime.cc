@@ -84,6 +84,7 @@
 #include "runtime/roblox_cookie_store.h"
 #include "runtime/roblox_cursor_hook.h"
 #include "runtime/roblox_http_failure_body_hook.h"
+#include "runtime/roblox_text_render_fallback.h"
 #include "runtime/roblox_app_lifecycle.h"
 #include "runtime/roblox_capability_resolver.h"
 #include "runtime/roblox_platform_web_symbols.h"
@@ -2008,6 +2009,36 @@ void InstallHttpFailureBodyHook(uintptr_t base) {
   }
 }
 
+void InstallTextRenderFallback(uintptr_t base) {
+  // Window setup precedes guest loading. Gate on the selected backend rather
+  // than a configuration hint which may have fallen back during setup.
+  if (!mocktail::window::UsesDirectVulkan()) return;
+  std::string error;
+  const auto result = mocktail::runtime::InstallRobloxTextRenderFallback(
+      base, "direct-vulkan", std::getenv("MOCKTAIL_VULKAN_TEXT_OVERLAY"),
+      &error);
+  switch (result) {
+    case mocktail::runtime::TextRenderFallbackResult::kNotRequested:
+      return;
+    case mocktail::runtime::TextRenderFallbackResult::kInstalled:
+      std::fprintf(stderr,
+                   "  [text-input] guest text/caret fallback active for "
+                   "default input; Vulkan text overlay remains disabled\n");
+      return;
+    case mocktail::runtime::TextRenderFallbackResult::kRejected:
+      std::fprintf(stderr,
+                   "  [text-input] overlay-off text fallback unavailable; "
+                   "guest rendering unchanged: %s\n", error.c_str());
+      return;
+    case mocktail::runtime::TextRenderFallbackResult::kUnsafe:
+      std::fprintf(stderr,
+                   "[FATAL] Text rendering compatibility installation "
+                   "could not restore executable pages: %s\n", error.c_str());
+      std::fflush(stderr);
+      std::_Exit(EXIT_FAILURE);
+  }
+}
+
 extern "C" void mocktail_before_soinfo_constructors(const char* realpath,
                                                     uintptr_t base) {
   if (realpath == nullptr || std::strstr(realpath, "libroblox.so") == nullptr ||
@@ -2016,6 +2047,7 @@ extern "C" void mocktail_before_soinfo_constructors(const char* realpath,
   }
 
   g_libroblox_base = base;
+  InstallTextRenderFallback(base);
   InstallCursorHooks(base);
   InstallHttpFailureBodyHook(base);
   DisableOverlaidAssetMappings(base);
