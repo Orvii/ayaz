@@ -5,7 +5,11 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
-### Launcher
+### Changed
+
+- Contributor and agent guidance is centralized, and every pull request must include a changelog entry.
+
+### Added
 
 - The tray menu can show the server location, and its items are regrouped and renamed.
 
@@ -14,6 +18,7 @@ Release notes on GitHub are taken from the matching section here.
 - The game no longer freezes for about 1.7 seconds, 45 seconds after launch, in some sessions.
 - The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
   `-- ms`, and the real one comes back with the connection.
+
 - With a proxy on your own PC, the game now starts with the proxy already set, which stops a false
   "Roblox closed unexpectedly" message at launch.
 
