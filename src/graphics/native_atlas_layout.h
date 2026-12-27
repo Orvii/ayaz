@@ -70,16 +70,89 @@ class NativeAtlasLayouts {
     if (d->second.pending.emplace(image, ++generation_).second) {
       ++d->second.created;
       ++pending_;
+      d->second.candidates[image] = generation_;
       if (d->second.created == 1)
         std::fprintf(stderr, "  [vulkan] tracking fresh native 3D atlas layouts\n");
     }
   }
 
   void Destroyed(VkDevice device, VkImage image) {
-    if (!pending_.load(std::memory_order_acquire)) return;
+    if (!Enabled()) return;
     std::lock_guard<std::mutex> lock(mutex_);
     auto d = devices_.find(device);
-    if (d != devices_.end() && d->second.pending.erase(image)) --pending_;
+    if (d != devices_.end()) {
+      if (d->second.pending.erase(image)) --pending_;
+      d->second.candidates.erase(image);
+    }
+  }
+
+  // The observed atlas transition names transfer stages but no destination
+  // access. Layout transitions write image memory, so its following copy
+  // needs TRANSFER_WRITE visibility. Repeated uploads also need execution
+  // ordering after earlier shader reads; no source access is needed for WAR.
+  // Limit the repair to this exact native image and whole, same-owner
+  // SHADER_READ_ONLY -> TRANSFER_DST transition. Preserve all guest scopes.
+  const VkImageMemoryBarrier* RepairBarrierScopes(
+      VkDevice device, uint32_t count, const VkImageMemoryBarrier* barriers,
+      VkPipelineStageFlags* source_stage,
+      VkPipelineStageFlags* destination_stage,
+      std::vector<VkImageMemoryBarrier>* scratch) {
+    if (!Enabled() || !barriers || !count || !source_stage ||
+        !destination_stage || !scratch) return barriers;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto d = devices_.find(device);
+    if (d == devices_.end()) return barriers;
+    bool copied = false;
+    for (uint32_t index = 0; index < count; ++index) {
+      const auto& b = barriers[index];
+      if (!NeedsTransferScope(d->second, b)) continue;
+      *source_stage |= VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+      if ((*destination_stage & VK_PIPELINE_STAGE_ALL_COMMANDS_BIT) == 0)
+        *destination_stage |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+      if ((b.dstAccessMask & (VK_ACCESS_TRANSFER_WRITE_BIT |
+                             VK_ACCESS_MEMORY_WRITE_BIT)) != 0) continue;
+      if (!copied) {
+        scratch->assign(barriers, barriers + count);
+        copied = true;
+      }
+      (*scratch)[index].dstAccessMask |= VK_ACCESS_TRANSFER_WRITE_BIT;
+    }
+    return copied ? scratch->data() : barriers;
+  }
+
+  const VkImageMemoryBarrier2* RepairBarrierScopes2(
+      VkDevice device, uint32_t count, const VkImageMemoryBarrier2* barriers,
+      std::vector<VkImageMemoryBarrier2>* scratch) {
+    if (!Enabled() || !barriers || !count || !scratch) return barriers;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto d = devices_.find(device);
+    if (d == devices_.end()) return barriers;
+    bool copied = false;
+    for (uint32_t index = 0; index < count; ++index) {
+      const auto& b = barriers[index];
+      if (!NeedsTransferScope(d->second, b)) continue;
+      const bool source_scoped =
+          (b.srcStageMask & VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) != 0;
+      const bool destination_scoped =
+          (b.dstStageMask & (VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT |
+                            VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT |
+                            VK_PIPELINE_STAGE_2_COPY_BIT)) != 0;
+      const bool destination_visible =
+          (b.dstAccessMask & (VK_ACCESS_2_TRANSFER_WRITE_BIT |
+                             VK_ACCESS_2_MEMORY_WRITE_BIT)) != 0;
+      if (source_scoped && destination_scoped && destination_visible) continue;
+      if (!copied) {
+        scratch->assign(barriers, barriers + count);
+        copied = true;
+      }
+      auto& repaired = (*scratch)[index];
+      repaired.srcStageMask |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+      if (!destination_scoped)
+        repaired.dstStageMask |= VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+      if (!destination_visible)
+        repaired.dstAccessMask |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    }
+    return copied ? scratch->data() : barriers;
   }
 
   void Reset(VkCommandBuffer command) {
@@ -245,6 +318,7 @@ class NativeAtlasLayouts {
     unsigned created = 0;
     VkCommandPool pool = VK_NULL_HANDLE;
     std::unordered_map<VkImage, uint64_t> pending;
+    std::unordered_map<VkImage, uint64_t> candidates;
     PFN_vkCreateCommandPool create_pool = nullptr;
     PFN_vkDestroyCommandPool destroy_pool = nullptr;
     PFN_vkAllocateCommandBuffers allocate = nullptr;
@@ -254,6 +328,24 @@ class NativeAtlasLayouts {
     PFN_vkCmdPipelineBarrier barrier = nullptr;
   };
 
+  template<class Barrier>
+  static bool NeedsTransferScope(const Device& device, const Barrier& barrier) {
+    if (device.candidates.find(barrier.image) == device.candidates.end() ||
+        barrier.pNext ||
+        barrier.oldLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
+        barrier.newLayout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+      return false;
+    const auto& range = barrier.subresourceRange;
+    return range.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
+        range.baseMipLevel == 0 &&
+        (range.levelCount == 1 || range.levelCount == VK_REMAINING_MIP_LEVELS) &&
+        range.baseArrayLayer == 0 &&
+        (range.layerCount == 1 ||
+         range.layerCount == VK_REMAINING_ARRAY_LAYERS) &&
+        barrier.srcQueueFamilyIndex == barrier.dstQueueFamilyIndex &&
+        (barrier.srcQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED ||
+         barrier.srcQueueFamilyIndex == device.family);
+  }
   static bool Contains(const std::vector<Use>& uses, const Use& use) {
     return std::any_of(uses.begin(), uses.end(), [&](const Use& u) {
       return u.image == use.image && u.generation == use.generation;

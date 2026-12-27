@@ -4633,6 +4633,9 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
     images = adjusted.data();
   }
   const auto device = HostDispatchForCommandBuffer(command).device;
+  std::vector<VkImageMemoryBarrier> scoped;
+  images = State().native_layouts.RepairBarrierScopes(
+      device, image_count, images, &src, &dst, &scoped);
   State().native_layouts.Record(device, command, image_count, images);
   State().etc2.CmdPipelineBarrier(device, command, src, dst, flags, memory_count,
                                   memory, buffer_count, buffers, image_count,
@@ -4661,9 +4664,21 @@ static void ForwardVrBarrier2(VkCommandBuffer command,
     info = &adjusted_info;
   }
   const auto device = HostDispatchForCommandBuffer(command).device;
-  if (info)
+  std::vector<VkImageMemoryBarrier2> scoped;
+  if (info) {
+    const auto* images = info->pImageMemoryBarriers;
+    if (info->pNext == nullptr) {
+      images = State().native_layouts.RepairBarrierScopes2(
+          device, info->imageMemoryBarrierCount, images, &scoped);
+    }
+    if (images != info->pImageMemoryBarriers) {
+      adjusted_info = *info;
+      adjusted_info.pImageMemoryBarriers = images;
+      info = &adjusted_info;
+    }
     State().native_layouts.Record(device, command, info->imageMemoryBarrierCount,
                                   info->pImageMemoryBarriers, !info->pNext);
+  }
   State().etc2.CmdPipelineBarrier2(device, command, info);
 }
 VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(VkCommandBuffer command,
