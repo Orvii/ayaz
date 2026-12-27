@@ -172,6 +172,12 @@
           "type": "archive",
           "url": "https://github.com/haasn/libplacebo/archive/refs/tags/v7.387.0.tar.gz",
           "sha256": "f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5"
+        },
+        {
+          "type": "archive",
+          "url": "https://github.com/KhronosGroup/Vulkan-Headers/archive/d277a0a3cda9c682708c93279f0c72cd6b0ae3f3.tar.gz",
+          "sha256": "cda011ecf44c32e281f11662933a02b42d5e1277243ebb2f1ebef8ee35876aae",
+          "dest": "3rdparty/Vulkan-Headers"
         }
       ]
     },
