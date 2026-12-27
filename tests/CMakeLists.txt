@@ -1145,6 +1145,7 @@ mocktail_apply_compile_options(input_pump_pacer_test)
 
 add_executable(nightcap_stall_report_test
   nightcap_stall_report_test.cc
+  nightcap_ioctl_detail_test.cc
 )
 target_link_libraries(nightcap_stall_report_test PRIVATE
   mocktail_window
@@ -1186,6 +1187,7 @@ mocktail_apply_compile_options(host_surface_commit_gate_test)
 
 add_executable(vulkan_present_progress_gate_test
   vulkan_present_progress_gate_test.cc
+  vulkan_present_nested_call_test.cc
   vulkan_hang_restart_test.cc
 )
 target_link_libraries(vulkan_present_progress_gate_test PRIVATE
@@ -1198,13 +1200,18 @@ mocktail_apply_compile_options(vulkan_present_progress_gate_test)
 add_executable(vulkan_text_overlay_compositor_test
   vulkan_text_overlay_compositor_test.cc
   vulkan_plain_present_registration_test.cc
+  vulkan_plain_submit_observer_test.cc
   overlay_present_handoff_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
+)
+target_include_directories(vulkan_text_overlay_compositor_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src
 )
 target_link_libraries(vulkan_text_overlay_compositor_test PRIVATE
   Mocktail::SdlVulkanWsi
   Mocktail::Libplacebo
   GTest::gtest_main
+  Threads::Threads
   ${CMAKE_DL_LIBS}
 )
 mocktail_apply_compile_options(vulkan_text_overlay_compositor_test)

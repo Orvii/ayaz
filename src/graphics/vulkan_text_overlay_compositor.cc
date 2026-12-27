@@ -645,7 +645,8 @@ struct VulkanTextOverlayCompositor::Impl {
   VkResult PresentPlain(DeviceState* device, const QueueState& queue,
                         std::mutex* queue_mutex,
                         const VkPresentInfoKHR* info,
-                        PFN_vkQueuePresentKHR fallback) {
+                        PFN_vkQueuePresentKHR fallback,
+                        PlainSubmitObserver observe_submit) {
     if (device->create_semaphore == nullptr || device->graphics_queue_count != 1 ||
         queue.family != device->graphics_queue_family || queue.index != 0 ||
         info->swapchainCount != 1 || info->pSwapchains == nullptr ||
@@ -679,7 +680,13 @@ struct VulkanTextOverlayCompositor::Impl {
         },
         [&](const VkSubmitInfo* bridge) {
           profile::TimedLock queue_lock(*queue_mutex, profile::Area::GraphicsLock);
-          return device->queue_submit(queue.queue, 1, bridge, VK_NULL_HANDLE);
+          // Begin the observation after locking: it identifies a raw driver
+          // submit, not time spent waiting for our queue mutex.
+          return observe_submit != nullptr
+                     ? observe_submit(device->queue_submit, queue.queue, 1,
+                                      bridge, VK_NULL_HANDLE)
+                     : device->queue_submit(queue.queue, 1, bridge,
+                                            VK_NULL_HANDLE);
         },
         [&](const VkPresentInfoKHR* host) {
           return CallFallback(queue_mutex, queue.queue, host, fallback);
@@ -1054,7 +1061,7 @@ VkResult VulkanTextOverlayCompositor::DeviceWaitIdle(
 
 VkResult VulkanTextOverlayCompositor::QueuePresent(
     VkQueue queue, const VkPresentInfoKHR* present_info,
-    PFN_vkQueuePresentKHR fallback) {
+    PFN_vkQueuePresentKHR fallback, PlainSubmitObserver observe_plain_submit) {
   if (fallback == nullptr) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -1092,7 +1099,7 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   profile::TimedLock overlay_lock(device->overlay_mutex, profile::Area::GraphicsLock);
   const auto plain = [&] {
     return impl_->PresentPlain(device, queue_state, shared_queue_mutex,
-                               present_info, fallback);
+                               present_info, fallback, observe_plain_submit);
   };
   if (!device->enabled || !overlay_callbacks_available) {
     return plain();

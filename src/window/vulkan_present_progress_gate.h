@@ -36,6 +36,12 @@ struct VulkanPresentStallReport {
   uint64_t oldest_active_call_sequence = 0;
   uint64_t oldest_active_call_thread_id = 0;
   uint64_t oldest_active_call_elapsed_ns = 0;
+  // Most recently entered active call on the known render thread. Its age
+  // may be below the stall threshold; primary/secondary keep their meaning.
+  const char* latest_render_call_name = nullptr;
+  uint64_t latest_render_call_sequence = 0;
+  uint64_t latest_render_call_thread_id = 0;
+  uint64_t latest_render_call_elapsed_ns = 0;
 };
 
 // Transfers host-present progress from the Vulkan render thread to the SDL
@@ -294,6 +300,10 @@ class VulkanPresentProgressGate final {
     uint64_t oldest_active_call_sequence = 0;
     uint64_t oldest_active_call_thread_id = 0;
     uint64_t oldest_active_call_started_ns = now_ticks_ns;
+    const CallSlot* latest_render_call_slot = nullptr;
+    const char* latest_render_call_name = nullptr;
+    uint64_t latest_render_call_sequence = 0;
+    uint64_t latest_render_call_started_ns = 0;
     if (stalled_host_present && !blocked_host_present) {
       oldest_active_call_name = "vkQueuePresentKHR(host)";
       oldest_active_call_sequence = host_present_count;
@@ -324,6 +334,22 @@ class VulkanPresentProgressGate final {
         oldest_active_call_sequence = sequence;
         oldest_active_call_thread_id = candidate_thread_id;
         oldest_active_call_started_ns = started_ns;
+      }
+      // A nested raw submit can be younger than the outer adapter stall.
+      // Record the active render call independently of the primary's age.
+      if (render_thread_id != 0 && candidate_thread_id == render_thread_id &&
+          slot.sequence.load(std::memory_order_acquire) == sequence &&
+          candidate_lifecycle_epoch == lifecycle_epoch &&
+          candidate_name != nullptr && started_ns >= last_progress_ns &&
+          now_ticks_ns >= started_ns &&
+          (latest_render_call_sequence == 0 ||
+           started_ns > latest_render_call_started_ns ||
+           (started_ns == latest_render_call_started_ns &&
+            sequence > latest_render_call_sequence))) {
+        latest_render_call_slot = &slot;
+        latest_render_call_name = candidate_name;
+        latest_render_call_sequence = sequence;
+        latest_render_call_started_ns = started_ns;
       }
       if (blocked_host_present ||
           slot.sequence.load(std::memory_order_acquire) != sequence ||
@@ -440,6 +466,22 @@ class VulkanPresentProgressGate final {
       if (!call_still_active) {
         return false;
       }
+    }
+    // A nested call may finish or its slot may be reused during sampling.
+    // Publish its captured fields only while that exact record still exists.
+    // Losing this supplementary detail must not consume or suppress a stall.
+    if (latest_render_call_slot != nullptr &&
+        latest_render_call_slot->sequence.load(std::memory_order_acquire) ==
+            latest_render_call_sequence &&
+        latest_render_call_slot->lifecycle_epoch.load(
+            std::memory_order_relaxed) == lifecycle_epoch &&
+        latest_render_call_slot->sequence.load(std::memory_order_acquire) ==
+            latest_render_call_sequence) {
+      report->latest_render_call_name = latest_render_call_name;
+      report->latest_render_call_sequence = latest_render_call_sequence;
+      report->latest_render_call_thread_id = render_thread_id;
+      report->latest_render_call_elapsed_ns =
+          now_ticks_ns - latest_render_call_started_ns;
     }
     if (!deduplicate) {
       return true;

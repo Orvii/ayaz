@@ -2601,7 +2601,9 @@ void LogVulkanPresentStall(const VulkanPresentStallReport& report,
       "primary_id=%llu primary_tid=%llu last_snapshot=%s last_call=%s "
       "last_id=%llu last_tid=%llu last_result=%d last_duration=%llu ms "
       "completed_ago=%llu ms secondary_call=%s secondary_id=%llu "
-       "secondary_tid=%llu secondary_for=%llu ms source=%s\n",
+       "secondary_tid=%llu secondary_for=%llu ms render_active_call=%s "
+       "render_active_id=%llu render_active_tid=%llu render_active_for=%llu ms "
+       "source=%s\n",
       stage, static_cast<unsigned long long>(report.elapsed_ns / 1000000ULL),
       static_cast<unsigned long long>(report.frame_count),
       static_cast<unsigned long long>(report.host_present_count),
@@ -2623,6 +2625,12 @@ void LogVulkanPresentStall(const VulkanPresentStallReport& report,
        static_cast<unsigned long long>(report.oldest_active_call_sequence),
        static_cast<unsigned long long>(report.oldest_active_call_thread_id),
        static_cast<unsigned long long>(report.oldest_active_call_elapsed_ns /
+                                       1000000ULL),
+       report.latest_render_call_name != nullptr
+           ? report.latest_render_call_name : "none",
+       static_cast<unsigned long long>(report.latest_render_call_sequence),
+       static_cast<unsigned long long>(report.latest_render_call_thread_id),
+       static_cast<unsigned long long>(report.latest_render_call_elapsed_ns /
                                        1000000ULL),
        source);
 }

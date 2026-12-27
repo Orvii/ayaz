@@ -1,5 +1,7 @@
 #include "window/nightcap_stall_report.h"
 
+#include "window/nightcap_ioctl_detail.h"
+
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/syscall.h>
@@ -204,6 +206,9 @@ void DescribeThread(int memory, const std::vector<Module>& modules,
   const uint64_t sp = values[values.size() - 2];
 
   std::string stack = number < 0 ? "blocked" : SyscallName(number);
+  // Keep the request in the stack key so grouped threads retain it too.
+  // The request is already parsed; never read the ioctl argument pointer.
+  if (number == SYS_ioctl) stack += detail::NightcapIoctlRequest(values);
   const std::string wait = FirstLine(task + "/wchan");
   if (!wait.empty() && wait != "0") stack += " (" + wait + ")";
   if (const Module* module = FindModule(modules, pc)) {

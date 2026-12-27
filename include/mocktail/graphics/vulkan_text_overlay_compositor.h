@@ -62,9 +62,16 @@ class VulkanTextOverlayCompositor final {
   void WithQueue(VkQueue queue, const std::function<void()>& work);
   VkResult DeviceWaitIdle(VkDevice device, PFN_vkDeviceWaitIdle fallback);
 
+  // The observer runs under the existing compositor and queue locks. It must
+  // call the supplied raw function without dispatch lookup or adapter reentry.
+  using PlainSubmitObserver = VkResult (*)(
+      PFN_vkQueueSubmit raw_submit, VkQueue queue, std::uint32_t submit_count,
+      const VkSubmitInfo* submits, VkFence fence);
+
   // After wait collapse, fallback receives only compositor-owned semaphores.
   VkResult QueuePresent(VkQueue queue, const VkPresentInfoKHR* present_info,
-                        PFN_vkQueuePresentKHR fallback);
+                        PFN_vkQueuePresentKHR fallback,
+                        PlainSubmitObserver observe_plain_submit = nullptr);
 
  private:
   template <typename Fn, typename... Args>

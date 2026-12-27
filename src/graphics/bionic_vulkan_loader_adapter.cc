@@ -1478,6 +1478,17 @@ class VulkanCallObservation final {
   VkResult result_ = VK_ERROR_UNKNOWN;
 };
 
+VkResult ObservedPlainQueueSubmit(PFN_vkQueueSubmit raw_submit, VkQueue queue,
+                                 std::uint32_t submit_count,
+                                 const VkSubmitInfo* submits, VkFence fence) {
+  VulkanCallObservation observation("vkQueueSubmit(plain-present)");
+  const VkResult result = raw_submit(queue, submit_count, submits, fence);
+  // The compositor holds its locks here. The outer present records device
+  // loss after those locks are released; do not look up dispatch or a device.
+  observation.SetResult(result);
+  return result;
+}
+
 VkResult WaitForSemaphoresObserved(const char* call_name,
                                    PFN_vkWaitSemaphores host_wait,
                                    VkDevice device,
@@ -4067,7 +4078,7 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
           present_info && present_info->swapchainCount > 0
           ? mocktail::telemetry::Clock() : 0;
   const VkResult result = state.text_overlay.QueuePresent(
-      queue, present_info, ObservedHostQueuePresent);
+      queue, present_info, ObservedHostQueuePresent, ObservedPlainQueueSubmit);
   if (telemetry_start)
     mocktail::telemetry::RecordPresent(
         telemetry, telemetry_start,
