@@ -86,14 +86,15 @@
 
 ## Maintain the changelog
 
-- Add a user-facing entry to [CHANGELOG.md](CHANGELOG.md) under `Unreleased` in
-  the same PR for notable changes users will notice, including fixes, defaults,
-  install or update behavior, compatibility, and verified performance changes.
+- Every PR must update [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
+  Record the actual change, including fixes, defaults, install or update behavior,
+  compatibility, and verified performance changes.
 - Use [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) categories:
   `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, and `Security`.
-  Describe the user impact in plain English, not the implementation or commit list.
-- Exempt internal-only refactors, tests, tooling, and editorial or contributor-only
-  docs if they have no user-facing effect. Explain every exemption in the PR.
+  Describe the impact in plain English, not the implementation or commit list.
+- For internal-only refactors, tests, tooling, or contributor documentation,
+  add a concise entry describing the contributor or maintenance impact without
+  implying a user-facing change. These PRs are not exempt.
 - Preserve released entries and links. Do not rewrite historical releases or
   backfill past changes as part of unrelated work.
 
@@ -101,7 +102,7 @@
 
 - Write public artifacts in plain English. Use English Conventional Commits when
   authorized to commit. Keep PRs small; include scope, issues, checks, risks,
-  the changelog decision, and relevant upstream attribution.
+  the changelog entry, and relevant upstream attribution.
 - Require one independent reviewer for substantive changes and two for critical
   architecture or security changes. Minor documentation and typo fixes may be
   self-merged by authorized maintainers; urgent exceptions require follow-up
@@ -117,7 +118,7 @@
 
 - [ ] Confirm scope, ownership, applicable guides, and linked issues.
 - [ ] Inspect the final diff for unintended edits, secrets, and generated files.
-- [ ] Update affected documentation and add a changelog entry or explain the exemption.
+- [ ] Update affected documentation and add an Unreleased changelog entry.
 - [ ] Rerun applicable checks and report failures, skips, evidence, and limits.
 - [ ] Verify performance claims with reproducible comparisons where applicable.
 - [ ] Update trackers when authorized; identify any pending review or release gates.

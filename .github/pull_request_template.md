@@ -14,7 +14,7 @@
 
 - [ ] Scope is focused and related issues are referenced where applicable.
 - [ ] Applicable checks ran after the last edit, or gaps are explained above. Existing tests were not changed without explicit reviewer approval.
-- [ ] Changelog decision: added a user-facing entry under `Unreleased` in `CHANGELOG.md`, or explained the exemption below.
+- [ ] Added an entry under `Unreleased` in `CHANGELOG.md` (required for every PR, including internal and documentation changes).
 - [ ] Preserved applicable upstream attribution, licenses, notices, and merge ancestry; identified any review gates or risks above.
 
-**Changelog entry or exemption reason (required):**
+**Changelog entry (required):**
