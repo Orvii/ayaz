@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -208,7 +207,6 @@ struct VulkanTextOverlayCompositor::Impl {
   };
 
   std::mutex mutex;
-  std::atomic<bool> has_active_overlay{false};
   std::vector<std::unique_ptr<DeviceState>> devices;
   OverlayMayPresentFn overlay_may_present =
       reinterpret_cast<OverlayMayPresentFn>(
@@ -577,14 +575,6 @@ struct VulkanTextOverlayCompositor::Impl {
     return &device->queue_mutex;
   }
 
-  bool OverlayInactive() const {
-    return !has_active_overlay.load(std::memory_order_acquire);
-  }
-
-  void SetOverlayActive(bool active) {
-    has_active_overlay.store(active, std::memory_order_release);
-  }
-
   std::mutex* LookupSharedQueueMutex(VkQueue queue) {
     QueueState* queue_state = nullptr;
     DeviceState* device = FindQueue(queue, &queue_state);
@@ -593,9 +583,9 @@ struct VulkanTextOverlayCompositor::Impl {
 
   template <typename Fn>
   VkResult CallWithSharedQueueIfNeeded(VkQueue queue, Fn&& fn) {
-    if (OverlayInactive()) {
-      return fn();
-    }
+    // Import lifetime, not text visibility, determines queue sharing.
+    // A call that bypasses the lock while hidden can still overlap a
+    // libplacebo submit or a later visibility transition.
     std::mutex* shared_queue_mutex = nullptr;
     {
       profile::TimedLock lock(mutex, profile::Area::GraphicsLock);
@@ -959,9 +949,6 @@ VkResult VulkanTextOverlayCompositor::DeviceWaitIdle(
   if (impl_ == nullptr || device == VK_NULL_HANDLE) {
     return fallback(device);
   }
-  if (impl_->OverlayInactive()) {
-    return fallback(device);
-  }
   std::mutex* shared_queue_mutex = nullptr;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -986,19 +973,14 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   if (impl_ == nullptr || queue == VK_NULL_HANDLE || present_info == nullptr) {
     return fallback(queue, present_info);
   }
-  // No compositor work has consumed the application's wait semaphores yet,
-  // so an inactive overlay forwards the original present without touching the
-  // registry or the imported queue lock. libplacebo only shares VkQueue while
-  // an overlay is actually compositing.
+  // Hidden text skips drawing, not external synchronization of the
+  // imported queue. Forward the original present and its original waits.
   if (impl_->overlay_may_present != nullptr &&
       !impl_->overlay_may_present()) {
-    impl_->SetOverlayActive(false);
-    return fallback(queue, present_info);
+    return impl_->CallWithSharedQueueIfNeeded(
+        queue, [&] { return fallback(queue, present_info); });
   }
   profile::Scope overlay(profile::Area::Overlay);
-  if (impl_->overlay_may_present != nullptr) {
-    impl_->SetOverlayActive(true);
-  }
 
   Impl::DeviceState* device = nullptr;
   Impl::QueueState queue_state{};
@@ -1088,7 +1070,6 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
     return impl_->CallFallback(shared_queue_mutex, queue, present_info,
                                fallback);
   }
-  impl_->SetOverlayActive(true);
 
   std::vector<VkSemaphore> bridge_semaphores;
   bridge_semaphores.reserve(work_items.size());
