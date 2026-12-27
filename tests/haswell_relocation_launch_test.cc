@@ -1,4 +1,5 @@
 #include "runtime/graphics_launch_policy.h"
+#include "mocktail/graphics/present_mode_policy.h"
 
 #include <gtest/gtest.h>
 #include <sys/wait.h>
@@ -60,6 +61,38 @@ TEST(HaswellRelocationLaunchTest, OnlySingleHaswellDefaultsToFreshSurface) {
       const char* value = std::getenv("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE");
       std::_Exit(detect == Haswell ? (value && std::string(value) == "0" ? 0 : 3)
                                   : (value == nullptr ? 0 : 4));
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+  }
+}
+
+TEST(HaswellRelocationLaunchTest, HaswellAutoFifoMatchesDriverPolicy) {
+  for (const char* mode : {"auto", "mailbox"}) {
+    const pid_t child = fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+      setenv("VK_DRIVER_FILES", "/nonexistent/test-icd.json", 1);
+      setenv("MOCKTAIL_GRAPHICS_BACKEND", "direct-vulkan", 1);
+      setenv("MOCKTAIL_VR_ENABLED", "0", 1);
+      setenv("MOCKTAIL_PRESENT_MODE", mode, 1);
+      unsetenv("MESA_VK_WSI_PRESENT_MODE");
+      ProcessEnvironment environment;
+      auto config = RuntimeConfig::FromEnvironment(environment);
+      if (!ApplyGraphicsLaunchPolicy(&config, nullptr, nullptr, Haswell, nullptr)) {
+        std::_Exit(2);
+      }
+      const bool automatic = std::string(mode) == "auto";
+      const auto policy = graphics::CachedPresentModePolicy();
+      const char* mesa = std::getenv("MESA_VK_WSI_PRESENT_MODE");
+      const auto host = graphics::FilterPresentModes(policy,
+          {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_FIFO_KHR});
+      const auto count = graphics::PreferSwapchainMinImageCount(policy, 3, 3, 0);
+      const auto expected = automatic ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+      std::_Exit((host.size() == 1 && host.front() == expected && count == 3 &&
+          (automatic ? (mesa && std::string(mesa) == "fifo") : mesa == nullptr)) ? 0 : 3);
     }
     int status = 0;
     ASSERT_EQ(waitpid(child, &status, 0), child);

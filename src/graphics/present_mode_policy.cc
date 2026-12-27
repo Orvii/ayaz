@@ -24,11 +24,16 @@ PresentModePolicy CachedPresentModePolicy() {
     // so the VR limit only applies while VR is actually active.
     const std::string_view vr = EnvironmentOr("MOCKTAIL_VR_ENABLED", "0");
     const bool vr_enabled = vr == "1" || vr == "true" || vr == "on";
+    const auto mode = EnvironmentOr("MOCKTAIL_PRESENT_MODE", "auto");
+    if (!vr_enabled && mode == "auto" &&
+        EnvironmentOr("MOCKTAIL_VULKAN_HASWELL_FIFO", "0") == "1") {
+      return PresentModePolicy::kFifo;
+    }
     return ResolvePresentModePolicy(
         EnvironmentOr("MOCKTAIL_VSYNC", "auto"),
         vr_enabled ? EnvironmentOr("MOCKTAIL_VR_FRAME_RATE_LIMIT", "unlimited")
                    : EnvironmentOr("MOCKTAIL_FRAME_RATE_LIMIT", "-1"),
-        EnvironmentOr("MOCKTAIL_PRESENT_MODE", "auto"));
+        mode);
   }();
   return policy;
 }

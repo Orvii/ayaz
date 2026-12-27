@@ -904,8 +904,9 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
       });
   // The shared host surface is a workaround for other drivers, not a
   // requirement on a single Haswell GPU. Let normal surface retirement run.
-  if (haswell && gpus.size() == 1 && gpus.front().kernel_driver == "i915" &&
-      !config.vr_enabled() &&
+  const bool single_haswell = haswell && gpus.size() == 1 &&
+      gpus.front().kernel_driver == "i915" && !config.vr_enabled();
+  if (single_haswell &&
       !SetDefault("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE", "0", error)) {
     return false;
   }
@@ -932,6 +933,13 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
                                        detect_gpus);
     }
   }
+  // Keep the adapter's auto mode and Mesa's override consistent. Explicit
+  // present-mode selections remain available for a controlled comparison.
+  const bool haswell_fifo = single_haswell && config.present_mode() == "auto" &&
+                            !EnvSet("MESA_VK_WSI_PRESENT_MODE");
+  if (!SetValue("MOCKTAIL_VULKAN_HASWELL_FIFO", haswell_fifo ? "1" : "0", error)) {
+    return false;
+  }
   const bool intel =
       icd.vendor == kPciVendorIntel ||
       (icd.vendor == 0 &&
@@ -948,7 +956,8 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
           SetDefault("ANV_SYS_MEM_LIMIT", AnvSysMemLimitPercent(), error)) &&
          (config.present_mode() != "auto" ||
           SetDefault("MESA_VK_WSI_PRESENT_MODE",
-                     UnthrottledPresentation(config) ? "immediate" : "mailbox",
+                     haswell_fifo ? "fifo" :
+                         (UnthrottledPresentation(config) ? "immediate" : "mailbox"),
                      error)) &&
          // Move GEM_EXECBUFFER2 off the application thread onto Mesa's submit
          // worker so the render thread is not stuck in i915 ioctl.
