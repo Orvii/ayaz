@@ -2983,7 +2983,7 @@ vkDestroyDevice(VkDevice device, const VkAllocationCallbacks* allocator) {
     // its session and swapchain resources first.
     vr_note_device_destroyed(device);
   }
-  State().text_overlay.DestroyDevice(device);
+  ObserveDeviceResult(device, State().text_overlay.DestroyDevice(device));
   State().native_layouts.DestroyDevice(device);
   auto device_record = TakeDeviceRecord(device);
   if (State().etc2.EncoderBuilding(device)) {
@@ -3285,7 +3285,7 @@ vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
       VkDevice, VkSwapchainKHR, const VkSwapchainCreateInfoKHR*,
       const VkImage*, unsigned)>("mocktail_vr_desktop_swapchain");
   if (record) record(device, swapchain, nullptr, nullptr, 0);
-  State().text_overlay.DestroySwapchain(device, swapchain);
+  ObserveDeviceResult(device, State().text_overlay.DestroySwapchain(device, swapchain));
   const mocktail::graphics::HeldSwapchain now =
       Retirement().Destroyed(device, swapchain, allocator);
   if (!now) {

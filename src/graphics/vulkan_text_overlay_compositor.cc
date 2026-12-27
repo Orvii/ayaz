@@ -280,17 +280,19 @@ struct VulkanTextOverlayCompositor::Impl {
     return overlay_query != nullptr && overlay_copy != nullptr;
   }
 
-  void FinishDevice(DeviceState* device) {
-    if (device == nullptr) {
-      return;
-    }
+  VkResult FinishDevice(DeviceState* device) {
+    if (device == nullptr) return VK_SUCCESS;
     if (device->vulkan != nullptr) {
       (void)pl_gpu_finish(device->vulkan->gpu);
     }
-    if (device->device_wait_idle != nullptr) {
-      std::lock_guard<std::mutex> queue_lock(device->queue_mutex);
-      (void)device->device_wait_idle(device->device);
+    if (device->device_wait_idle == nullptr) return VK_SUCCESS;
+    std::lock_guard<std::mutex> queue_lock(device->queue_mutex);
+    const VkResult result = device->device_wait_idle(device->device);
+    if (result != VK_SUCCESS) {
+      std::fprintf(stderr, "  [vulkan-overlay] teardown vkDeviceWaitIdle returned %d\n",
+                   static_cast<int>(result));
     }
+    return result;
   }
 
   bool WrapSwapchainImages(DeviceState* device, SwapchainState* swapchain) {
@@ -353,14 +355,10 @@ struct VulkanTextOverlayCompositor::Impl {
     }
   }
 
-  void DestroySwapchainResources(DeviceState* device, SwapchainState* swapchain,
-                                 bool wait_for_idle) {
-    if (device == nullptr || swapchain == nullptr) {
-      return;
-    }
-    if (wait_for_idle) {
-      FinishDevice(device);
-    }
+  VkResult DestroySwapchainResources(DeviceState* device, SwapchainState* swapchain,
+                                     bool wait_for_idle) {
+    if (device == nullptr || swapchain == nullptr) return VK_SUCCESS;
+    const VkResult result = wait_for_idle ? FinishDevice(device) : VK_SUCCESS;
     for (ImageState& image : swapchain->images) {
       DestroyImage(device, &image);
       // This semaphore can predate a failed attempt to wrap the texture.
@@ -373,13 +371,12 @@ struct VulkanTextOverlayCompositor::Impl {
     }
     swapchain->images.clear();
     swapchain->wrapped = false;
+    return result;
   }
 
-  void DestroyDeviceResources(DeviceState* device) {
-    if (device == nullptr) {
-      return;
-    }
-    FinishDevice(device);
+  VkResult DestroyDeviceResources(DeviceState* device) {
+    if (device == nullptr) return VK_SUCCESS;
+    const VkResult result = FinishDevice(device);
     for (const auto& swapchain : device->swapchains) {
       DestroySwapchainResources(device, swapchain.get(), false);
     }
@@ -398,6 +395,7 @@ struct VulkanTextOverlayCompositor::Impl {
     if (device->log != nullptr) {
       pl_log_destroy(&device->log);
     }
+    return result;
   }
 
   bool EnsureSource(DeviceState* device, DeviceState::Layer* layer,
@@ -824,22 +822,20 @@ bool VulkanTextOverlayCompositor::RegisterDevice(
   return true;
 }
 
-void VulkanTextOverlayCompositor::DestroyDevice(VkDevice device) {
-  if (impl_ == nullptr || device == VK_NULL_HANDLE) {
-    return;
-  }
+VkResult VulkanTextOverlayCompositor::DestroyDevice(VkDevice device) {
+  if (impl_ == nullptr || device == VK_NULL_HANDLE) return VK_SUCCESS;
   std::lock_guard<std::mutex> lock(impl_->mutex);
   const auto iterator = std::find_if(
       impl_->devices.begin(), impl_->devices.end(),
       [device](const auto& candidate) { return candidate->device == device; });
-  if (iterator == impl_->devices.end()) {
-    return;
-  }
+  if (iterator == impl_->devices.end()) return VK_SUCCESS;
+  VkResult result;
   {
     std::lock_guard<std::mutex> overlay_lock((*iterator)->overlay_mutex);
-    impl_->DestroyDeviceResources(iterator->get());
+    result = impl_->DestroyDeviceResources(iterator->get());
   }
   impl_->devices.erase(iterator);
+  return result;
 }
 
 bool VulkanTextOverlayCompositor::RegisterQueue(VkDevice device, VkQueue queue,
@@ -920,16 +916,16 @@ bool VulkanTextOverlayCompositor::RegisterSwapchain(
   return true;
 }
 
-void VulkanTextOverlayCompositor::DestroySwapchain(VkDevice device,
+VkResult VulkanTextOverlayCompositor::DestroySwapchain(VkDevice device,
                                                    VkSwapchainKHR swapchain) {
   if (impl_ == nullptr || device == VK_NULL_HANDLE ||
       swapchain == VK_NULL_HANDLE) {
-    return;
+    return VK_SUCCESS;
   }
   std::lock_guard<std::mutex> lock(impl_->mutex);
   Impl::DeviceState* state = impl_->FindDevice(device);
   if (state == nullptr) {
-    return;
+    return VK_SUCCESS;
   }
   std::lock_guard<std::mutex> overlay_lock(state->overlay_mutex);
   const auto iterator =
@@ -938,10 +934,11 @@ void VulkanTextOverlayCompositor::DestroySwapchain(VkDevice device,
                      return candidate->swapchain == swapchain;
                    });
   if (iterator == state->swapchains.end()) {
-    return;
+    return VK_SUCCESS;
   }
-  impl_->DestroySwapchainResources(state, iterator->get(), true);
+  const VkResult result = impl_->DestroySwapchainResources(state, iterator->get(), true);
   state->swapchains.erase(iterator);
+  return result;
 }
 
 // Calls the host's queue function, under the queue lock when the overlay
