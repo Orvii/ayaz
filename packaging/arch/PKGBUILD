@@ -41,6 +41,7 @@ makedepends=(
   'lld'
   'meson'
   'ninja'
+  'patch'
   'pkgconf'
   'python-jinja'
 )

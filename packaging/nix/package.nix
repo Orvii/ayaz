@@ -11,6 +11,7 @@
   vulkan-headers,
   makeWrapper,
   meson,
+  gnupatch,
   python3,
   shaderc,
 
@@ -92,6 +93,7 @@ stdenv.mkDerivation (finalAttrs: {
     vulkan-headers
     makeWrapper
     meson
+    gnupatch
     (python3.withPackages (ps: [ ps.jinja2 ]))
   ];
 

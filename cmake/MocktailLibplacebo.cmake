@@ -6,31 +6,42 @@ set(MOCKTAIL_LIBPLACEBO_SHA256
     "f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5")
 set(MOCKTAIL_LIBPLACEBO_ARCHIVE "" CACHE FILEPATH
     "Offline libplacebo source archive (must match the pinned SHA256)")
+option(MOCKTAIL_LIBPLACEBO_USE_PATCHED_SYSTEM
+  "Use a system libplacebo 7.387.0 known to include upstream 3e24c508" OFF)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBPLACEBO QUIET IMPORTED_TARGET GLOBAL
   "libplacebo=${MOCKTAIL_LIBPLACEBO_VERSION}")
 
-if(LIBPLACEBO_FOUND AND NOT MOCKTAIL_LIBPLACEBO_ARCHIVE)
+if(MOCKTAIL_LIBPLACEBO_USE_PATCHED_SYSTEM)
+  if(NOT LIBPLACEBO_FOUND OR MOCKTAIL_LIBPLACEBO_ARCHIVE)
+    message(FATAL_ERROR "Patched system libplacebo requires the exact release and no archive override")
+  endif()
   add_library(Mocktail::Libplacebo INTERFACE IMPORTED GLOBAL)
   target_link_libraries(Mocktail::Libplacebo INTERFACE PkgConfig::LIBPLACEBO)
-  message(STATUS "libplacebo: pinned system release ${LIBPLACEBO_VERSION}")
+  message(STATUS "libplacebo: packager-verified patched system release ${LIBPLACEBO_VERSION}")
   return()
 endif()
 
-# Do not modify the host's packages. Use a private build when the exact
-# release is unavailable; package builders may provide the same archive.
+# The release has an upstream-confirmed invalid legacy Vulkan barrier path.
+# Build the exact release with the backport even if an unverified system
+# library has the same version. Do not modify the host's packages.
 if(CMAKE_CROSSCOMPILING)
-  message(FATAL_ERROR "Provide libplacebo ${MOCKTAIL_LIBPLACEBO_VERSION} in the cross sysroot")
+  message(FATAL_ERROR "Provide patched libplacebo ${MOCKTAIL_LIBPLACEBO_VERSION} in the cross sysroot and set MOCKTAIL_LIBPLACEBO_USE_PATCHED_SYSTEM=ON")
 endif()
 include(ExternalProject)
 find_program(MOCKTAIL_MESON_EXECUTABLE meson REQUIRED)
+find_program(MOCKTAIL_PATCH_EXECUTABLE patch REQUIRED)
 pkg_check_modules(MOCKTAIL_LIBPLACEBO_SHADERC REQUIRED shaderc)
 pkg_check_modules(MOCKTAIL_LIBPLACEBO_VULKAN REQUIRED vulkan)
 
 file(READ "${PROJECT_SOURCE_DIR}/config/upstream_dependencies.json" _upstream)
 string(JSON _headers_commit GET "${_upstream}" dependencies Vulkan-Headers commit)
 string(SUBSTRING "${_headers_commit}" 0 12 _headers_revision)
-set(_root "${CMAKE_BINARY_DIR}/_deps/libplacebo-${MOCKTAIL_LIBPLACEBO_VERSION}-${_headers_revision}")
+set(_patch "${PROJECT_SOURCE_DIR}/third_party/patches/libplacebo-legacy-stage-mask.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_patch}")
+file(SHA256 "${_patch}" _patch_hash)
+string(SUBSTRING "${_patch_hash}" 0 12 _patch_revision)
+set(_root "${CMAKE_BINARY_DIR}/_deps/libplacebo-${MOCKTAIL_LIBPLACEBO_VERSION}-${_headers_revision}-${_patch_revision}")
 set(_prefix "${_root}/install")
 set(_archive_name "libplacebo-${MOCKTAIL_LIBPLACEBO_VERSION}.tar.gz")
 set(_archive "${MOCKTAIL_LIBPLACEBO_ARCHIVE}")
@@ -61,6 +72,9 @@ ExternalProject_Add(mocktail_libplacebo_build
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
     "${PROJECT_SOURCE_DIR}/third_party/Vulkan-Headers/registry"
     "<SOURCE_DIR>/3rdparty/Vulkan-Headers/registry"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=<SOURCE_DIR>"
+    "-DPATCH_FILE=${_patch}" "-DPATCH_EXECUTABLE=${MOCKTAIL_PATCH_EXECUTABLE}"
+    -P "${PROJECT_SOURCE_DIR}/cmake/ApplyLibplaceboPatch.cmake"
   CONFIGURE_COMMAND "${CMAKE_COMMAND}" -E env
     "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
     "${MOCKTAIL_MESON_EXECUTABLE}" setup
@@ -94,5 +108,7 @@ install(FILES "${SOURCE_DIR}/LICENSE"
 install(FILES "${_source_archive}"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/mocktail/sources"
   RENAME "${_archive_name}")
+install(FILES "${_patch}"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/mocktail/sources")
 set(MOCKTAIL_LIBPLACEBO_PRIVATE TRUE)
-message(STATUS "libplacebo: private pinned source release ${MOCKTAIL_LIBPLACEBO_VERSION}")
+message(STATUS "libplacebo: private patched release ${MOCKTAIL_LIBPLACEBO_VERSION}")
