@@ -8,6 +8,7 @@ Release notes on GitHub are taken from the matching section here.
 ### Changed
 
 - Reject duplicate JSON keys in offline frame-trial manifests and traces.
+- Include the bounded host allocator regression suite in CI without requiring jemalloc.
 - Contributor and agent guidance is centralized, and every pull request must include a changelog entry.
 
 ### Fixed
