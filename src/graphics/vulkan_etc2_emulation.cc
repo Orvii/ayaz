@@ -1274,6 +1274,40 @@ bool SplitForStaging(const ImageRecord& record, std::uint32_t count,
   return true;
 }
 
+// Validate the application's subresources before shifting host mip indices
+// or computing the dimensions of kept ETC2 blocks.
+bool ValidCopySubresource(const ImageRecord& record,
+                          const VkImageSubresourceLayers& sub) {
+  return sub.mipLevel < 32 &&
+         (record.mip_levels == 0 || sub.mipLevel < record.mip_levels) &&
+         sub.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
+         sub.layerCount != 0 &&
+         (record.array_layers == 0 ||
+          (sub.baseArrayLayer < record.array_layers &&
+           (sub.layerCount == VK_REMAINING_ARRAY_LAYERS ||
+            sub.layerCount <= record.array_layers - sub.baseArrayLayer)));
+}
+
+// Readbacks access the native host mip, not its rounded ETC2 block grid.
+template <typename Region>
+bool ValidReadbackRegion(const ImageRecord& record, const Region& region) {
+  if (!ValidCopySubresource(record, region.imageSubresource) ||
+      (region.imageSubresource.layerCount == VK_REMAINING_ARRAY_LAYERS &&
+       record.array_layers == 0) ||
+      region.imageOffset.z != 0 || region.imageExtent.depth != 1) {
+    return false;
+  }
+  const auto axis = [mip = region.imageSubresource.mipLevel](
+                        std::uint32_t base, std::int32_t offset,
+                        std::uint32_t extent) {
+    return base != 0 && offset >= 0 && extent != 0 &&
+           VkDeviceSize{static_cast<std::uint32_t>(offset)} + extent <=
+               std::max<std::uint32_t>(1, base >> mip);
+  };
+  return axis(record.width, region.imageOffset.x, region.imageExtent.width) &&
+         axis(record.height, region.imageOffset.y, region.imageExtent.height);
+}
+
 // The driver sees uncompressed texels, not the application's block grid.
 template <typename Region>
 bool ValidUploadRegion(const ImageRecord& record, const Region& region) {
@@ -3780,11 +3814,12 @@ struct VulkanEtc2Emulation::State {
     std::lock_guard<std::mutex> lock(mutex);
     const auto image = images.find(source);
     const auto buffer = buffer_sizes.find(destination);
-    if (image == images.end() || image->second.device != device ||
-        buffer == buffer_sizes.end() || buffer->second.device != device) {
+    if (image == images.end() || image->second.device != device) {
       return true;
     }
-    if (count != 0 && regions == nullptr) return false;
+    if (count == 0 || regions == nullptr) return false;
+    const bool buffer_known =
+        buffer != buffer_sizes.end() && buffer->second.device == device;
     const auto& record = image->second;
     const VkDeviceSize block = record.transcoded ? 4 : 1;
     const VkDeviceSize bytes = record.transcoded
@@ -3792,9 +3827,14 @@ struct VulkanEtc2Emulation::State {
         : EtcDecodedTexelBytes(record.format.etc_format);
     for (std::uint32_t index = 0; index < count; ++index) {
       const auto& region = regions[index];
+      if (!ValidReadbackRegion(record, region)) return false;
+      if (!buffer_known) continue;
+      const auto& sub = region.imageSubresource;
+      const auto layers = sub.layerCount == VK_REMAINING_ARRAY_LAYERS
+          ? record.array_layers - sub.baseArrayLayer : sub.layerCount;
       VkDeviceSize span = 0;
       if (!detail::HostImageCopySpan(
-              region.imageExtent, region.imageSubresource.layerCount,
+              region.imageExtent, layers,
               region.bufferRowLength, region.bufferImageHeight, block, bytes,
               &span) ||
           region.bufferOffset > buffer->second.size ||
@@ -5912,8 +5952,22 @@ bool VulkanEtc2Emulation::State::RedirectImageCopy(
   const bool source_found = LookupImage(dev, source, &source_record);
   const bool destination_found =
       LookupImage(dev, destination, &destination_record);
-  if (regions == nullptr || (!source_found && !destination_found)) {
+  if (!source_found && !destination_found) {
     return false;
+  }
+  if (regions == nullptr || count == 0 ||
+      std::any_of(regions, regions + count, [&](const VkImageCopy& region) {
+        return (source_found &&
+                !ValidCopySubresource(source_record, region.srcSubresource)) ||
+               (destination_found &&
+                !ValidCopySubresource(destination_record, region.dstSubresource)) ||
+               (source_found && destination_found &&
+                (region.srcOffset.z != 0 || region.dstOffset.z != 0 ||
+                 region.extent.depth != 1));
+      })) {
+    LogFailure("invalid ETC2 image copy subresource");
+    RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
+    return true;
   }
   if (source_record.top != 0 || destination_record.top != 0) {
     CopyTopImageRegions(dev, command_buffer, source, source_layout,
@@ -6267,7 +6321,7 @@ void VulkanEtc2Emulation::CmdCopyImageToBuffer(
   }
   if (dev->emulated &&
       !state_->ReadbackFits(device, source, destination, region_count, regions)) {
-    LogFailure("ETC2 readback exceeds host destination buffer");
+    LogFailure("invalid ETC2 readback source or destination bounds");
     state_->RecordPreparationError(device, command_buffer, VK_ERROR_UNKNOWN);
     return;
   }
@@ -6291,7 +6345,7 @@ void VulkanEtc2Emulation::CmdCopyImageToBuffer2(
   if (dev->emulated && info != nullptr &&
       !state_->ReadbackFits(device, info->srcImage, info->dstBuffer,
                             info->regionCount, info->pRegions)) {
-    LogFailure("ETC2 readback exceeds host destination buffer");
+    LogFailure("invalid ETC2 readback source or destination bounds");
     state_->RecordPreparationError(device, command_buffer, VK_ERROR_UNKNOWN);
     return;
   }
