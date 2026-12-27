@@ -5,6 +5,10 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
+### Added
+
+- An architecture map helps contributors navigate the runtime and its main subsystems.
+
 ### Changed
 
 - Reject duplicate JSON keys in offline frame-trial manifests and traces.
