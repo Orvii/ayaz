@@ -86,17 +86,34 @@ bool LoadPinnedHostIcds(const std::string& manifests);
 
 using HostIcdLoader = bool (*)(const std::string& manifests);
 
+// Device-selection evidence retained for a requested VR launch that later
+// falls back to the desktop. Ambiguous GPU selections leave this false.
+struct VulkanTextOverlayLaunchPolicy {
+  bool confirmed_haswell = false;
+};
+
+// Force the Vulkan text overlay off for confirmed Haswell desktop Vulkan. The caller
+// supplies the final backend and effective VR state before guest loading.
+// Active VR and other backends keep their existing overlay setting.
+bool ApplyVulkanTextOverlayLaunchPolicy(
+    const VulkanTextOverlayLaunchPolicy& policy, GraphicsBackend backend,
+    bool effective_vr, std::string* error = nullptr);
+
 // Publishes the resolved graphics backend before the managed payload updater
 // starts. OpenGL is a strict system EGL/GLES path; it never silently retries
 // through ANGLE/Vulkan or accepts a window without a real graphics context.
 // A pinned driver that `load_icds` cannot load is dropped. When direct Vulkan
 // then has no pinned driver and `probe` finds no hardware device, `config`
-// is switched to OpenGL.
+// is switched to OpenGL. The optional overlay policy is reset on entry and
+// populated only after success; it remains false for a non-Vulkan backend.
+// Collection does not change the overlay setting. Apply the saved evidence
+// with ApplyVulkanTextOverlayLaunchPolicy after final backend/VR resolution.
 bool ApplyGraphicsLaunchPolicy(RuntimeConfig* config,
                                std::string* error = nullptr,
                                HostVulkanProbe probe = ProbeHostVulkanDevices,
                                HostGpuDetector detect_gpus = DetectHostGpus,
-                               HostIcdLoader load_icds = LoadPinnedHostIcds);
+                               HostIcdLoader load_icds = LoadPinnedHostIcds,
+                               VulkanTextOverlayLaunchPolicy* overlay_policy = nullptr);
 
 }  // namespace runtime
 }  // namespace mocktail

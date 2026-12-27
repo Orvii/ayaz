@@ -1116,8 +1116,12 @@ int main(int argc, char* argv[]) {
         "overrides enabled.");
     return EXIT_FAILURE;
   }
-  if (!mocktail::runtime::ApplyGraphicsLaunchPolicy(&runtime_config.config,
-                                                    &command_line_error)) {
+  mocktail::runtime::VulkanTextOverlayLaunchPolicy vulkan_text_overlay_policy;
+  if (!mocktail::runtime::ApplyGraphicsLaunchPolicy(
+          &runtime_config.config, &command_line_error,
+          mocktail::runtime::ProbeHostVulkanDevices,
+          mocktail::runtime::DetectHostGpus,
+          mocktail::runtime::LoadPinnedHostIcds, &vulkan_text_overlay_policy)) {
     std::cerr << "[FATAL] " << command_line_error << '\n';
     return EXIT_FAILURE;
   }
@@ -1556,6 +1560,15 @@ int main(int argc, char* argv[]) {
         std::cerr << "[FATAL] Cannot disable VR for this Roblox build\n";
         return EXIT_FAILURE;
       }
+    }
+    // Configuration reload can enable VR, and the guest can reject it.
+    // Apply the saved GPU evidence only now, before text fallback or VkDevice.
+    if (!mocktail::runtime::ApplyVulkanTextOverlayLaunchPolicy(
+            vulkan_text_overlay_policy,
+            runtime_config.config.graphics_backend(), vr_active,
+            &command_line_error)) {
+      std::cerr << "[FATAL] " << command_line_error << '\n';
+      return EXIT_FAILURE;
     }
     if (vr_active) {
       std::string vr_settings_error;

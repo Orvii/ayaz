@@ -822,6 +822,7 @@ mocktail_apply_compile_options(engine_pump_rest_test)
 add_executable(supported_launch_policy_test
   supported_launch_policy_test.cc
   haswell_relocation_launch_test.cc
+  haswell_text_overlay_launch_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/present_mode_policy.cc
 )
 target_link_libraries(supported_launch_policy_test PRIVATE
