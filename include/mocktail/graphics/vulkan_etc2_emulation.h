@@ -68,8 +68,8 @@ bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties);
 // Independent of the GPU decoder override.
 bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties);
 
-// Haswell defaults to synchronous CPU upload preparation. Exact "1"
-// opts into the existing asynchronous path; "0" disables it on every GPU.
+// CPU upload preparation uses the asynchronous path when supported by the
+// device timeline feature. Exact "0" disables it on every GPU.
 bool Etc2AsyncDecodeSupported(const VkPhysicalDeviceProperties& properties,
                               const char* value);
 

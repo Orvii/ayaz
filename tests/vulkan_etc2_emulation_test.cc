@@ -129,7 +129,7 @@ TEST(VulkanEtc2EmulationTest, HaswellGpuDecodeDefaultsToCpu) {
     EXPECT_FALSE(VulkanHostObjectReuseSupported(properties));
     for (auto value : {static_cast<const char*>(nullptr), "0", "auto", "1"}) {
       EXPECT_EQ(Etc2AsyncDecodeSupported(properties, value),
-                value != nullptr && value[0] == '1');
+                value == nullptr || value[0] != '0');
       EXPECT_EQ(VulkanTextOverlaySupported(properties, value),
                 value == nullptr || value[0] != '0');
     }
