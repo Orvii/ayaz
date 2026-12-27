@@ -10,13 +10,13 @@ A setting you saved yourself overrides the profile, and an environment variable 
 - **Streaming / low CPU** (`share`) requests Direct Vulkan, GameMode auto, BC texture compression and its encoding budget, automatic VSync, and sleeping between engine polls. It disables small-texture enlargement.
 - **Competitive / VSync off** (`play`) requests the same graphics settings with VSync off. CPU waiting stays automatic.
 - **Maximum FPS** (`max`) is `share` with VSync off. It also disables Ayaz's FPS overlay, the asset overlay, texture replacements and multithreaded rendering, and leaves physics workers on auto. It is not an FPS unlocker; game, driver and compositor limits may still apply.
-- **Host FPS limit** (`performance.host_fps`) limits presentation independently of Roblox's own frame rate setting.
+- **Host FPS limit** (`performance.host_fps`) limits Vulkan presentation independently of Roblox's own frame rate setting. It is not applied on OpenGL; for comparisons, match the actual game FPS cap and VSync instead.
 - **Texture workers** (`performance.texture_workers`) controls CPU ETC2 work only, not game scripts or GPU decoding. `auto` counts physical cores in the calling thread's allowed CPU set on first use. It budgets one fewer worker on three or more cores, falling back to half the logical CPUs for missing topology and serial processing for unknown affinity. Manual `1` through `8` includes the caller and is bounded by allowed logical CPUs. The small-job threshold can reduce this further. This is not core pinning. Compare `auto` and `2` during a repeatable loading sequence, not just a stationary view.
 - **CPU waiting method** (`performance.engine_pump_rest`) is described in [PERFORMANCE.md](PERFORMANCE.md#the-main-thread-pump). Set it to `auto` in `config.yaml` to keep automatic selection under a profile that sleeps.
 
 The independent **Texture quality preset** uses the selected profile's defaults in auto mode, restores the decoder's default 4x enlargement in quality mode, and disables enlargement in memory mode. The existing GPU memory budget still applies. `MOCKTAIL_SMALL_TEXTURE_UPSCALE` overrides the enlargement factor for one run.
 
-The experimental **ETC2 decode subgroup** opt-in can request Wave32 for Ayaz's own decoder on compatible desktop Vulkan devices, including VR-enabled builds running without an active XR backend. XR-owned devices retain the original device creation path and driver-default subgroup policy.
+**ETC2 decode subgroup** uses the driver's default subgroup size unless you explicitly select the experimental **Wave32** option. The request applies only to Ayaz's own GPU ETC2 decoder on compatible desktop Vulkan devices, including VR-enabled builds running without an active XR backend. Unsupported or XR-owned devices retain the driver default.
 
 For Intel Haswell GPUs, Ayaz defaults to CPU ETC2/EAC decoding as a
 compatibility mitigation for [#28](https://github.com/Orvii/ayaz/issues/28).

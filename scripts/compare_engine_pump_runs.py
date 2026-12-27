@@ -27,6 +27,10 @@ HEADER = re.compile(
 GRAPHICS = re.compile(rb".* display=(wayland|x11) graphics=opengl")
 CONTEXT = re.compile(rb"\[window\] OpenGL ES context version=([0-9]+\.[0-9]+)")
 REST = re.compile(rb"\[main\] engine pump rest: (spin|sleep)(?: \(.*\))?")
+SCHEDULER = re.compile(
+    rb"\[runtime\] (vr )?frame-rate mode=unlimited "
+    rb"scheduler_target=([1-9][0-9]{0,3}) vsync=(auto|on|off)"
+)
 PRESENT = re.compile(
     rb"\[perf\] present_sample frame=([0-9]{1,12}) "
     rb"monotonic_ns=([0-9]{1,20}) worst_ms=([0-9]{1,15}(?:\.[0-9]{1,6})?)"
@@ -57,7 +61,8 @@ def one(values: list, name: str):
 
 
 def read_run(path: Path, expected_mode: str, warmup: int, duration: int) -> dict:
-    headers, graphics, contexts, modes, swaps, samples = [], [], [], [], [], []
+    headers, graphics, contexts, modes, swaps, schedulers = [], [], [], [], [], []
+    samples = []
     # Nonblocking open prevents a mistaken FIFO path from hanging the tool.
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as stream:
@@ -95,6 +100,13 @@ def read_run(path: Path, expected_mode: str, warmup: int, duration: int) -> dict
                 if not match:
                     raise ValueError("expected a spin or sleep engine-pump record")
                 modes.append(match[1].decode("ascii"))
+            elif line.startswith((b"[runtime] frame-rate mode=unlimited ",
+                                  b"[runtime] vr frame-rate mode=unlimited ")):
+                match = SCHEDULER.fullmatch(line)
+                if not match:
+                    raise ValueError("invalid logged scheduler policy")
+                schedulers.append({"vr": bool(match[1]), "target": int(match[2]),
+                                   "vsync": match[3].decode("ascii")})
             elif line.startswith(b"[window] present_mode="):
                 match = SWAP.fullmatch(line)
                 if not match:
@@ -115,7 +127,7 @@ def read_run(path: Path, expected_mode: str, warmup: int, duration: int) -> dict
                     raise ValueError("incomplete present sample line")
                 samples.append(sample)
             if any(len(records) > 1 for records in
-                   (headers, graphics, contexts, modes, swaps)):
+                   (headers, graphics, contexts, modes, swaps, schedulers)):
                 raise ValueError("multiple session metadata records")
         if stream.read(1):
             raise ValueError("log grew while reading")
@@ -126,8 +138,8 @@ def read_run(path: Path, expected_mode: str, warmup: int, duration: int) -> dict
     mode = one(modes, "engine-pump mode")
     if mode != expected_mode:
         raise ValueError("logged engine-pump mode differs from pair label")
-    if len(swaps) > 1:
-        raise ValueError("multiple swap mode records")
+    if swaps and swaps[0][0] not in ("unthrottled", "immediate"):
+        raise ValueError("logged presentation policy bypasses engine-pump rest")
     if len(samples) < 3 or samples[0].frame != 1:
         raise ValueError("expected a complete session starting at present frame 1")
 
@@ -150,7 +162,8 @@ def read_run(path: Path, expected_mode: str, warmup: int, duration: int) -> dict
     return {
         "mode": mode,
         "build": {"commit": commit, "type": build, "display": display,
-                  "opengl_es": context, "swap_policy": list(swaps[0]) if swaps else None},
+                  "opengl_es": context, "swap_policy": list(swaps[0]) if swaps else None,
+                  "scheduler_policy": schedulers[0] if schedulers else None},
         "observed_seconds": round(observed, 3),
         "coverage": round(coverage, 4),
         "windows": len(windows),
@@ -186,7 +199,7 @@ def compare(pairs: list[list[Path]], warmup: int, duration: int) -> dict:
             if common is None:
                 common = result["build"]
             elif result["build"] != common:
-                raise ValueError("build, display, context or logged swap policy differs")
+                raise ValueError("build, display, context, swap or scheduler policy differs")
             row[mode] = {k: v for k, v in result.items() if k not in ("mode", "build")}
         runs.append(row)
     if not runs:

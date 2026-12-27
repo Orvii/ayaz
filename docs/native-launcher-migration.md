@@ -39,7 +39,7 @@ return before a release is a maintainer decision that this page does not make.
 | Guided Discord sharing A/B test and its CPU, GPU and VRAM report | Record both runs by hand; see [AYAZ_OLCUM.md](AYAZ_OLCUM.md) |
 | Present-thread report | Open the trace in [ui.perfetto.dev](https://ui.perfetto.dev) |
 | Automatic profile, chosen from CPU count, OpenH264 and VRAM | Choose Streaming / low CPU on a machine with four or fewer logical CPUs or 4 GiB of VRAM or less |
-| Gamescope presets | None built in |
+| Gamescope presets | None built in; try the optional [host helper](gamescope-scaling.md) |
 | Profile import and export | Copy `config.yaml` and `fflags.json` |
 | Compatibility profile, which started upstream Nightcap | Install and run upstream Nightcap separately |
 | Importing upstream Nightcap's settings and Roblox client | Copy `config.yaml` by hand and sign in again |

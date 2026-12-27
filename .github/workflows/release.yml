@@ -30,6 +30,19 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [[ "$GITHUB_REF" != "refs/tags/$GITHUB_REF_NAME" ]] ||
+             [[ "$(git rev-parse --verify "$GITHUB_REF^{commit}")" != "$(git rev-parse HEAD)" ]] ||
+             [[ "$(git rev-parse --verify "$GITHUB_SHA^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo '::error::the pushed tag and event SHA must identify the checked-out commit' >&2
+            exit 1
+          fi
+          # Use the fetched origin/main, not the local branch the build repoints.
+          bash scripts/check_release_tag.sh "$GITHUB_REF_NAME" refs/remotes/origin/main
+
       - name: Check the published join page
         shell: bash
         run: |
@@ -74,7 +87,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           # The manifest builds the local checkout from refs/heads/main.
-          git update-ref refs/heads/main "$GITHUB_SHA"
+          git update-ref refs/heads/main HEAD
           signing=()
           keys=()
           if [[ -n "$KEY_ID" ]]; then

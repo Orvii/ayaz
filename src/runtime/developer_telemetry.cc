@@ -1,4 +1,5 @@
 #include "mocktail/developer-telemetry.h"
+#include "io_pressure.h"
 
 #include <algorithm>
 #include <charconv>
@@ -170,22 +171,25 @@ Json SystemMemory() {
   return result;
 }
 
-Json Pressure(const char* path) {
+Json Pressure(const io::Pressure& pressure) {
   Json result = Json::object();
-  std::ifstream file(path);
-  std::string line;
-  while (std::getline(file, line)) {
-    std::istringstream parser(line);
-    parser.imbue(std::locale::classic());
-    std::string type, avg;
-    if (!(parser >> type >> avg) || (type != "some" && type != "full") ||
-        avg.rfind("avg10=", 0) != 0) continue;
-    std::istringstream value(avg.substr(6));
-    value.imbue(std::locale::classic());
-    double percent;
-    if (value >> percent && percent >= 0 && percent <= 100)
-      result[type + "_avg10_pct"] = percent;
-  }
+  if (pressure.some_avg) result["some_avg10_pct"] = *pressure.some_avg;
+  if (pressure.full_avg) result["full_avg10_pct"] = *pressure.full_avg;
+  return result;
+}
+
+Json IoWindow(const io::Snapshot& current, const io::Snapshot& prior, U64 now) {
+  auto result = Pressure(current.pressure);
+  result["monotonic_ns"] = now;
+  const auto counter = [&](const std::string& name, io::Count value, io::Count old) {
+    Set(result, (name + "_total").c_str(), value);
+    Set(result, (name + "_delta").c_str(), io::Delta(value, old));
+  };
+  counter("some_us", current.pressure.some_us, prior.pressure.some_us);
+  counter("full_us", current.pressure.full_us, prior.pressure.full_us);
+  counter("swap_in_pages", current.swap_in, prior.swap_in);
+  counter("swap_out_pages", current.swap_out, prior.swap_out);
+  counter("major_faults", current.major_faults, prior.major_faults);
   return result;
 }
 
@@ -461,21 +465,32 @@ struct Session::Impl {
     U64 previous_cpu = Clock(CLOCK_THREAD_CPUTIME_ID);
     U64 previous_process_cpu = Clock(CLOCK_PROCESS_CPUTIME_ID);
     GpuWindow gpu_window;
+    auto prior_io = io::Sample(io::Read());
     const auto gpu_interval = std::min(interval, std::chrono::milliseconds(1000));
     auto next_report = std::chrono::steady_clock::now() + interval;
+    auto wake = next_report;
     while (true) {
       bool final;
       {
         std::unique_lock<std::mutex> lock(mutex);
-        const auto next_tick = std::min(next_report,
+        const auto next_tick = std::min(wake,
             std::chrono::steady_clock::now() + gpu_interval);
         ready.wait_until(lock, next_tick, [&] { return stop; });
         final = stop;
       }
       const U64 begin_cpu = Clock(CLOCK_THREAD_CPUTIME_ID);
       gpu_window.Poll();
-      if (!final && std::chrono::steady_clock::now() < next_report) continue;
+      const auto tick = std::chrono::steady_clock::now();
+      if (!final && tick < wake) continue;
+      const auto pressure = io::Read();
+      if (io::Defer(pressure.High(), final, tick - next_report)) {
+        wake = std::min(next_report + std::chrono::seconds(1),
+                        tick + std::chrono::milliseconds(250));
+        continue;
+      }
       next_report = std::chrono::steady_clock::now() + interval;
+      wake = next_report;
+      auto current_io = io::Sample(pressure);
       const U64 now = Clock();
       const U64 process_cpu = Clock(CLOCK_PROCESS_CPUTIME_ID);
       const U64 elapsed = now > previous_time ? now - previous_time : 0;
@@ -534,10 +549,10 @@ struct Session::Impl {
           {"host_timings", std::move(timings)}, {"textures", std::move(textures)},
           {"process", Process()}, {"top_threads", ThreadDeltas(previous_tasks, tasks, elapsed, ticks)},
           {"tasks_sampled", tasks.size()}, {"tasks_truncated", truncated},
-          {"cpu_pressure", Pressure("/proc/pressure/cpu")},
-          {"memory_pressure", Pressure("/proc/pressure/memory")},
+          {"cpu_pressure", Pressure(io::Read("/proc/pressure/cpu"))},
+          {"memory_pressure", Pressure(io::Read("/proc/pressure/memory"))},
           {"system_memory", SystemMemory()},
-          {"io_pressure", Pressure("/proc/pressure/io")},
+          {"io_pressure", IoWindow(current_io, prior_io, now)},
           {"gpus", gpu_window.Take()}};
       if (elapsed && process_cpu >= previous_process_cpu)
         record["process"]["cpu_core_pct"] =
@@ -551,6 +566,7 @@ struct Session::Impl {
       previous_cpu = end_cpu;
       if (!Write(record) || final) break;
       previous_time = now;
+      prior_io = current_io;
       previous_tasks = std::move(tasks);
     }
   }

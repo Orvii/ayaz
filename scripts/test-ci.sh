@@ -8,6 +8,8 @@ Usage: scripts/test-ci.sh [options]
   --suite contracts|native|hardware   Default: native (all CTest tests)
   --backend docker|host              Default: docker; hardware requires host
   --profile low|ci                   Low: build 2/test 1; ci: build 4/test 4
+  --thin-lto                         Clang/LLD Ninja Release (native only)
+  --build-only                       Configure and build native targets, without CTest
   --vr ON|OFF                        Default: OFF
   --jobs N                           Override build parallelism
   --test-jobs N                      Override CTest parallelism
@@ -20,13 +22,15 @@ EOF
 die() { printf 'Ayaz CI: %s\n' "$*" >&2; exit 2; }
 need_value() { [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "missing value for $1"; }
 
-suite=native backend=docker profile=low vr=OFF jobs= test_jobs= test_timeout=120 filter= image=
+suite=native backend=docker profile=low vr=OFF jobs= test_jobs= test_timeout=120 filter= image= thin_lto=OFF build_only=OFF
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --suite) need_value "$@"; suite=$2; shift 2 ;;
     --backend) need_value "$@"; backend=$2; shift 2 ;;
     --profile) need_value "$@"; profile=$2; shift 2 ;;
+    --thin-lto) thin_lto=ON; shift ;;
+    --build-only) build_only=ON; shift ;;
     --vr) need_value "$@"; vr=$2; shift 2 ;;
     --jobs) need_value "$@"; jobs=$2; shift 2 ;;
     --test-jobs) need_value "$@"; test_jobs=$2; shift 2 ;;
@@ -46,6 +50,9 @@ esac
 [[ $vr == ON || $vr == OFF ]] || die "VR must be ON or OFF"
 [[ $jobs =~ ^[1-9][0-9]*$ && $test_jobs =~ ^[1-9][0-9]*$ && $test_timeout =~ ^[1-9][0-9]*$ ]] || die "parallelism and timeout must be positive integers"
 [[ $suite != hardware || $backend == host ]] || die "hardware suite requires --backend host"
+[[ $thin_lto == OFF || $suite == native ]] || die "--thin-lto is for native builds"
+[[ $build_only == OFF || ( $suite == native && -z $filter ) ]] ||
+  die "--build-only requires an unfiltered native suite"
 [[ $suite == native || -z $filter ]] || die "--filter is for native CTest diagnostics"
 [[ $backend == docker || -z $image ]] || die "--image requires Docker"
 
@@ -69,8 +76,13 @@ if [[ $backend == docker ]]; then
   case "$common/" in "$root/"*) ;; *) mounts+=(--volume "$common:$common:ro") ;; esac
   args=(--backend host --suite "$suite" --vr "$vr" --profile "$profile"
         --jobs "$jobs" --test-jobs "$test_jobs" --timeout "$test_timeout")
+  [[ $thin_lto == OFF ]] || args+=(--thin-lto)
+  [[ $build_only == OFF ]] || args+=(--build-only)
   [[ -z $filter ]] || args+=(--filter "$filter")
   printf 'CI image: %s\n' "$image_id"
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    mounts+=(--env AYAZ_CI_EPHEMERAL=1)
+  fi
   # No host home, display socket, credentials, Docker socket or /dev/dri mount.
   # Source and out-of-tree build/cache files are owned by the invoking user.
   docker run --rm --init --user "$(id -u):$(id -g)" "${mounts[@]}" \
@@ -94,10 +106,18 @@ export PYTHONDONTWRITEBYTECODE=1
 platform=host
 if [[ -n ${AYAZ_CI_IMAGE_ID:-} ]]; then
   platform="container-${AYAZ_CI_IMAGE_ID#sha256:}"
+  # GitHub-hosted jobs start with a fresh workspace. Stable paths avoid
+  # embedding a changing image ID in generated includes and debug paths.
+  if [[ ${AYAZ_CI_EPHEMERAL:-} == 1 ]]; then platform=container-ci; fi
 fi
 arch=$(uname -m)
 out="$root/.ci-build/$platform/$arch"
 if [[ $suite != contracts ]]; then out="$out/vr-$vr"; else out="$out/contracts"; fi
+if [[ $thin_lto == ON ]]; then
+  out="$out/clang-thinlto"
+  command -v clang >/dev/null && command -v clang++ >/dev/null &&
+    command -v ld.lld >/dev/null || die "ThinLTO requires clang, clang++ and ld.lld"
+fi
 mkdir -p "$out"
 commit=$(git rev-parse HEAD)
 worktree=clean
@@ -106,11 +126,16 @@ worktree=clean
   printf 'commit=%s\nworktree=%s\nsuite=%s\nimage=%s\narch=%s\nvr=%s\nbuild_jobs=%s\ntest_jobs=%s\ntimeout=%s\nfilter=%s\n' \
     "$commit" "$worktree" "$suite" "${AYAZ_CI_IMAGE_ID:-host (not container parity)}" \
     "$arch" "$vr" "$jobs" "$test_jobs" "$test_timeout" "$filter"
+  printf 'thin_lto_requested=%s\navailable_cpus=%s\n' "$thin_lto" "$(nproc)"
   uname -sr
   cat /etc/os-release
   python3 --version
   if command -v cmake >/dev/null; then cmake --version; fi
-  if command -v c++ >/dev/null; then c++ --version; fi
+  if [[ $thin_lto == ON ]]; then
+    clang++ --version
+    ld.lld --version
+  elif command -v c++ >/dev/null; then c++ --version; fi
+  if command -v ccache >/dev/null; then ccache --version; fi
   if command -v dpkg-query >/dev/null; then
     dpkg-query -W -f='${Package}\t${Version}\n' > "$out/packages.tsv"
   fi
@@ -121,7 +146,7 @@ if [[ $suite == contracts ]]; then
   find config packaging/flatpak -type f -name '*.json' -print0 |
     xargs -0 -r -n1 python3 -m json.tool >/dev/null
   python3 -m unittest discover -s tests -p '*_test.py' -v 2>&1 | tee "$out/python-tests.log"
-  for test in managed_payload_build_contract flatpak_packaging anylinux_dependencies shared_data_schema; do
+  for test in managed_payload_build_contract flatpak_packaging anylinux_dependencies shared_data_schema ayaz_gamescope; do
     bash "tests/${test}_test.sh" . || exit $?
   done 2>&1 | tee "$out/contracts.log"
   exit
@@ -153,12 +178,34 @@ if grep -Eq '^[-+U]' <<<"$submodules"; then
 fi
 export CCACHE_DIR="$root/.ccache" CCACHE_BASEDIR="$root"
 export CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=1G
-cmake_args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "-DMOCKTAIL_ENABLE_VR=$vr")
+cmake_args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "-DMOCKTAIL_ENABLE_VR=$vr" "-DMOCKTAIL_NINJA_THINLTO=$thin_lto")
+if [[ $thin_lto == ON ]]; then
+  cmake_args+=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
+fi
 if command -v ccache >/dev/null; then
+  export CCACHE_STATSLOG="$out/ccache-stats.log"
+  : > "$CCACHE_STATSLOG"
+  # Save per-run statistics even if configuration, compilation or tests fail.
+  trap 'ccache --show-log-stats > "$out/ccache-stats.txt" 2>&1 || true; rm -rf -- "$sandbox"' EXIT
   cmake_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 fi
 cmake -S . -B "$out/build" "${cmake_args[@]}" 2>&1 | tee "$out/configure.log"
 grep -Fx 'CMAKE_GENERATOR:INTERNAL=Ninja' "$out/build/CMakeCache.txt"
+grep '^MOCKTAIL_NINJA_THINLTO_ACTIVE:INTERNAL=' "$out/build/CMakeCache.txt" |
+  tee -a "$out/environment.txt"
+if [[ $thin_lto == ON ]]; then
+  cpu_count=$(sed -n 's/^MOCKTAIL_NINJA_THINLTO_CPUS:INTERNAL=//p' "$out/build/CMakeCache.txt")
+  [[ $cpu_count =~ ^[0-9]+$ ]] || die "missing ThinLTO CPU detection result"
+  printf 'thin_lto_detected_cpus=%s\n' "$cpu_count" | tee -a "$out/environment.txt"
+  if (( cpu_count >= 4 )); then
+    grep -Fx 'MOCKTAIL_NINJA_THINLTO_ACTIVE:INTERNAL=ON' "$out/build/CMakeCache.txt" ||
+      die "ThinLTO must be active with at least four available logical CPUs"
+  else
+    grep -Fx 'MOCKTAIL_NINJA_THINLTO_ACTIVE:INTERNAL=OFF' "$out/build/CMakeCache.txt" ||
+      die "ThinLTO must be disabled below four available logical CPUs"
+    printf 'Testing Clang O3 fallback (ThinLTO disabled)\n'
+  fi
+fi
 ninja --version
 build_args=()
 if [[ $suite == hardware ]]; then
@@ -166,6 +213,7 @@ if [[ $suite == hardware ]]; then
 fi
 cmake --build "$out/build" --parallel "$jobs" "${build_args[@]}" 2>&1 | tee "$out/build.log"
 if command -v ccache >/dev/null; then ccache --show-stats; fi
+[[ $build_only == OFF ]] || exit 0
 ctest_args=(--test-dir "$out/build" --output-on-failure --parallel "$test_jobs"
             --timeout "$test_timeout" --no-tests=error --output-junit "$out/$suite-junit.xml")
 if [[ $suite == hardware ]]; then

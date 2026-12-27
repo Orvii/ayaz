@@ -132,13 +132,41 @@ void AYAZ_RGB_DECODE(const std::uint8_t* b, bool punchthrough,
 
   // Basis Universal palette precalculation: 8 colors per block instead of 48 additions/clamps.
   std::uint32_t palette[2][4];
-  for (int sub = 0; sub < 2; ++sub) {
-    for (int idx = 0; idx < 4; ++idx) {
-      const int modifier =
-          (!opaque && idx == 0) ? 0 : kEtc1Modifiers[tables[sub]][idx];
-      palette[sub][idx] = MakeRgba32(base[sub][0] + modifier,
-                                     base[sub][1] + modifier,
-                                     base[sub][2] + modifier, 255);
+#if AYAZ_RGB_SHUFFLE
+  // Add the four signed modifiers to two copies of RGB in pairs. Preserve
+  // alpha and saturate to bytes only once per four-colour palette.
+  struct alignas(16) Deltas { std::int16_t lanes[2][8]; };
+  static constexpr auto deltas = [] {
+    std::array<Deltas, 8> result{};
+    for (int t = 0; t < 8; ++t)
+      for (int i = 0; i < 4; ++i)
+        for (int c = 0; c < 3; ++c)
+          result[t].lanes[i / 2][(i % 2) * 4 + c] = kEtc1Modifiers[t][i];
+    return result;
+  }();
+  if (opaque) {
+    for (int sub = 0; sub < 2; ++sub) {
+      const auto& rgb = base[sub];
+      const auto pair = _mm_setr_epi16(rgb[0], rgb[1], rgb[2], 255,
+                                       rgb[0], rgb[1], rgb[2], 255);
+      const auto& d = deltas[tables[sub]];
+      const auto lo = _mm_load_si128(reinterpret_cast<const __m128i*>(d.lanes[0]));
+      const auto hi = _mm_load_si128(reinterpret_cast<const __m128i*>(d.lanes[1]));
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(palette[sub]),
+                       _mm_packus_epi16(_mm_add_epi16(pair, lo),
+                                        _mm_add_epi16(pair, hi)));
+    }
+  } else
+#endif
+  {
+    for (int sub = 0; sub < 2; ++sub) {
+      for (int idx = 0; idx < 4; ++idx) {
+        const int modifier =
+            (!opaque && idx == 0) ? 0 : kEtc1Modifiers[tables[sub]][idx];
+        palette[sub][idx] = MakeRgba32(base[sub][0] + modifier,
+                                       base[sub][1] + modifier,
+                                       base[sub][2] + modifier, 255);
+      }
     }
   }
 

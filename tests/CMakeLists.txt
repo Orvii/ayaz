@@ -556,6 +556,11 @@ target_link_libraries(session_log_test PRIVATE
   GTest::gtest_main
 )
 
+add_executable(session_disk_writer_test session_disk_writer_test.cc)
+target_include_directories(session_disk_writer_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(session_disk_writer_test PRIVATE GTest::gtest_main Threads::Threads)
+mocktail_apply_compile_options(session_disk_writer_test)
+
 add_executable(failure_dialog_test failure_dialog_test.cc)
 target_link_libraries(failure_dialog_test PRIVATE
   Mocktail::FailureDialog
@@ -1874,6 +1879,7 @@ gtest_discover_tests(compatibility_catalog_test)
 gtest_discover_tests(support_bundle_runtime_test)
 gtest_discover_tests(vulkan_icd_selection_test)
 gtest_discover_tests(session_log_test)
+gtest_discover_tests(session_disk_writer_test PROPERTIES TIMEOUT 10)
 gtest_discover_tests(failure_dialog_test)
 gtest_discover_tests(jni_onload_watchdog_test)
 gtest_discover_tests(settings_launcher_test)
