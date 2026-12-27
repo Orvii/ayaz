@@ -2528,8 +2528,9 @@ void MaybeRecoverVulkanSurface() {
     return;
   }
   VulkanSurfaceRecoveryRequest request;
-  if (!g_vulkan_surface_recovery_gate.TakeRebindRequest(SDL_GetTicksNS(),
-                                                        &request)) {
+  if (!g_vulkan_surface_recovery_gate.TakeRebindRequest(
+          SDL_GetTicksNS(), &request,
+          g_window_surface_lifecycle.Snapshot().available)) {
     return;
   }
   const Status recreate_status = g_window_surface_lifecycle.Recreate();
@@ -2795,6 +2796,8 @@ bool PumpEvents() {
       SDL_GetWindowSizeInPixels(g_state.sdl_window, &pixel_width,
                                 &pixel_height);
       void* observed_native_window = QueryNativeWindowHandle();
+      const auto previous_surface = g_window_surface_lifecycle.Snapshot();
+      const uint64_t errors_before_restore = g_vulkan_surface_recovery_gate.ErrorCount();
       const Status surface_status = g_window_surface_lifecycle.Observe(
           reinterpret_cast<uintptr_t>(observed_native_window),
           pixel_width > 0 ? static_cast<uint32_t>(pixel_width) : 0,
@@ -2809,7 +2812,8 @@ bool PumpEvents() {
         const bool fullscreen_transition =
             event.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ||
             event.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN;
-        if (fullscreen_transition && pixel_width > 0 && pixel_height > 0) {
+        if (fullscreen_transition && pixel_width > 0 && pixel_height > 0 &&
+            g_window_surface_lifecycle.Snapshot().available) {
           const Status refresh_status = g_window_surface_lifecycle.Refresh();
           if (!refresh_status.ok()) {
             fprintf(stderr, "  [fullscreen] surface refresh rejected: %s\n",
@@ -2831,6 +2835,9 @@ bool PumpEvents() {
         const WindowSurfaceSnapshot surface =
             g_window_surface_lifecycle.Snapshot();
         if (surface.available) {
+          if (g_state.direct_vulkan && surface.generation != previous_surface.generation) {
+            g_vulkan_surface_recovery_gate.AcknowledgeNativeRestore(errors_before_restore);
+          }
           g_state.width = static_cast<int>(surface.width);
           g_state.height = static_cast<int>(surface.height);
         }

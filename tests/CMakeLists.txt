@@ -1144,6 +1144,7 @@ mocktail_apply_compile_options(input_pump_pacing_runtime_test)
 
 add_executable(vulkan_surface_recovery_gate_test
   vulkan_surface_recovery_gate_test.cc
+  vulkan_surface_restore_test.cc
 )
 target_link_libraries(vulkan_surface_recovery_gate_test PRIVATE
   mocktail_window
