@@ -14,6 +14,11 @@ Release notes on GitHub are taken from the matching section here.
 - Validate ETC2 upload spans and Vulkan resource retirement; serialize guest and temporary ETC2 source mappings and preserve mappings when a reserved unmap fails.
 - Preserve presentation semaphore handoff and initialize native atlas image layouts; bound Haswell Vulkan recovery attempts. The underlying GPU-hang cause remains under investigation.
 
+### Changed
+
+- Pin libplacebo v7.387.0 with a legacy Vulkan barrier stage-mask backport and Vulkan-Headers v1.4.372. Update the Arch, Flatpak and Nix dependency configuration for the patched private libplacebo build.
+- Exercise both direct and batched ETC2 decoder self-tests and reject corrupt batch output.
+
 ## [0.7.3] - 2026-12-24
 
 ### Performance
