@@ -26,6 +26,9 @@
 #include <vector>
 
 #include "mocktail/graphics/angle_probe.h"
+#include "graphics/gles_release_policy.h"
+#include "mocktail/graphics/frame_pacer.h"
+#include "mocktail/graphics/gles_context_policy.h"
 #include "mocktail/graphics/gles_text_overlay_compositor.h"
 #include "mocktail/graphics/present_mode_policy.h"
 #include "mocktail/platform/display_refresh_capabilities.h"
@@ -154,6 +157,7 @@ struct WindowState {
   // to ask for the window to be shown.
   std::atomic<bool> visible{false};
   bool direct_vulkan = false;
+  graphics::GlesGuestFeatures guest_gles_features;
   bool input_test_sequence_queued = false;
   bool fullscreen_readiness_requested = false;
   bool fullscreen_readiness_return_requested = false;
@@ -1391,8 +1395,28 @@ bool Init(int width, int height, const char* title) {
   fprintf(stderr, "  [window] SDL3 window created (%dx%d)\n", width, height);
   ShowWindowAccordingToStartupMode();
 
-  SDL_GLContext sdl_context = SDL_GL_CreateContext(g_state.sdl_window);
-  if (!sdl_context && IsEnabledEnv("MOCKTAIL_ALLOW_GLES2_RESEARCH")) {
+  const bool legacy_gles2 = IsEnabledEnv("MOCKTAIL_ALLOW_GLES2_RESEARCH");
+  const bool newest_gles = graphics::UseNativeDesktopGlesDefaults(
+      graphics::PreferNewestGles(std::getenv("MOCKTAIL_VR_ENABLED"),
+                                 legacy_gles2),
+      ShouldUseAngleBackend(), GetEnvNonEmpty("MOCKTAIL_EGL_LIBRARY"),
+      GetEnvNonEmpty("MOCKTAIL_GLES_LIBRARY"));
+  const bool no_release_flush = newest_gles;
+  // The window uses the existing ES3 EGL config. Minor versions are context
+  // attributes, so a failed higher-version request can retry that config.
+  SDL_GLContext sdl_context = graphics::CreateGlesContext(
+      newest_gles, [&](int minor) -> SDL_GLContext {
+        if (newest_gles &&
+            !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor))
+          return nullptr;
+        auto context = graphics::CreateGlesReleaseContext(
+            g_state.sdl_window, no_release_flush);
+        if (newest_gles)
+          fprintf(stderr, "  [gles] requested=3.%d created=%d\n",
+                  minor, context != nullptr);
+        return context;
+      });
+  if (!sdl_context && legacy_gles2) {
     // Current Roblox clients reject GLES2; this path supports older payloads.
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     sdl_context = SDL_GL_CreateContext(g_state.sdl_window);
@@ -1473,6 +1497,30 @@ bool Init(int width, int height, const char* title) {
     return false;
   }
   fprintf(stderr, "  [window] EGL context and surface initialized via SDL3\n");
+  g_state.guest_gles_features = {};
+  if (newest_gles &&
+      context_version_available && context_major >= 3) {
+    using GetInteger = void (*)(unsigned int, int*);
+    const auto get_integer = reinterpret_cast<GetInteger>(
+        SDL_GL_GetProcAddress("glGetIntegerv"));
+    if (get_integer) {
+      auto& features = g_state.guest_gles_features;
+      get_integer(0x821B /* GL_MAJOR_VERSION */, &features.major);
+      get_integer(0x821C /* GL_MINOR_VERSION */, &features.minor);
+      if (features.major >= 3) {
+        get_integer(0x87FE /* GL_NUM_PROGRAM_BINARY_FORMATS */,
+                    &features.binary_formats);
+        features.multi_draw =
+            SDL_GL_ExtensionSupported("GL_EXT_multi_draw_arrays");
+        features.multi_draw_indirect =
+            SDL_GL_ExtensionSupported("GL_EXT_multi_draw_indirect");
+        features.oes_program_binary =
+            SDL_GL_ExtensionSupported("GL_OES_get_program_binary");
+        features.parallel_shader_compile =
+            SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile");
+      }
+    }
+  }
   if (WindowTraceEnabled()) {
     fprintf(
         stderr,
@@ -1946,6 +1994,12 @@ void QueueVirtualKeyPress(uint32_t scancode, bool ctrl) {
   g_virtual_input.push_back(VirtualInput{{}, scancode, ctrl});
   g_virtual_input_pending.store(true, std::memory_order_release);
 }
+graphics::GlesGuestFeatures GuestGlesFeatures() {
+  return g_state.initialised && !g_state.direct_vulkan
+             ? g_state.guest_gles_features
+             : graphics::GlesGuestFeatures{};
+}
+
 void* GetGLProcAddress(const char* name) {
   if (!g_state.initialised || name == nullptr || name[0] == '\0') {
     return nullptr;
@@ -2096,6 +2150,9 @@ void RecordResizePresent(const char* backend, int frame) {
 }  // namespace
 
 bool SwapBuffers() {
+  // Sleep before taking the lifecycle lock so shutdown and observer
+  // operations do not wait for the optional frame cap.
+  graphics::PaceDesktopGlFrame();
   auto present_scope = g_present_lifecycle.EnterPresent();
   if (!present_scope) {
     return false;
@@ -2992,6 +3049,7 @@ void Shutdown() {
   g_state.min_swap_interval = 1;
   g_state.max_swap_interval = 1;
   g_state.direct_vulkan = false;
+  g_state.guest_gles_features = {};
   g_state.display_refresh = {};
   g_state.input_test_sequence_queued = false;
   g_state.resize_target_logical_width = 0;

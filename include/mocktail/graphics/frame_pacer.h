@@ -40,12 +40,29 @@ class FramePacer {
   Time next_{};
 };
 
+inline void PaceFrame(FramePacer& pacer) {
+  const auto now = FramePacer::Clock::now();
+  const auto when = pacer.Deadline(now);
+  if (when > now) std::this_thread::sleep_until(when);
+}
+
 inline void PaceHostFrame() {
   static const int fps = ParseHostFps(std::getenv("NIGHTCAP_HOST_FPS"));
   if (!fps) return;
   thread_local FramePacer pacer(fps);
-  const auto now = FramePacer::Clock::now();
-  const auto when = pacer.Deadline(now);
-  if (when > now) std::this_thread::sleep_until(when);
+  PaceFrame(pacer);
+}
+
+// VR has its own frame timing; the resolved launch state is exported as 1/0.
+inline int DesktopGlHostFps(const char* raw, const char* vr) {
+  return vr && std::string_view(vr) == "1" ? 0 : ParseHostFps(raw);
+}
+
+inline void PaceDesktopGlFrame() {
+  static const int fps = DesktopGlHostFps(std::getenv("NIGHTCAP_HOST_FPS"),
+                                         std::getenv("MOCKTAIL_VR_ENABLED"));
+  if (!fps) return;
+  thread_local FramePacer pacer(fps);
+  PaceFrame(pacer);
 }
 }  // namespace mocktail::graphics
