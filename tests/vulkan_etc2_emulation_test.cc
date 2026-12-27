@@ -108,7 +108,8 @@ TEST(VulkanEtc2EmulationTest, HaswellGpuDecodeDefaultsToCpu) {
   VkPhysicalDeviceProperties properties{};
   properties.vendorID = 0x8086;
   properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-  for (const auto id : {0x0402u, 0x0412u, 0x0a16u, 0x0c22u, 0x0d26u}) {
+  for (const auto id : {0x0402u, 0x0412u, 0x0416u, 0x0a16u, 0x0a26u,
+                        0x0c22u, 0x0d26u}) {
     SCOPED_TRACE(id);
     properties.deviceID = id;
     for (const auto version : {VK_API_VERSION_1_2, VK_API_VERSION_1_3}) {
@@ -125,15 +126,23 @@ TEST(VulkanEtc2EmulationTest, HaswellGpuDecodeDefaultsToCpu) {
                 Etc2GpuDecodePolicy::kEnabled);
       EXPECT_FALSE(GpuBcTranscodeSupported(properties));
     }
+    EXPECT_FALSE(VulkanHostObjectReuseSupported(properties));
+    for (auto value : {static_cast<const char*>(nullptr), "0", "auto", "1"}) {
+      EXPECT_EQ(Etc2AsyncDecodeSupported(properties, value),
+                value != nullptr && value[0] == '1');
+      EXPECT_EQ(VulkanTextOverlaySupported(properties, value),
+                value == nullptr || value[0] != '0');
+    }
   }
 }
 
 TEST(VulkanEtc2EmulationTest, HaswellGpuDecodePolicyLeavesOtherDevicesUnchanged) {
   VkPhysicalDeviceProperties properties{};
-  for (const auto& ids : std::array<std::array<std::uint32_t, 2>, 9>{{
+  for (const auto& ids : std::array<std::array<std::uint32_t, 2>, 10>{{
            {0x8086, 0x0162}, {0x8086, 0x0f31}, {0x8086, 0x22b0},
            {0x8086, 0x1616}, {0x8086, 0x1916}, {0x8086, 0x56a0},
            {0x1002, 0x0402}, {0x10de, 0x0402}, {0x10005, 0x0000},
+           {0x10005, 0x0402},
        }}) {
     SCOPED_TRACE(ids[0]);
     SCOPED_TRACE(ids[1]);
@@ -147,6 +156,12 @@ TEST(VulkanEtc2EmulationTest, HaswellGpuDecodePolicyLeavesOtherDevicesUnchanged)
               Etc2GpuDecodePolicy::kDisabledByEnvironment);
     EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "1"),
               Etc2GpuDecodePolicy::kEnabled);
+    EXPECT_TRUE(VulkanHostObjectReuseSupported(properties));
+    for (auto value : {static_cast<const char*>(nullptr), "0", "auto", "1"}) {
+      const bool enabled = value == nullptr || value[0] != '0';
+      EXPECT_EQ(Etc2AsyncDecodeSupported(properties, value), enabled);
+      EXPECT_EQ(VulkanTextOverlaySupported(properties, value), enabled);
+    }
   }
 }
 

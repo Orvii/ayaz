@@ -5,24 +5,24 @@
 namespace mocktail::graphics {
 namespace {
 
-TEST(Etc2GpuDecodeSessionTest, FailureSurvivesLogicalDeviceRecreation) {
-  Etc2GpuDecodeSession session;
-  const auto physical = reinterpret_cast<VkPhysicalDevice>(0x100);
-  EXPECT_TRUE(session.MayTry(physical));
-  session.RecordFailedSelfTest(physical);
-  EXPECT_FALSE(session.MayTry(physical));
-  session.RecordFailedSelfTest(physical);
-  EXPECT_FALSE(session.MayTry(physical));
-}
-
-TEST(Etc2GpuDecodeSessionTest, OtherPhysicalDeviceAndNewSessionRemainEligible) {
-  Etc2GpuDecodeSession session;
-  const auto first = reinterpret_cast<VkPhysicalDevice>(0x100);
-  const auto second = reinterpret_cast<VkPhysicalDevice>(0x200);
-  session.RecordFailedSelfTest(first);
-  EXPECT_TRUE(session.MayTry(second));
-  Etc2GpuDecodeSession new_session;
-  EXPECT_TRUE(new_session.MayTry(first));
+TEST(Etc2GpuDecodeSessionTest, BlocksOnlyAffectedDeviceForCurrentSession) {
+  const auto affected = reinterpret_cast<VkPhysicalDevice>(0x100);
+  const auto other = reinterpret_cast<VkPhysicalDevice>(0x200);
+  using Reason = Etc2GpuDecodeSession::BlockReason;
+  for (const auto reason : {Reason::kFailedSelfTest, Reason::kDeviceLost}) {
+    SCOPED_TRACE(static_cast<int>(reason));
+    Etc2GpuDecodeSession session;
+    EXPECT_TRUE(session.MayTry(affected));
+    if (reason == Reason::kFailedSelfTest) session.RecordFailedSelfTest(affected);
+    else session.RecordDeviceLoss(affected);
+    EXPECT_FALSE(session.MayTry(affected));
+    session.RecordFailedSelfTest(affected);
+    session.RecordDeviceLoss(affected);
+    EXPECT_EQ(session.Reason(affected), reason);
+    EXPECT_TRUE(session.MayTry(other));
+    Etc2GpuDecodeSession fresh;
+    EXPECT_TRUE(fresh.MayTry(affected));
+  }
 }
 
 }  // namespace

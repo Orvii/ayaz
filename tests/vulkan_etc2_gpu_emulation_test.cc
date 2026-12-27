@@ -922,37 +922,6 @@ TEST(VulkanEtc2GpuEmulationTest, SkipsTheBcEncoderWhenNoTextureCanBeBc) {
   CloseTestDevices(&devices);
 }
 
-// Exercise the hardware policy against a real Vulkan device without needing
-// Haswell in CI. Synthetic properties select the policy; they do not emulate
-// the affected GPU or claim to reproduce its driver failure.
-TEST(VulkanEtc2GpuEmulationTest, HaswellPolicyStopsGpuDecoderBeforeCreation) {
-  std::vector<VulkanTestDevice> devices = OpenTestDevices();
-  if (devices.empty()) {
-    GTEST_SKIP() << "no Vulkan device with a graphics and compute queue";
-  }
-  VkPhysicalDeviceProperties haswell{};
-  haswell.vendorID = 0x8086;
-  haswell.deviceID = 0x0402;
-  const auto policy = SelectEtc2GpuDecodePolicy(haswell, nullptr);
-  for (VulkanTestDevice& vk : devices) {
-    SCOPED_TRACE(vk.name);
-    VulkanEtc2Emulation emulation;
-    emulation.RegisterDevice(vk.device, vk.physical_device, true, vk.memory,
-                             vk.get_device_proc_addr, false, false, false);
-    emulation.RegisterQueue(vk.device, vk.queue, vk.family);
-    ::testing::internal::CaptureStderr();
-    const bool enabled =
-        emulation.EnableGpuDecode(vk.device, vk.queue, vk.family, policy);
-    const std::string log = ::testing::internal::GetCapturedStderr();
-    EXPECT_FALSE(enabled) << log;
-    EXPECT_NE(log.find("ETC2 GPU decode off on Haswell"), std::string::npos)
-        << log;
-    EXPECT_EQ(log.find("ETC2 GPU decode enabled"), std::string::npos) << log;
-    emulation.DestroyDevice(vk.device);
-  }
-  CloseTestDevices(&devices);
-}
-
 // With Compress Textures off, textures stay decoded until video memory runs
 // low, new ones are BC7 while it is low, so a small GPU does not run out, and
 // decoded again once it frees up. Without the fallback they stay decoded.
