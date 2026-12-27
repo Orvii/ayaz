@@ -62,9 +62,27 @@ class VulkanSurfaceRecoveryGate final {
     }
   }
 
+  uint64_t ErrorCount() const {
+    return out_of_date_count_.load(std::memory_order_acquire);
+  }
+
+  // A native restoration already queues a fresh guest surface. Acknowledge
+  // only evidence known before that transition, preserving concurrent reports.
+  void AcknowledgeNativeRestore(uint64_t errors_before_restore) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!active_.load(std::memory_order_relaxed)) return;
+    if (errors_before_restore > handled_out_of_date_count_) {
+      handled_out_of_date_count_ = errors_before_restore;
+    }
+    present_count_at_last_rebind_ = present_count_.load(std::memory_order_acquire);
+    last_rebind_ticks_ns_ = 0;
+  }
+
   bool TakeRebindRequest(uint64_t now_ticks_ns,
-                         VulkanSurfaceRecoveryRequest* request) {
-    if (request == nullptr || !active_.load(std::memory_order_acquire)) {
+                         VulkanSurfaceRecoveryRequest* request,
+                         bool surface_available = true) {
+    if (!surface_available || request == nullptr ||
+        !active_.load(std::memory_order_acquire)) {
       return false;
     }
     std::lock_guard<std::mutex> lock(mutex_);

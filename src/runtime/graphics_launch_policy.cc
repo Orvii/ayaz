@@ -1,6 +1,7 @@
 #include "runtime/graphics_launch_policy.h"
 
 #include "runtime/frame_rate_policy.h"
+#include "mocktail/graphics/haswell_pci.h"
 
 #include <dlfcn.h>
 #include <elf.h>
@@ -139,6 +140,10 @@ std::vector<HostGpu> DetectHostGpus() {
     HostGpu gpu;
     if (!(input >> raw) || !ParsePciVendor(raw, &gpu.vendor)) {
       continue;
+    }
+    std::ifstream device_id(device + "/device");
+    if (device_id >> raw) {
+      (void)ParsePciVendor(raw, &gpu.device);
     }
     std::error_code error;
     const std::filesystem::path driver =
@@ -889,6 +894,34 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
   if (!ApplyVulkanIcdPolicy(gpus, load_icds, &icd, error)) {
     return false;
   }
+  // ORV-6: kernel relocation is a Haswell compatibility mitigation,
+  // not a proven hang fix. Set before probing/using the host Vulkan driver.
+  // Respect an explicit user override and a selected non-Intel ICD.
+  const bool haswell = (icd.vendor == 0 || icd.vendor == kPciVendorIntel) &&
+      std::any_of(gpus.begin(), gpus.end(), [](const HostGpu& gpu) {
+        return (gpu.kernel_driver.empty() || gpu.kernel_driver == "i915") &&
+               graphics::IsHaswellIntelPciId(gpu.vendor, gpu.device);
+      });
+  // The shared host surface is a workaround for other drivers, not a
+  // requirement on a single Haswell GPU. Let normal surface retirement run.
+  const bool single_haswell = haswell && gpus.size() == 1 &&
+      gpus.front().kernel_driver == "i915" && !config.vr_enabled();
+  if (single_haswell &&
+      !SetDefault("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE", "0", error)) {
+    return false;
+  }
+  // Haswell can hang when fast clears overlap rendering in other contexts.
+  // Mesa 26.3.3 documents this in crocus_state.c and HASVK honors nofc in
+  // anv_layout_to_fast_clear_type. Avoid the fast-clear path for this
+  // process only; leave explicit INTEL_DEBUG settings (even empty) alone.
+  if (single_haswell && std::getenv("INTEL_DEBUG") == nullptr) {
+    if (!SetValue("INTEL_DEBUG", "nofc", error)) return false;
+    std::fprintf(stderr, "  [runtime] Haswell: disabling fast clears (ORV-6)\n");
+  }
+  if (haswell && !EnvSet("HASVK_USERSPACE_RELOCS")) {
+    if (!SetDefault("HASVK_USERSPACE_RELOCS", "0", error)) return false;
+    std::fprintf(stderr, "  [runtime] Haswell: using HASVK kernel relocation (#28)\n");
+  }
   if (icd.vendor == 0 && !icd.user_pinned && probe != nullptr) {
     const auto probe_started = std::chrono::steady_clock::now();
     const HostVulkanDevices devices = probe();
@@ -908,6 +941,13 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
                                        detect_gpus);
     }
   }
+  // Keep the adapter's auto mode and Mesa's override consistent. Explicit
+  // present-mode selections remain available for a controlled comparison.
+  const bool haswell_fifo = single_haswell && config.present_mode() == "auto" &&
+                            !EnvSet("MESA_VK_WSI_PRESENT_MODE");
+  if (!SetValue("MOCKTAIL_VULKAN_HASWELL_FIFO", haswell_fifo ? "1" : "0", error)) {
+    return false;
+  }
   const bool intel =
       icd.vendor == kPciVendorIntel ||
       (icd.vendor == 0 &&
@@ -924,7 +964,8 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
           SetDefault("ANV_SYS_MEM_LIMIT", AnvSysMemLimitPercent(), error)) &&
          (config.present_mode() != "auto" ||
           SetDefault("MESA_VK_WSI_PRESENT_MODE",
-                     UnthrottledPresentation(config) ? "immediate" : "mailbox",
+                     haswell_fifo ? "fifo" :
+                         (UnthrottledPresentation(config) ? "immediate" : "mailbox"),
                      error)) &&
          // Move GEM_EXECBUFFER2 off the application thread onto Mesa's submit
          // worker so the render thread is not stuck in i915 ioctl.

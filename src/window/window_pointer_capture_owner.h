@@ -52,6 +52,9 @@ class PointerCaptureBackend {
   virtual bool Apply(bool relative_mode, CursorShape cursor,
                      const CursorImagePtr& image, bool center_pointer,
                      bool restore_pointer) = 0;
+  // A false Apply with this flag means no change was made; the owner should
+  // retain the applied state and retry on the next pump, not force a release.
+  virtual bool ApplyDeferred() const { return false; }
   // True when a cursor shown during relative mode stays where the capture
   // began, instead of following the hidden pointer.
   virtual bool ShowsCursorWhileCaptured() const { return false; }
@@ -212,6 +215,7 @@ class SdlPointerCaptureBackend final : public PointerCaptureBackend {
   bool Apply(bool relative_mode, CursorShape cursor,
              const CursorImagePtr& image, bool center_pointer,
              bool restore_pointer) override;
+  bool ApplyDeferred() const override { return apply_deferred_; }
   bool ShowsCursorWhileCaptured() const override;
   void SetPressAnchor(std::optional<PointerPosition> anchor) override {
     press_anchor_ = anchor;
@@ -232,6 +236,7 @@ class SdlPointerCaptureBackend final : public PointerCaptureBackend {
   float capture_anchor_y_ = 0.0f;
   std::optional<PointerPosition> press_anchor_;
   bool relative_mode_ = false;
+  bool apply_deferred_ = false;
   bool center_wait_spent_ = false;
   bool pointer_centered_ = false;
   bool capture_anchor_valid_ = false;

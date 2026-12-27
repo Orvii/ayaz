@@ -18,6 +18,37 @@ The independent **Texture quality preset** uses the selected profile's defaults 
 
 **ETC2 decode subgroup** uses the driver's default subgroup size unless you explicitly select the experimental **Wave32** option. The request applies only to Ayaz's own GPU ETC2 decoder on compatible desktop Vulkan devices, including VR-enabled builds running without an active XR backend. Unsupported or XR-owned devices retain the driver default.
 
+For Intel Haswell GPUs, Ayaz defaults to CPU ETC2/EAC decoding as a
+compatibility mitigation for [#28](https://github.com/Orvii/ayaz/issues/28).
+This also suppresses optional Wave32 setup. Native ETC2 support and the
+existing BC encoder exclusion are unchanged. Other GPU families retain the
+previous decode policy. Haswell also creates fresh host VkDevice and
+swapchain objects on guest recreation, rather than retaining the old
+objects. This removes reuse as a variable in the investigation of #28;
+it may increase recreation latency and is not a proven hang fix.
+On hosts with a detected Haswell GPU, direct Vulkan also defaults to
+`HASVK_USERSPACE_RELOCS=0` unless a non-Intel ICD is selected or the user
+provides an override. This uses the installed Mesa HASVK driver and its
+kernel relocation path without a private driver build. A hang after Alt+Tab
+was observed with this setting; it is a mitigation, not a stability fix.
+CPU ETC2 upload preparation on Haswell also defaults to synchronous decode,
+without the emulation-owned host-signalled timeline semaphore. This leaves
+the guest timeline feature, GPU decode policy and texture quality unchanged.
+`MOCKTAIL_ETC2_ASYNC_DECODE=1` restores the asynchronous upload path for
+diagnosis; `0` forces synchronous preparation on every GPU. This may
+increase CPU submit latency.
+
+The same-surface Vulkan text compositor defaults on, including Haswell,
+when the device supports the required interop. This preserves the text
+entry surface while investigating #28. `MOCKTAIL_VULKAN_TEXT_OVERLAY=0`
+remains an explicit diagnostic opt-out. Device loss has been reproduced
+with the compositor both enabled and disabled; enabling it is not a
+hang fix. CPU ETC2 preparation and texture quality policies are unchanged.
+`MOCKTAIL_ETC2_GPU_DECODE=0` still forces CPU decode;
+exact `1` opts into GPU decoding on Haswell for diagnosis only and may cause
+device loss. The mitigation still needs validation on affected hardware; it
+is not a measured performance improvement or a proven driver fix.
+
 The old `nightcap-perf` launcher and its commands are gone. [native-launcher-migration.md](native-launcher-migration.md) lists what was ported and what was not.
 
 ## Evidence
@@ -59,5 +90,14 @@ For [#28](https://github.com/Orvii/ayaz/issues/28), share the exact embedded
 build revision, hardware/driver and settings, sanitized watchdog and thread
 dump lines, and any corresponding i915 reset or returned Vulkan error. A DRM
 wait stack alone does not identify the Vulkan API, and an outstanding call
-may never return `VK_ERROR_DEVICE_LOST`. The watchdog reports evidence only:
-it does not cancel waits, change timeouts, synthesize results, or free resources.
+may never return `VK_ERROR_DEVICE_LOST`. The diagnostic watchdog does not cancel
+waits, change Vulkan timeouts, synthesize results, or free resources.
+On an ordinary single-Haswell desktop launch, a separate recovery gate can
+restart the Ayaz process once if the same render-thread host or adapter present
+remains blocked for 10 seconds of observations while the last observed window state
+is visible and focused. A pre-armed Linux helper waits for the old process to
+exit and for the instance and data locks to become available before starting a
+fresh client. The game session is lost, and join links are not replayed. If the
+old process cannot exit or the locks remain held, no second client is started.
+Set `MOCKTAIL_VULKAN_HANG_RESTART=0` to disable this fallback without disabling
+the watchdog. Recovery is not prevention of a GPU hang.

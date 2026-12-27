@@ -2,13 +2,20 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/file.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -318,6 +325,163 @@ bool RestartRunningInstance(const std::filesystem::path& lock_file,
   if (!StopInstance(lock_file, instance, timeout, error)) return false;
   SingleInstanceLock::Acquire(lock_file).WriteState(kNightcapInstanceRestarting);
   return StartDetached(program, error, restart);
+}
+
+namespace {
+std::atomic<int> g_vulkan_restart_socket{-1};
+
+#if defined(SYS_pidfd_open) && defined(SYS_close_range)
+int PollRetry(pollfd* fds, nfds_t count, int timeout) {
+  int result;
+  do { result = poll(fds, count, timeout); } while (result < 0 && errno == EINTR);
+  return result;
+}
+
+// The fork-only session logger can retain instance/data locks briefly after
+// the game exits. Do not race it or create/modify any lock files here.
+bool WaitForRestartLocks(const std::vector<std::filesystem::path>& locks) {
+  for (int attempt = 0; attempt < 50; ++attempt) {
+    bool available = true;
+    for (const auto& lock : locks) {
+      const int fd = open(lock.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+      if (fd < 0) return false;
+      struct stat info {};
+      if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        close(fd);
+        return false;
+      }
+      const int result = flock(fd, LOCK_EX | LOCK_NB);
+      const int error = errno;
+      close(fd);
+      if (result != 0) {
+        if (error != EWOULDBLOCK && error != EAGAIN && error != EINTR) return false;
+        available = false;
+        break;
+      }
+    }
+    if (available) return true;
+    const timespec delay{0, 100'000'000};
+    nanosleep(&delay, nullptr);
+  }
+  return false;
+}
+
+// Forked before the guest starts. Use only syscalls/async-signal-safe calls;
+// close every inherited GPU, lock and helper fd before reporting readiness.
+[[noreturn]] void WatchForVulkanRestart(int socket, int parent_fd,
+                                        const ExecArguments& exec,
+                                        const std::vector<std::filesystem::path>& locks) {
+  if (dup2(socket, 3) != 3 || dup2(parent_fd, 4) != 4 ||
+      syscall(SYS_close_range, 5U, ~0U, 0U) != 0) _exit(1);
+  if (setsid() < 0) _exit(1);
+  struct sigaction action {};
+  action.sa_handler = SIG_DFL;
+  for (int i = 1; i < NSIG; ++i) sigaction(i, &action, nullptr);
+  sigset_t none;
+  sigemptyset(&none);
+  sigprocmask(SIG_SETMASK, &none, nullptr);
+  const int input = open("/dev/null", O_RDONLY);
+  if (input < 0 || dup2(input, STDIN_FILENO) != STDIN_FILENO) _exit(1);
+  if (input != STDIN_FILENO) close(input);
+  const char ready = 'R';
+  if (send(3, &ready, 1, MSG_NOSIGNAL) != 1) _exit(1);
+  pollfd fds[] = {{3, POLLIN, 0}, {4, POLLIN, 0}};
+  if (PollRetry(fds, 2, -1) <= 0 || !(fds[0].revents & POLLIN)) _exit(0);
+  char request = 0;
+  if (recv(3, &request, 1, MSG_DONTWAIT) != 1 || request != 'H') _exit(0);
+  // A wedged kernel can prevent even process exit. Never launch a second
+  // instance until the pidfd confirms the old process is gone.
+  pollfd parent{4, POLLIN, 0};
+  if (PollRetry(&parent, 1, 15000) <= 0 || !(parent.revents & POLLIN)) _exit(1);
+  close(3);
+  close(4);
+  if (!WaitForRestartLocks(locks)) {
+    constexpr char failure[] = "  [vulkan] recovery skipped: instance or data lock is still held\n";
+    (void)write(STDERR_FILENO, failure, sizeof(failure) - 1);
+    _exit(1);
+  }
+  execve(exec.path.c_str(), exec.arguments.data(), exec.envp);
+  constexpr char failure[] = "  [vulkan] process recovery could not restart Ayaz\n";
+  (void)write(STDERR_FILENO, failure, sizeof(failure) - 1);
+  _exit(127);
+}
+#endif
+}  // namespace
+
+bool ArmVulkanHangRestart(const std::filesystem::path& program,
+                          LaunchCommand command,
+                          const std::vector<std::filesystem::path>& locks) {
+#if defined(SYS_pidfd_open) && defined(SYS_close_range)
+  if (VulkanHangRestartArmed() || command.arguments.empty() ||
+      command.environment.empty()) return false;
+  const std::string prefix = std::string(kVulkanHangRestartedVariable) + '=';
+  if (std::any_of(command.environment.begin(), command.environment.end(),
+                  [&](const auto& entry) { return entry.rfind(prefix, 0) == 0; })) {
+    return false;
+  }
+  command.environment.push_back(prefix + "1");
+  nightcap::launcher::AddSkipLauncher(&command.environment, nullptr);
+  ExecArguments exec(program, command);
+  const int parent_fd = static_cast<int>(syscall(SYS_pidfd_open, getpid(), 0));
+  if (parent_fd < 0) return false;
+  int sockets[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets) != 0) {
+    close(parent_fd);
+    return false;
+  }
+  // Reserve fd 3 and 4 in the helper without accidentally overwriting either
+  // source or any standard stream (even if the caller closed a standard fd).
+  const int child_socket = fcntl(sockets[1], F_DUPFD_CLOEXEC, 5);
+  const int child_parent = fcntl(parent_fd, F_DUPFD_CLOEXEC, 5);
+  close(parent_fd);
+  close(sockets[1]);
+  if (sockets[0] < 3 || child_socket < 0 || child_parent < 0) {
+    if (child_socket >= 0) close(child_socket);
+    if (child_parent >= 0) close(child_parent);
+    close(sockets[0]);
+    return false;
+  }
+  const pid_t child = fork();
+  if (child == 0) WatchForVulkanRestart(child_socket, child_parent, exec, locks);
+  close(child_socket);
+  close(child_parent);
+  pollfd ready_fd{sockets[0], POLLIN, 0};
+  char ready = 0;
+  if (child < 0 || PollRetry(&ready_fd, 1, 1000) <= 0 ||
+      recv(sockets[0], &ready, 1, MSG_DONTWAIT) != 1 || ready != 'R') {
+    close(sockets[0]);
+    if (child > 0) (void)waitpid(child, nullptr, WNOHANG);
+    return false;
+  }
+  g_vulkan_restart_socket.store(sockets[0], std::memory_order_release);
+  return true;
+#else
+  (void)program;
+  (void)command;
+  (void)locks;
+  return false;
+#endif
+}
+
+bool VulkanHangRestartArmed() {
+  return g_vulkan_restart_socket.load(std::memory_order_acquire) >= 0;
+}
+
+void DisarmVulkanHangRestart() {
+  // Only the thread that claims the descriptor may close or use it.
+  const int socket = g_vulkan_restart_socket.exchange(-1, std::memory_order_acq_rel);
+  if (socket >= 0) close(socket);
+}
+
+void RequestVulkanHangRestart() {
+  const int socket = g_vulkan_restart_socket.exchange(-1, std::memory_order_acq_rel);
+  const char request = 'H';
+  if (socket >= 0 && send(socket, &request, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == 1) {
+    // Exit the entire process, not the render thread. No guest or Vulkan
+    // destructors may run concurrently with the blocked driver call.
+    std::_Exit(EXIT_FAILURE);
+  }
+  if (socket >= 0) close(socket);
 }
 
 bool ReplaceProcess(const std::filesystem::path& program,

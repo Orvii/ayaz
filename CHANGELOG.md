@@ -11,6 +11,10 @@ Release notes on GitHub are taken from the matching section here.
 - The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
   `-- ms`, and the real one comes back with the connection.
 
+- Serialize temporary ETC2 source mappings with guest memory operations and bound Haswell Vulkan recovery attempts.
+  The underlying GPU-hang cause remains under investigation.
+- Preserve an existing ETC2 upload mapping when reserving its virtual address during Vulkan unmap fails.
+
 ## [0.7.3] - 2026-12-24
 
 ### Performance

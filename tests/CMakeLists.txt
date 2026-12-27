@@ -801,9 +801,14 @@ target_link_libraries(engine_pump_rest_test PRIVATE
 )
 mocktail_apply_compile_options(engine_pump_rest_test)
 
-add_executable(supported_launch_policy_test supported_launch_policy_test.cc)
+add_executable(supported_launch_policy_test
+  supported_launch_policy_test.cc
+  haswell_relocation_launch_test.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/present_mode_policy.cc
+)
 target_link_libraries(supported_launch_policy_test PRIVATE
   Mocktail::Runtime
+  Vulkan::Headers
   GTest::gtest_main
 )
 # A driver whose dependency sits outside every linker search path, like a
@@ -1141,6 +1146,7 @@ mocktail_apply_compile_options(input_pump_pacing_runtime_test)
 
 add_executable(vulkan_surface_recovery_gate_test
   vulkan_surface_recovery_gate_test.cc
+  vulkan_surface_restore_test.cc
 )
 target_link_libraries(vulkan_surface_recovery_gate_test PRIVATE
   mocktail_window
@@ -1161,6 +1167,7 @@ mocktail_apply_compile_options(host_surface_commit_gate_test)
 
 add_executable(vulkan_present_progress_gate_test
   vulkan_present_progress_gate_test.cc
+  vulkan_hang_restart_test.cc
 )
 target_link_libraries(vulkan_present_progress_gate_test PRIVATE
   mocktail_window
@@ -1481,6 +1488,7 @@ mocktail_apply_compile_options(window_text_input_owner_test)
 
 add_executable(window_pointer_capture_owner_test
   window_pointer_capture_owner_test.cc
+  window_pointer_capture_deferred_test.cc
 )
 target_link_libraries(window_pointer_capture_owner_test PRIVATE
   mocktail_window
