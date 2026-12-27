@@ -24,6 +24,7 @@ def fixture(mode="spin", commit="96649e1f56a0", dirty="", swap=0,
     lines = [
         f'[nightcap] version=1 commit={commit}{dirty} build=Release compiler="GCC"',
         '[nightcap] cpu="test" threads=2 ram=8 gpu="test" gpu_driver="test" display=wayland graphics=opengl',
+        '  [runtime] frame-rate mode=unlimited scheduler_target=240 vsync=off',
         '  [window] OpenGL ES context version=3.2',
         f'  [main] engine pump rest: {mode} (MOCKTAIL_ENGINE_PUMP_REST=sleep|tpause|mwaitx|spin)',
         f'  [window] present_mode=unthrottled swap_interval={swap}',
@@ -135,6 +136,46 @@ class PumpComparisonTest(unittest.TestCase):
                 "  [window] present_mode=unthrottled swap_interval=0", "")))
         result = probe.compare([paths], 5, 25)
         self.assertIsNone(result["build"]["swap_policy"])
+
+    def test_rejects_explicit_present_policy_that_bypasses_pump_rest(self):
+        for policy in ("fifo", "mailbox", "vsync"):
+            with self.subTest(policy=policy):
+                path = self.write("throttled.log", fixture().replace(
+                    "present_mode=unthrottled swap_interval=0",
+                    f"present_mode={policy} swap_interval=1"))
+                with self.assertRaisesRegex(ValueError, "bypasses engine-pump rest"):
+                    probe.read_run(path, "spin", 5, 25)
+
+    def test_accepts_immediate_with_egl_swap_fallback(self):
+        path = self.write("fallback.log", fixture().replace(
+            "present_mode=unthrottled swap_interval=0",
+            "present_mode=immediate swap_interval=1 (driver fallback)"))
+        result = probe.read_run(path, "spin", 5, 25)
+        self.assertEqual(result["build"]["swap_policy"], ["immediate", 1])
+
+    def test_logged_scheduler_config_must_match(self):
+        for replacement in ("scheduler_target=60 vsync=off", "scheduler_target=240 vsync=on"):
+            with self.subTest(replacement=replacement):
+                path = self.write("other-rate.log", fixture(mode="sleep").replace(
+                    "scheduler_target=240 vsync=off", replacement))
+                with self.assertRaisesRegex(ValueError, "scheduler policy differs"):
+                    probe.compare([[self.spin, path]], 5, 25)
+
+    def test_missing_scheduler_record_is_not_proof_of_matching_cap(self):
+        paths = [self.write(mode + "-norate.log", fixture(mode=mode).replace(
+            "  [runtime] frame-rate mode=unlimited scheduler_target=240 vsync=off\n", ""))
+                 for mode in ("spin", "sleep")]
+        self.assertIsNone(probe.compare([paths], 5, 25)["build"]["scheduler_policy"])
+        with self.assertRaisesRegex(ValueError, "scheduler policy differs"):
+            probe.compare([[self.spin, paths[1]]], 5, 25)
+
+    def test_rejects_malformed_or_repeated_scheduler_record(self):
+        record = "  [runtime] frame-rate mode=unlimited scheduler_target=240 vsync=off\n"
+        for replacement in (record.replace("off", "PRIVATE_TOKEN"), record * 2):
+            with self.subTest(replacement=replacement):
+                path = self.write("bad-rate.log", fixture().replace(record, replacement))
+                with self.assertRaisesRegex(ValueError, "scheduler policy|multiple session metadata"):
+                    probe.read_run(path, "spin", 5, 25)
 
     def test_rejects_reused_log(self):
         with self.assertRaisesRegex(ValueError, "reused"):
