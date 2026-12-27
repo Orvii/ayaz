@@ -11,6 +11,8 @@ Release notes on GitHub are taken from the matching section here.
 - The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
   `-- ms`, and the real one comes back with the connection.
 
+- Validate ETC2 upload spans and Vulkan resource retirement; serialize guest and temporary ETC2 source mappings and preserve mappings when a reserved unmap fails.
+
 ## [0.7.3] - 2026-12-24
 
 ### Performance
