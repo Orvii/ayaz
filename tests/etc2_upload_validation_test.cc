@@ -423,5 +423,60 @@ TEST(Etc2UploadSubresourceTest, AlignsConsecutiveClippedR16Regions) {
   emulation.DestroyDevice(kDevice);
 }
 
+
+// VK_EXT_map_memory_placed guarantees the memory remains mapped when
+// a reserved unmap fails with VK_ERROR_MEMORY_MAP_FAILED.
+VKAPI_ATTR VkResult VKAPI_CALL ReserveUnmap(
+    VkDevice, const VkMemoryUnmapInfo* info) {
+  return (info->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT)
+             ? VK_ERROR_MEMORY_MAP_FAILED : VK_SUCCESS;
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL ReserveUnmapGet(
+    VkDevice device, const char* name) {
+  if (std::strcmp(name, "vkUnmapMemory2") == 0)
+    return reinterpret_cast<PFN_vkVoidFunction>(ReserveUnmap);
+  return Get(device, name);
+}
+
+TEST(Etc2MappingLifetimeTest, FailedReservedUnmapRetainsSourceMapping) {
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  source_map_result = VK_SUCCESS;
+  source_maps = 0;
+  recorded_copies.clear();
+  VkPhysicalDeviceMemoryProperties memory{};
+  memory.memoryTypeCount = 1;
+  memory.memoryTypes[0].propertyFlags =
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  emulation.RegisterDevice(kDevice, kPhysical, true, memory, ReserveUnmapGet);
+  Track(emulation, 128);
+  MakeBuffer(emulation, 64);
+  void* mapped = nullptr;
+  ASSERT_EQ(emulation.MapMemory(kDevice, kMemory, 0, 64, 0, &mapped), VK_SUCCESS);
+  ASSERT_NE(mapped, nullptr);
+  ASSERT_EQ(source_maps, 1u);
+  Record(emulation);
+
+  VkMemoryUnmapInfo unmap{};
+  unmap.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO;
+  unmap.memory = kMemory;
+  unmap.flags = VK_MEMORY_UNMAP_RESERVE_BIT_EXT;
+  ASSERT_EQ(emulation.UnmapMemory2(kDevice, &unmap), VK_ERROR_MEMORY_MAP_FAILED);
+
+  // The original mapping remains valid, and a second host map would fail.
+  source_map_result = VK_ERROR_MEMORY_MAP_FAILED;
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_SUCCESS);
+  EXPECT_EQ(source_maps, 1u);
+
+  // A later successful ordinary unmap must clear the cached mapping.
+  unmap.flags = 0;
+  EXPECT_EQ(emulation.UnmapMemory2(kDevice, &unmap), VK_SUCCESS);
+  source_map_result = VK_SUCCESS;
+  const unsigned maps_before = source_maps;
+  EXPECT_EQ(emulation.PrepareSubmit(&kCommand, 1, false).status, VK_SUCCESS);
+  EXPECT_EQ(source_maps, maps_before + 1);
+  emulation.DestroyDevice(kDevice);
+}
+
 }  // namespace
 }  // namespace mocktail::graphics

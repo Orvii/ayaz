@@ -5586,10 +5586,19 @@ VkResult VulkanEtc2Emulation::UnmapMemory2(VkDevice device,
   if (dev->emulated) mapping_lock.lock();
   if (dev->emulated && info != nullptr) {
     state_->WaitForReadsOf(info->memory);
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    state_->mappings.erase(info->memory);
   }
-  return dev->unmap_memory2(device, info);
+  const VkResult result = dev->unmap_memory2(device, info);
+  if (dev->emulated && info != nullptr) {
+    // VK_EXT_map_memory_placed explicitly preserves the host mapping if
+    // reserving its address range fails. Keep our record in that case.
+    const bool remains_mapped = result == VK_ERROR_MEMORY_MAP_FAILED &&
+        (info->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT) != 0;
+    if (!remains_mapped) {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      state_->mappings.erase(info->memory);
+    }
+  }
+  return result;
 }
 
 void VulkanEtc2Emulation::FreeMemory(VkDevice device, VkDeviceMemory memory,
