@@ -57,6 +57,14 @@ def whole_seconds(value: object, lower: int, upper: int) -> bool:
     return type(value) is int and lower <= value <= upper
 
 
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate JSON object key")
+        result[key] = value
+    return result
+
+
 def read_json(path: Path, limit: int) -> tuple[object, bytes]:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -69,7 +77,7 @@ def read_json(path: Path, limit: int) -> tuple[object, bytes]:
             require(len(raw) == before.st_size
                     and before.st_mtime_ns == after.st_mtime_ns,
                     "input changed during the read")
-        return json.loads(raw), hashlib.sha256(raw).digest()
+        return json.loads(raw, object_pairs_hook=unique_object), hashlib.sha256(raw).digest()
     except InputError:
         raise
     except (OSError, ValueError, RecursionError):
