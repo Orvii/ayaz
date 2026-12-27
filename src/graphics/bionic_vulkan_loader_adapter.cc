@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "etc2-submit.h"
+#include "native_atlas_layout.h"
 #include "present-profile.h"
 #include "developer-telemetry.h"
 #include "mocktail/graphics/android_vulkan_wsi_adapter.h"
@@ -327,6 +328,7 @@ struct AdapterState {
   std::unordered_set<VkDevice> nested_devices;
   mocktail::graphics::VulkanTextOverlayCompositor text_overlay;
   mocktail::graphics::VulkanEtc2Emulation etc2;
+  mocktail::graphics::detail::NativeAtlasLayouts native_layouts;
   std::atomic<NotePresentFn> note_present{nullptr};
   std::atomic<NoteHostPresentBeginFn> note_host_present_begin{nullptr};
   std::atomic<NoteHostPresentEndFn> note_host_present_end{nullptr};
@@ -1831,7 +1833,7 @@ bool Etc2EmulatedPhysicalDevice(VkPhysicalDevice physical_device) {
 void ReleaseEtc2PoolCommandBuffers(VkDevice device,
                                    VkCommandPool command_pool) {
   // Runs on every pool reset, which the game does each frame per thread.
-  if (!State().etc2.HasCommands()) {
+  if (!State().etc2.HasCommands() && !State().native_layouts.HasCommands()) {
     return;
   }
   std::vector<VkCommandBuffer> command_buffers;
@@ -1847,6 +1849,7 @@ void ReleaseEtc2PoolCommandBuffers(VkDevice device,
   }
   for (VkCommandBuffer command_buffer : command_buffers) {
     State().etc2.ReleaseCommandBuffer(command_buffer);
+    State().native_layouts.Reset(command_buffer);
   }
 }
 
@@ -2934,6 +2937,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                                   gpu_decode_policy);
   }
 
+  if (!reuse_allowed && graphics_family != UINT32_MAX &&
+      create_info->queueCreateInfoCount == 1 &&
+      create_info->pQueueCreateInfos[0].queueCount == 1 &&
+      graphics_queue_flags == 0 &&
+      !FindFeature(create_info->pNext, VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO)) {
+    State().native_layouts.Enable(*device, graphics_family, host_get_device_proc_addr);
+  }
   const bool overlay_allowed = mocktail::graphics::VulkanTextOverlaySupported(
       properties, std::getenv("MOCKTAIL_VULKAN_TEXT_OVERLAY"));
   // Without a registered device, the compositor forwards the original
@@ -2988,6 +2998,7 @@ vkDestroyDevice(VkDevice device, const VkAllocationCallbacks* allocator) {
     vr_note_device_destroyed(device);
   }
   State().text_overlay.DestroyDevice(device);
+  State().native_layouts.DestroyDevice(device);
   auto device_record = TakeDeviceRecord(device);
   if (State().etc2.EncoderBuilding(device)) {
     PostSwapchainDestroy(Retirement().ReleaseIfDevice(device));
@@ -3495,6 +3506,7 @@ VKAPI_ATTR void VKAPI_CALL vkFreeCommandBuffers(
   if (command_buffers != nullptr) {
     for (std::uint32_t index = 0; index < command_buffer_count; ++index) {
       State().etc2.ReleaseCommandBuffer(command_buffers[index]);
+      State().native_layouts.Reset(command_buffers[index]);
     }
   }
   static const auto note = ResolveProcessFunction<void (*)(
@@ -3541,7 +3553,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(
   }
   const VkResult result = mocktail::graphics::detail::ResetThenRetire(
       [&] { return host_begin(command_buffer, begin_info); },
-      [&] { State().etc2.ReleaseCommandBuffer(command_buffer); });
+      [&] {
+        State().etc2.ReleaseCommandBuffer(command_buffer);
+        State().native_layouts.Reset(command_buffer);
+      });
   static const auto note = ResolveProcessFunction<void (*)(VkCommandBuffer)>(
       "mocktail_vr_xr_reset_command");
   if (result == VK_SUCCESS && note)
@@ -3575,7 +3590,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(
   }
   const VkResult result = mocktail::graphics::detail::ResetThenRetire(
       [&] { return host_reset(command_buffer, flags); },
-      [&] { State().etc2.ReleaseCommandBuffer(command_buffer); });
+      [&] {
+        State().etc2.ReleaseCommandBuffer(command_buffer);
+        State().native_layouts.Reset(command_buffer);
+      });
   static const auto note = ResolveProcessFunction<void (*)(VkCommandBuffer)>(
       "mocktail_vr_xr_reset_command");
   if (result == VK_SUCCESS && note)
@@ -3633,8 +3651,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
     observation.SetResult(prepare_status, HostDispatchForQueue(queue).device);
     return prepare_status;
   }
-  const VkResult result = State().text_overlay.QueueSubmit(
-      queue, submit_count, prepared, fence, LockedHostSubmit);
+  const VkResult result = State().native_layouts.Forward(
+      HostDispatchForQueue(queue).device, submit_count, prepared,
+      [&](const auto* host) {
+        return State().text_overlay.QueueSubmit(
+            queue, submit_count, host, fence, LockedHostSubmit);
+      });
   if (result == VK_SUCCESS)
     NoteVrSubmitted(queue, submit_count, prepared);
   observation.SetResult(result, HostDispatchForQueue(queue).device);
@@ -3669,8 +3691,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
     observation.SetResult(prepare_status, HostDispatchForQueue(queue).device);
     return prepare_status;
   }
-  const VkResult result = State().text_overlay.QueueSubmit2(
-      queue, submit_count, prepared, fence, LockedHostSubmit2);
+  const VkResult result = State().native_layouts.Forward(
+      HostDispatchForQueue(queue).device, submit_count, prepared,
+      [&](const auto* host) {
+        return State().text_overlay.QueueSubmit2(
+            queue, submit_count, host, fence, LockedHostSubmit2);
+      });
   if (result == VK_SUCCESS)
     NoteVrSubmitted2(queue, submit_count, prepared);
   observation.SetResult(result, HostDispatchForQueue(queue).device);
@@ -3705,8 +3731,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
     observation.SetResult(prepare_status, HostDispatchForQueue(queue).device);
     return prepare_status;
   }
-  const VkResult result = State().text_overlay.QueueSubmit2(
-      queue, submit_count, prepared, fence, LockedHostSubmit2KHR);
+  const VkResult result = State().native_layouts.Forward(
+      HostDispatchForQueue(queue).device, submit_count, prepared,
+      [&](const auto* host) {
+        return State().text_overlay.QueueSubmit2(
+            queue, submit_count, host, fence, LockedHostSubmit2KHR);
+      });
   if (result == VK_SUCCESS)
     NoteVrSubmitted2(queue, submit_count, prepared);
   observation.SetResult(result, HostDispatchForQueue(queue).device);
@@ -4116,6 +4146,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(
                                        "vkCreateImage", "memory");
   const VkResult result =
       State().etc2.CreateImage(device, create_info, allocator, image);
+  if (result == VK_SUCCESS && create_info && image)
+    State().native_layouts.Created(device, *image, *create_info);
   const auto record = State().vr_record_image.load(std::memory_order_acquire);
   if (result == VK_SUCCESS && record != nullptr && image != nullptr) {
     record(device, *image, create_info);
@@ -4131,6 +4163,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyImage(
   if (note != nullptr && image != VK_NULL_HANDLE) {
     note(image);
   }
+  State().native_layouts.Destroyed(device, image);
   State().etc2.DestroyImage(device, image, allocator);
 }
 
@@ -4368,9 +4401,9 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPushDescriptorSetWithTemplateKHR(
 VKAPI_ATTR void VKAPI_CALL vkCmdExecuteCommands(
     VkCommandBuffer command_buffer, std::uint32_t count,
     const VkCommandBuffer* secondaries) {
-  State().etc2.CmdExecuteCommands(
-      HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
-      count, secondaries);
+  const auto device = HostDispatchForCommandBuffer(command_buffer).device;
+  State().native_layouts.Execute(device, command_buffer, count, secondaries);
+  State().etc2.CmdExecuteCommands(device, command_buffer, count, secondaries);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
@@ -4486,8 +4519,9 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
           &image.dstQueueFamilyIndex, &image.oldLayout, image.newLayout);
     images = adjusted.data();
   }
-  State().etc2.CmdPipelineBarrier(HostDispatchForCommandBuffer(command).device,
-                                  command, src, dst, flags, memory_count,
+  const auto device = HostDispatchForCommandBuffer(command).device;
+  State().native_layouts.Record(device, command, image_count, images);
+  State().etc2.CmdPipelineBarrier(device, command, src, dst, flags, memory_count,
                                   memory, buffer_count, buffers, image_count,
                                   images);
 }
@@ -4513,8 +4547,11 @@ static void ForwardVrBarrier2(VkCommandBuffer command,
     adjusted_info.pImageMemoryBarriers = adjusted.data();
     info = &adjusted_info;
   }
-  State().etc2.CmdPipelineBarrier2(HostDispatchForCommandBuffer(command).device,
-                                   command, info);
+  const auto device = HostDispatchForCommandBuffer(command).device;
+  if (info)
+    State().native_layouts.Record(device, command, info->imageMemoryBarrierCount,
+                                  info->pImageMemoryBarriers, !info->pNext);
+  State().etc2.CmdPipelineBarrier2(device, command, info);
 }
 VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(VkCommandBuffer command,
                                                  const VkDependencyInfo *info) {
@@ -4549,8 +4586,10 @@ VKAPI_ATTR void VKAPI_CALL vkCmdWaitEvents(
     const VkMemoryBarrier* memory, std::uint32_t buffer_count,
     const VkBufferMemoryBarrier* buffers, std::uint32_t image_count,
     const VkImageMemoryBarrier* images) {
+  const auto device = HostDispatchForCommandBuffer(command_buffer).device;
+  State().native_layouts.Record(device, command_buffer, image_count, images, false);
   State().etc2.CmdWaitEvents(
-      HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
+      device, command_buffer,
       event_count, events, source_stage, destination_stage, memory_count,
       memory, buffer_count, buffers, image_count, images);
 }
@@ -4558,9 +4597,13 @@ VKAPI_ATTR void VKAPI_CALL vkCmdWaitEvents(
 VKAPI_ATTR void VKAPI_CALL vkCmdWaitEvents2(
     VkCommandBuffer command_buffer, std::uint32_t event_count,
     const VkEvent* events, const VkDependencyInfo* dependencies) {
-  State().etc2.CmdWaitEvents2(
-      HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
-      event_count, events, dependencies);
+  const auto device = HostDispatchForCommandBuffer(command_buffer).device;
+  if (dependencies && State().native_layouts.Enabled())
+    for (uint32_t i = 0; i < event_count; ++i)
+      State().native_layouts.Record(device, command_buffer,
+          dependencies[i].imageMemoryBarrierCount,
+          dependencies[i].pImageMemoryBarriers, false);
+  State().etc2.CmdWaitEvents2(device, command_buffer, event_count, events, dependencies);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkCmdSetEvent2(VkCommandBuffer command_buffer,
