@@ -11,6 +11,11 @@ Release notes on GitHub are taken from the matching section here.
 - The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
   `-- ms`, and the real one comes back with the connection.
 
+### Changed
+
+- Pin libplacebo v7.387.0 with a legacy Vulkan barrier stage-mask backport and Vulkan-Headers v1.4.372. Update the Arch, Flatpak and Nix dependency configuration for the patched private libplacebo build.
+- Exercise both direct and batched ETC2 decoder self-tests and reject corrupt batch output.
+
 ## [0.7.3] - 2026-12-24
 
 ### Performance
