@@ -23,8 +23,29 @@ The old `nightcap-perf` launcher and its commands are gone. [native-launcher-mig
 ## Evidence
 
 1. For steady-state A/B runs keep the game build, scene, camera, graphics quality, FPS limit and background load constant. Warm up first. Alternate baseline and candidate for at least three pairs. Compare median results for average FPS, slowest 1% FPS and P99 frame time. Separately measure a traversal that loads new content. Do not mix image-quality changes with equal-quality comparisons.
-2. Record with `mocktail --play --profile FILE` on both sides and compare with `scripts/summarize_profile_trace.py BEFORE AFTER`. Set `MOCKTAIL_FRAMES_ONLY=1` on both sides to record frame data without the adapter's detailed slices. Intervals measure Vulkan presentation calls, not physical display refreshes. See [BENCHMARKING.md](BENCHMARKING.md).
+2. Record with `mocktail --play --profile FILE` on both sides and compare with `scripts/summarize_profile_trace.py BEFORE AFTER`. Set `MOCKTAIL_FRAMES_ONLY=1` on both sides to record frame data without the adapter's detailed slices. Intervals measure Vulkan or OpenGL presentation attempts, not physical display refreshes. OpenGL detailed mode also records overlay and SDL swap slices; the CPU counters do not measure GPU execution. See [BENCHMARKING.md](BENCHMARKING.md).
 3. Compare the CPU texture decoder and JNI layer of two revisions with `scripts/ayaz_core_benchmark.sh BASE_COMMIT OUTPUT_DIR`. It checks that decoded bytes match and does not predict gameplay FPS.
+
+## OpenGL trace ownership
+
+The executable records GLES sessions through GLES-specific trace entry points.
+The direct Vulkan adapter retains its existing trace entry points and owns
+its own session. An explicit Vulkan-adapter preload also leaves trace
+ownership with that adapter. The GLES path does not open the file in these
+cases. Normal runs without `--profile` do not record slices or counters;
+frames-only mode does not install detailed GLES upload wrappers.
+
+## OpenGL texture profiling
+
+Detailed desktop GLES traces include 2D texture image, storage and subimage
+calls resolved through the window dispatch path, with dimensions, format and
+mip level (or storage level count). Nonzero subimage offsets have a separate
+slice name. Pixel-unpack buffer binds record only whether a buffer is bound.
+These are attempted CPU-side calls, not confirmed allocations or GPU timings.
+No texture bytes, object names or pointer values are recorded. Directly
+resolved functions that bypass the window path are not covered; XR and
+frames-only runs keep the original dispatch. This evidence is needed before
+changing ETC2 storage dimensions or texture memory policy on GLES.
 
 ## Present-thread analysis
 
@@ -61,3 +82,13 @@ dump lines, and any corresponding i915 reset or returned Vulkan error. A DRM
 wait stack alone does not identify the Vulkan API, and an outstanding call
 may never return `VK_ERROR_DEVICE_LOST`. The watchdog reports evidence only:
 it does not cancel waits, change timeouts, synthesize results, or free resources.
+
+
+## OpenGL GPU timer capability
+
+At GLES context initialization the `[gles]` line reports the actual renderer,
+the EXT_disjoint_timer_query extension, the relevant entry points and elapsed
+and timestamp counter widths. A zero counter width means that timer target
+does not provide useful timing; -1 means not queried. Non-null function
+addresses alone do not establish support. This diagnostic does not change
+Roblox's GPU time display, issue GPU work or read the disjoint flag.
