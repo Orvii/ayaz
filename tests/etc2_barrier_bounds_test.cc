@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace mocktail::graphics {
@@ -15,6 +16,15 @@ const auto kNative = Handle<VkDevice>(0x102);
 const auto kImage = Handle<VkImage>(0x103);
 const auto kCommand = Handle<VkCommandBuffer>(0x104);
 std::vector<VkImageSubresourceRange> ranges;
+std::vector<std::string> diagnostic_names;
+VKAPI_ATTR VkResult VKAPI_CALL NameImage(
+    VkDevice, const VkDebugUtilsObjectNameInfoEXT* info) {
+  EXPECT_EQ(info->sType, VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT);
+  EXPECT_EQ(info->objectType, VK_OBJECT_TYPE_IMAGE);
+  EXPECT_EQ(info->objectHandle, 0x103u);
+  diagnostic_names.emplace_back(info->pObjectName);
+  return VK_SUCCESS;
+}
 
 VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice, const VkImageCreateInfo*,
     const VkAllocationCallbacks*, VkImage* out) {
@@ -37,6 +47,7 @@ VKAPI_ATTR void VKAPI_CALL Barrier2(VkCommandBuffer, const VkDependencyInfo* inf
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL Get(VkDevice, const char* name) {
 #define PROC(n, f) if (std::strcmp(name, n) == 0) return reinterpret_cast<PFN_vkVoidFunction>(f)
   PROC("vkCreateImage", CreateImage);
+  PROC("vkSetDebugUtilsObjectNameEXT", NameImage);
   PROC("vkDestroyImage", DestroyImage);
   PROC("vkCmdPipelineBarrier", Barrier);
   PROC("vkCmdPipelineBarrier2", Barrier2);
@@ -125,5 +136,41 @@ TEST(Etc2BarrierBoundsTest, InvalidRemapNeverReachesDriverOrSubmit) {
   EXPECT_EQ(ranges[0].levelCount, VK_REMAINING_MIP_LEVELS);
   emulation.DestroyDevice(kDevice);
 }
+TEST(Etc2BarrierBoundsTest, DiagnosticImageNamesIdentifyRemappingOnlyWhenEnabled) {
+  ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "4", 1), 0);
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  ASSERT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+  diagnostic_names.clear();
+  Register(emulation, kDevice, true);
+  MakeImage(emulation, kDevice);
+  EXPECT_TRUE(diagnostic_names.empty());
+  emulation.DestroyDevice(kDevice);
+
+  VkPhysicalDeviceMemoryProperties memory{};
+  emulation.RegisterDevice(kDevice, Handle<VkPhysicalDevice>(0x105),
+                           true, memory, Get, false, false, false, false,
+                           true);
+  MakeImage(emulation, kDevice);
+  ASSERT_EQ(diagnostic_names.size(), 1u);
+  EXPECT_NE(diagnostic_names[0].find("ayaz etc2"), std::string::npos);
+  EXPECT_NE(diagnostic_names[0].find("extent=8x8x1 host_extent=32x32x1"),
+            std::string::npos);
+  EXPECT_NE(diagnostic_names[0].find("mips=4 host_mips=6 layers=1 top=2 initial=0"),
+            std::string::npos);
+  emulation.DestroyDevice(kDevice);
+
+  emulation.RegisterDevice(kNative, Handle<VkPhysicalDevice>(0x105),
+                           false, memory, Get, false, false, false, false,
+                           true);
+  MakeImage(emulation, kNative);
+  ASSERT_EQ(diagnostic_names.size(), 2u);
+  EXPECT_NE(diagnostic_names[1].find("ayaz native"), std::string::npos);
+  EXPECT_NE(diagnostic_names[1].find("extent=8x8x1 host_extent=8x8x1"),
+            std::string::npos);
+  EXPECT_NE(diagnostic_names[1].find("mips=4 host_mips=4 layers=1 top=0 initial=0"),
+            std::string::npos);
+  emulation.DestroyDevice(kNative);
+}
+
 }  // namespace
 }  // namespace mocktail::graphics

@@ -293,6 +293,7 @@ struct AdapterState {
       nullptr;
   VkInstance latest_instance = VK_NULL_HANDLE;
   std::uint32_t latest_instance_api = VK_API_VERSION_1_0;
+  bool latest_instance_diagnostic_names = false;
   std::string latest_instance_key;
   size_t active_instance_count = 0;
   // The game destroys and recreates its device on every rejoin, and the
@@ -2130,6 +2131,33 @@ vkCreateInstance(const VkInstanceCreateInfo* create_info,
                  status.message().c_str());
     return VK_ERROR_EXTENSION_NOT_PRESENT;
   }
+  // Only the validation run asks for additional image metadata. Enable
+  // debug utils on the host if advertised; do not change normal launches.
+  constexpr const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
+  const char* layers = std::getenv("VK_INSTANCE_LAYERS");
+  bool validation_requested =
+      layers != nullptr && std::strstr(layers, kValidationLayer) != nullptr;
+  for (uint32_t i = 0; i < create_info->enabledLayerCount; ++i) {
+    const char* layer = create_info->ppEnabledLayerNames[i];
+    validation_requested |= layer != nullptr &&
+                            std::strcmp(layer, kValidationLayer) == 0;
+  }
+  bool diagnostic_names = false;
+  if (validation_requested) {
+    if (std::find(translated.begin(), translated.end(),
+                  VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == translated.end()) {
+      VkResult extensions_result = VK_SUCCESS;
+      const auto extensions = AndroidVisibleExtensions(nullptr, &extensions_result);
+      if (std::any_of(extensions.begin(), extensions.end(), [](const auto& e) {
+            return std::strcmp(e.extensionName,
+                               VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
+          })) {
+        translated.emplace_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+      }
+    }
+    diagnostic_names = std::find(translated.begin(), translated.end(),
+                                 VK_EXT_DEBUG_UTILS_EXTENSION_NAME) != translated.end();
+  }
   std::vector<const char*> translated_names;
   translated_names.reserve(translated.size());
   for (const std::string& extension : translated) {
@@ -2214,6 +2242,9 @@ vkCreateInstance(const VkInstanceCreateInfo* create_info,
       ++state.active_instance_count;
       state.latest_instance = *instance;
       state.latest_instance_api = host_application_info.apiVersion;
+      state.latest_instance_diagnostic_names = diagnostic_names;
+      if (diagnostic_names)
+        std::fprintf(stderr, "  [vulkan] validation image provenance enabled\n");
       state.latest_instance_key = std::move(key);
       state.host_get_device_proc_addr.store(
           reinterpret_cast<PFN_vkGetDeviceProcAddr>(
@@ -2311,6 +2342,7 @@ vkDestroyInstance(VkInstance instance, const VkAllocationCallbacks* allocator) {
     state.host_surface_present_modes = nullptr;
     state.latest_instance = VK_NULL_HANDLE;
     state.latest_instance_api = VK_API_VERSION_1_0;
+    state.latest_instance_diagnostic_names = false;
     state.note_present.store(nullptr, std::memory_order_release);
     state.note_host_present_begin.store(nullptr, std::memory_order_release);
     state.note_host_present_end.store(nullptr, std::memory_order_release);
@@ -2525,6 +2557,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   const AdapterCallScope call_scope;
   VkInstance instance = VK_NULL_HANDLE;
   std::uint32_t instance_api = VK_API_VERSION_1_0;
+  bool diagnostic_names = false;
   PFN_vkGetInstanceProcAddr host_get_instance_proc_addr = nullptr;
   PFN_vkGetDeviceProcAddr host_get_device_proc_addr = nullptr;
   {
@@ -2532,6 +2565,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     std::lock_guard<std::mutex> lock(state.mutex);
     instance = state.latest_instance;
     instance_api = state.latest_instance_api;
+    diagnostic_names = state.latest_instance_diagnostic_names;
     host_get_instance_proc_addr = state.host_get_instance_proc_addr;
     host_get_device_proc_addr =
         state.host_get_device_proc_addr.load(std::memory_order_acquire);
@@ -2800,7 +2834,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                               memory_properties, host_get_device_proc_addr,
                               async_etc2 && enabled.vulkan12.timelineSemaphore == VK_TRUE,
                               bc_preferred, bc_textures && !bc_preferred,
-                              decode_wave32);
+                              decode_wave32, diagnostic_names);
   if (wave32_requested && !decode_wave32)
     std::fprintf(stderr, "  [vulkan] ETC2 Wave32 unavailable; using driver default\n");
   // A physical-device query of a supported device extension needs no

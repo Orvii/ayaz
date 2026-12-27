@@ -234,6 +234,7 @@ struct HostDevice {
   mutable std::atomic<bool> bc_low_memory{false};
   VkPhysicalDeviceMemoryProperties memory{};
   PFN_vkCreateImage create_image = nullptr;
+  PFN_vkSetDebugUtilsObjectNameEXT name_image = nullptr;
   PFN_vkDestroyImage destroy_image = nullptr;
   PFN_vkCreateImageView create_image_view = nullptr;
   PFN_vkCreateSampler create_sampler = nullptr;
@@ -4474,7 +4475,8 @@ void VulkanEtc2Emulation::RegisterDevice(
     VkDevice device, VkPhysicalDevice physical_device, bool emulated,
     const VkPhysicalDeviceMemoryProperties& memory,
     PFN_vkGetDeviceProcAddr get_device_proc_addr, bool timeline_semaphore,
-    bool bc_textures, bool bc_fallback, bool decode_wave32) {
+    bool bc_textures, bool bc_fallback, bool decode_wave32,
+    bool diagnostic_image_names) {
   if (device == VK_NULL_HANDLE || get_device_proc_addr == nullptr) {
     return;
   }
@@ -4513,6 +4515,10 @@ void VulkanEtc2Emulation::RegisterDevice(
     state_->upscale_budget = video_memory / 8;
   }
   dev->create_image = DeviceProc<PFN_vkCreateImage>(get, device, "vkCreateImage");
+  if (diagnostic_image_names) {
+    dev->name_image = DeviceProc<PFN_vkSetDebugUtilsObjectNameEXT>(
+        get, device, "vkSetDebugUtilsObjectNameEXT");
+  }
   dev->destroy_image =
       DeviceProc<PFN_vkDestroyImage>(get, device, "vkDestroyImage");
   dev->create_image_view =
@@ -4862,6 +4868,39 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
   g_devices_generation.fetch_add(1, std::memory_order_acq_rel);
 }
 
+namespace {
+
+// Attach only structural metadata. Validation can then identify the image
+// without logging textures, raw handles or application-provided names.
+void NameDiagnosticImage(const HostDevice& dev, VkImage image,
+                         const VkImageCreateInfo& guest,
+                         const VkImageCreateInfo& host, uint32_t top,
+                         bool emulated) {
+  if (dev.name_image == nullptr || image == VK_NULL_HANDLE) return;
+  char name[256];
+  std::snprintf(name, sizeof(name),
+      "ayaz %s guest=%d host=%d extent=%ux%ux%u host_extent=%ux%ux%u "
+      "mips=%u host_mips=%u layers=%u top=%u initial=%d usage=%u",
+      emulated ? "etc2" : "native",
+      static_cast<int>(guest.format), static_cast<int>(host.format),
+      guest.extent.width, guest.extent.height, guest.extent.depth,
+      host.extent.width, host.extent.height, host.extent.depth,
+      guest.mipLevels, host.mipLevels, guest.arrayLayers, top,
+      static_cast<int>(host.initialLayout), host.usage);
+  VkDebugUtilsObjectNameInfoEXT info{};
+  info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
+  info.objectType = VK_OBJECT_TYPE_IMAGE;
+#if VK_USE_64_BIT_PTR_DEFINES
+  info.objectHandle = reinterpret_cast<uintptr_t>(image);
+#else
+  info.objectHandle = image;
+#endif
+  info.pObjectName = name;
+  (void)dev.name_image(dev.device, &info);
+}
+
+}  // namespace
+
 VkResult VulkanEtc2Emulation::CreateImage(VkDevice device,
                                           const VkImageCreateInfo* create_info,
                                           const VkAllocationCallbacks* allocator,
@@ -4873,7 +4912,12 @@ VkResult VulkanEtc2Emulation::CreateImage(VkDevice device,
   Etc2EmulatedFormat format;
   if (!dev->emulated || create_info == nullptr ||
       !LookupEmulatedEtc2Format(create_info->format, &format)) {
-    return dev->create_image(device, create_info, allocator, image);
+    const VkResult result =
+        dev->create_image(device, create_info, allocator, image);
+    if (result == VK_SUCCESS && create_info != nullptr && image != nullptr) {
+      NameDiagnosticImage(*dev, *image, *create_info, *create_info, 0, false);
+    }
+    return result;
   }
   VkImageCreateInfo host_info = *create_info;
   host_info.flags &= ~static_cast<VkImageCreateFlags>(
@@ -4992,6 +5036,7 @@ VkResult VulkanEtc2Emulation::CreateImage(VkDevice device,
     result = dev->create_image(device, &host_info, allocator, image);
   }
   if (result == VK_SUCCESS && image != nullptr) {
+    NameDiagnosticImage(*dev, *image, *create_info, host_info, top, true);
     EmulatedTextureBytes bytes;
     if (!Etc2ImageByteCounts(format.etc_format, create_info->extent,
                              create_info->mipLevels, create_info->arrayLayers,
