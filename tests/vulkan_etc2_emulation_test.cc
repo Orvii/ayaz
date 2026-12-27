@@ -127,12 +127,6 @@ TEST(VulkanEtc2EmulationTest, HaswellGpuDecodeDefaultsToCpu) {
       EXPECT_FALSE(GpuBcTranscodeSupported(properties));
     }
     EXPECT_FALSE(VulkanHostObjectReuseSupported(properties));
-    for (auto value : {static_cast<const char*>(nullptr), "0", "auto", "1"}) {
-      EXPECT_EQ(Etc2AsyncDecodeSupported(properties, value),
-                value == nullptr || value[0] != '0');
-      EXPECT_EQ(VulkanTextOverlaySupported(properties, value),
-                value == nullptr || value[0] != '0');
-    }
   }
 }
 
@@ -157,11 +151,12 @@ TEST(VulkanEtc2EmulationTest, HaswellGpuDecodePolicyLeavesOtherDevicesUnchanged)
     EXPECT_EQ(SelectEtc2GpuDecodePolicy(properties, "1"),
               Etc2GpuDecodePolicy::kEnabled);
     EXPECT_TRUE(VulkanHostObjectReuseSupported(properties));
-    for (auto value : {static_cast<const char*>(nullptr), "0", "auto", "1"}) {
-      const bool enabled = value == nullptr || value[0] != '0';
-      EXPECT_EQ(Etc2AsyncDecodeSupported(properties, value), enabled);
-      EXPECT_EQ(VulkanTextOverlaySupported(properties, value), enabled);
-    }
+  }
+  // These two policies are no longer device-dependent.
+  for (auto value : {static_cast<const char*>(nullptr), "0", "auto", "1"}) {
+    const bool enabled = value == nullptr || value[0] != '0';
+    EXPECT_EQ(Etc2AsyncDecodeSupported(value), enabled);
+    EXPECT_EQ(VulkanTextOverlaySupported(value), enabled);
   }
 }
 

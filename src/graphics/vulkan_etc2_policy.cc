@@ -158,15 +158,13 @@ bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties
   return !IsHaswellIntelGpu(properties);
 }
 
-bool Etc2AsyncDecodeSupported(const VkPhysicalDeviceProperties&,
-                              const char* value) {
+bool Etc2AsyncDecodeSupported(const char* value) {
   // CPU decode can use the timeline path on Haswell too. Keep the explicit
   // synchronous override for diagnosis; GPU decode policy is independent.
   return OnUnlessZero(value);
 }
 
-bool VulkanTextOverlaySupported(const VkPhysicalDeviceProperties&,
-                                const char* value) {
+bool VulkanTextOverlaySupported(const char* value) {
   // Keep text entry visible on Haswell while investigating device loss.
   // An explicit zero remains available for diagnostic isolation.
   return OnUnlessZero(value);

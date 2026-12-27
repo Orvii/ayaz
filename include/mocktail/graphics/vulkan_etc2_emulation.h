@@ -70,13 +70,11 @@ bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties
 
 // CPU upload preparation uses the asynchronous path when supported by the
 // device timeline feature. Exact "0" disables it on every GPU.
-bool Etc2AsyncDecodeSupported(const VkPhysicalDeviceProperties& properties,
-                              const char* value);
+bool Etc2AsyncDecodeSupported(const char* value);
 
-// Same-surface Vulkan text compositing defaults off on Haswell while
-// investigating device loss. Exact "1" opts in; "0" disables it everywhere.
-bool VulkanTextOverlaySupported(const VkPhysicalDeviceProperties& properties,
-                                const char* value);
+// Same-surface Vulkan text compositing defaults on for every GPU.
+// "0" disables it for diagnostic isolation.
+bool VulkanTextOverlaySupported(const char* value);
 
 // Independent of the BC encoder policy: only Haswell defaults to CPU ETC2
 // decode (#28). "0" disables GPU decode everywhere; exact "1" explicitly

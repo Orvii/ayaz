@@ -2812,7 +2812,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
       bc_textures && mocktail::graphics::Etc2BcTranscodeEnabled(
                          std::getenv("MOCKTAIL_ETC2_BC_TRANSCODE"));
   const bool async_etc2 = mocktail::graphics::Etc2AsyncDecodeSupported(
-      properties, std::getenv("MOCKTAIL_ETC2_ASYNC_DECODE"));
+      std::getenv("MOCKTAIL_ETC2_ASYNC_DECODE"));
   if (etc2_emulated && !async_etc2) {
     std::fprintf(stderr,
                  "  [vulkan] synchronous ETC2 CPU upload preparation\n");
@@ -2931,7 +2931,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     State().native_layouts.Enable(*device, graphics_family, host_get_device_proc_addr);
   }
   const bool overlay_allowed = mocktail::graphics::VulkanTextOverlaySupported(
-      properties, std::getenv("MOCKTAIL_VULKAN_TEXT_OVERLAY"));
+      std::getenv("MOCKTAIL_VULKAN_TEXT_OVERLAY"));
   // Without a registered device, the compositor forwards the original
   // present; it never imports the device or wraps its swapchain images.
   const bool registered =
