@@ -1677,11 +1677,12 @@ void WatchForStalls() {
             !g_app_exiting.load(std::memory_order_acquire) &&
             g_vulkan_present_progress_gate.SnapshotStall(
                 SDL_GetTicksNS(), VulkanHangRestartGate::kThresholdNs, &fresh) &&
+            VulkanHangRestartGate::IsPresentCall(fresh) &&
             fresh.stage == report.stage && fresh.call_sequence == report.call_sequence &&
             fresh.frame_count == report.frame_count && fresh.thread_id == report.thread_id &&
             fresh.elapsed_ns >= VulkanHangRestartGate::kThresholdNs) {
           LogVulkanPresentStall(fresh, SDL_GetTicksNS(), "recovery");
-          fprintf(stderr, "  [vulkan] persistent host present stall; requesting one process restart\n");
+          fprintf(stderr, "  [vulkan] persistent present stall; requesting one process restart\n");
           runtime::RequestVulkanHangRestart();
           fprintf(stderr, "  [vulkan] process restart unavailable or cancelled\n");
         }

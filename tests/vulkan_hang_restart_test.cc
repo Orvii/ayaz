@@ -44,6 +44,31 @@ TEST(VulkanHangRestartTest, RequiresContinuousSameFocusedHostPresent) {
   EXPECT_FALSE(gate.Observe(7 * t + 3, true, &report));
 }
 
+TEST(VulkanHangRestartTest, RecognizesAdapterPresentButNotOtherCalls) {
+  VulkanHangRestartGate gate;
+  constexpr uint64_t t = VulkanHangRestartGate::kThresholdNs;
+  VulkanPresentStallReport report;
+  report.stage = VulkanPresentStallStage::kInsideVulkanCall;
+  report.call_name = "vkQueuePresentKHR(adapter)";
+  report.call_sequence = 7;
+  report.frame_count = 123;
+  report.thread_id = report.last_present_thread_id = 42;
+  report.elapsed_ns = 400'000'000;
+  EXPECT_FALSE(gate.Observe(1, true, &report));
+  report.elapsed_ns = t;
+  EXPECT_FALSE(gate.Observe(t, true, &report));
+  EXPECT_TRUE(gate.Observe(t + 1, true, &report));
+  report.call_name = "vkWaitForFences";
+  EXPECT_FALSE(gate.Observe(2 * t + 1, true, &report));
+  report.call_name = "vkQueuePresentKHR(adapter)";
+  EXPECT_FALSE(gate.Observe(3 * t + 1, true, &report));
+  // Host-present sequence numbers use a different counter. Never combine
+  // time from different stages, even if their numeric IDs match.
+  report.stage = VulkanPresentStallStage::kInsideHostPresent;
+  EXPECT_FALSE(gate.Observe(4 * t + 1, true, &report));
+  EXPECT_TRUE(gate.Observe(5 * t + 1, true, &report));
+}
+
 TEST(VulkanHangRestartTest, HelperRestartsOnlyAfterExitAndClosesInheritedFds) {
   char directory[] = "/tmp/ayaz-hang-restart-test.XXXXXX";
   ASSERT_NE(mkdtemp(directory), nullptr);

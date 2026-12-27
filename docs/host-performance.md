@@ -93,8 +93,8 @@ wait stack alone does not identify the Vulkan API, and an outstanding call
 may never return `VK_ERROR_DEVICE_LOST`. The diagnostic watchdog does not cancel
 waits, change Vulkan timeouts, synthesize results, or free resources.
 On an ordinary single-Haswell desktop launch, a separate recovery gate can
-restart the Ayaz process once if the same render-thread host present remains
-blocked for 30 seconds of observations while the last observed window state
+restart the Ayaz process once if the same render-thread host or adapter present
+remains blocked for 10 seconds of observations while the last observed window state
 is visible and focused. A pre-armed Linux helper waits for the old process to
 exit and for the instance and data locks to become available before starting a
 fresh client. The game session is lost, and join links are not replayed. If the
