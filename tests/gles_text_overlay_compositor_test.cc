@@ -375,6 +375,67 @@ TEST_F(GlesTextOverlayRenderingTest, SkipsABadLayerAndCachesEachLayer) {
   EXPECT_EQ(GL(GetError)(), GLenum{GL_NO_ERROR});
 }
 
+TEST_F(GlesTextOverlayRenderingTest, CachedAndUpdatedLayersRestoreDrawAndUnpackState) {
+  // Start with the blend and viewport state the overlay actually needs,
+  // while keeping non-default guest pixel unpack and texture bindings.
+  GL(Enable)(GL_BLEND);
+  GL(BlendEquationSeparate)(GL_FUNC_ADD, GL_FUNC_ADD);
+  GL(BlendFuncSeparate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
+                        GL_ONE_MINUS_SRC_ALPHA);
+  GL(Viewport)(0, 0, pixel_width, pixel_height);
+  GLuint buffer = 0, texture = 0, sampler = 0;
+  GL(GenBuffers)(1, &buffer);
+  GL(BindBuffer)(GL_PIXEL_UNPACK_BUFFER, buffer);
+  GL(BufferData)(GL_PIXEL_UNPACK_BUFFER, 128, nullptr, GL_STATIC_DRAW);
+  GL(PixelStorei)(GL_UNPACK_ALIGNMENT, 8);
+  GL(PixelStorei)(GL_UNPACK_ROW_LENGTH, 9);
+  GL(PixelStorei)(GL_UNPACK_SKIP_ROWS, 1);
+  GL(PixelStorei)(GL_UNPACK_SKIP_PIXELS, 2);
+  GL(ActiveTexture)(GL_TEXTURE0);
+  GL(GenTextures)(1, &texture);
+  GL(BindTexture)(GL_TEXTURE_2D, texture);
+  GL(GenSamplers)(1, &sampler);
+  GL(BindSampler)(0, sampler);
+  const auto before = Snapshot();
+  ASSERT_EQ(GL(GetError)(), GLenum{GL_NO_ERROR});
+  ASSERT_TRUE(compositor->Draw(window));
+  EXPECT_EQ(Snapshot(), before);
+  ASSERT_TRUE(compositor->Draw(window));
+  EXPECT_EQ(g_copies, 1);
+  EXPECT_EQ(Snapshot(), before);
+  ++g_frame.revision;
+  g_copy_succeeds = false;
+  Clear();
+  EXPECT_FALSE(compositor->Draw(window));
+  EXPECT_EQ(Snapshot(), before);
+  EXPECT_EQ(Pixel(35, 16), (std::array<std::uint8_t, 4>{0, 0, 255, 255}));
+  g_copy_succeeds = true;
+  ASSERT_TRUE(compositor->Draw(window));
+  EXPECT_EQ(Snapshot(), before);
+  EXPECT_EQ(Pixel(35, 16), (std::array<std::uint8_t, 4>{0, 255, 0, 255}));
+  EXPECT_EQ(GL(GetError)(), GLenum{GL_NO_ERROR});
+}
+
+TEST_F(GlesTextOverlayRenderingTest, UpdatesAndResizesOwnedTextureStorage) {
+  g_layer_pixels.clear();
+  g_layers = {Layer(101, 16, 8, 2, {255, 0, 0, 255})};
+  GlesTextOverlayCompositor layered(
+      GlesTextOverlaySource{MayPresent, Query, CopyLayer, QueryLayers});
+  auto before = Snapshot();
+  ASSERT_TRUE(layered.Draw(window));
+  EXPECT_EQ(Pixel(33, 17), (std::array<std::uint8_t, 4>{255, 0, 0, 255}));
+  g_layers = {Layer(102, 16, 8, 2, {0, 255, 0, 255})};
+  ASSERT_TRUE(layered.Draw(window));
+  EXPECT_EQ(Pixel(33, 17), (std::array<std::uint8_t, 4>{0, 255, 0, 255}));
+  Clear();
+  g_layers = {Layer(103, 16, 8, 1, {255, 255, 255, 255})};
+  ASSERT_TRUE(layered.Draw(window));
+  EXPECT_EQ(Pixel(33, 17), (std::array<std::uint8_t, 4>{255, 255, 255, 255}));
+  EXPECT_EQ(Pixel(35, 19), (std::array<std::uint8_t, 4>{0, 0, 255, 255}));
+  EXPECT_EQ(Snapshot(), before);
+  EXPECT_EQ(GL(GetError)(), GLenum{GL_NO_ERROR});
+}
+
 #undef GL
 
 } // namespace
