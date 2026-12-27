@@ -1461,6 +1461,10 @@ struct VulkanEtc2Emulation::State {
     g_lod_generation.fetch_add(1, std::memory_order_acq_rel);
   }
 
+  // Protect guest mapping lifetime and hidden source maps through gathering
+  // or deferred-read ticket publication. Take before mutex; the dispatcher
+  // never takes this lock, including when an unmap waits for its reads.
+  std::mutex mapping_mutex;
   std::mutex mutex;
   std::mutex devices_mutex;
   std::unordered_map<VkPhysicalDevice, bool> physical_devices;
@@ -5522,6 +5526,9 @@ VkResult VulkanEtc2Emulation::MapMemory(VkDevice device, VkDeviceMemory memory,
   if (dev == nullptr || dev->map_memory == nullptr) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  std::unique_lock<std::mutex> mapping_lock(state_->mapping_mutex,
+                                             std::defer_lock);
+  if (dev->emulated) mapping_lock.lock();
   const VkResult result =
       dev->map_memory(device, memory, offset, size, flags, data);
   if (result == VK_SUCCESS && dev->emulated && data != nullptr) {
@@ -5538,6 +5545,9 @@ VkResult VulkanEtc2Emulation::MapMemory2(VkDevice device,
   if (dev == nullptr || dev->map_memory2 == nullptr) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  std::unique_lock<std::mutex> mapping_lock(state_->mapping_mutex,
+                                             std::defer_lock);
+  if (dev->emulated) mapping_lock.lock();
   const VkResult result = dev->map_memory2(device, info, data);
   if (result == VK_SUCCESS && dev->emulated && info != nullptr &&
       data != nullptr) {
@@ -5552,6 +5562,9 @@ void VulkanEtc2Emulation::UnmapMemory(VkDevice device, VkDeviceMemory memory) {
   if (dev == nullptr || dev->unmap_memory == nullptr) {
     return;
   }
+  std::unique_lock<std::mutex> mapping_lock(state_->mapping_mutex,
+                                             std::defer_lock);
+  if (dev->emulated) mapping_lock.lock();
   if (dev->emulated) {
     // A deferred gather reads this mapping on a worker, so it must finish
     // before the pointer stops being valid.
@@ -5568,6 +5581,9 @@ VkResult VulkanEtc2Emulation::UnmapMemory2(VkDevice device,
   if (dev == nullptr || dev->unmap_memory2 == nullptr) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  std::unique_lock<std::mutex> mapping_lock(state_->mapping_mutex,
+                                             std::defer_lock);
+  if (dev->emulated) mapping_lock.lock();
   if (dev->emulated && info != nullptr) {
     state_->WaitForReadsOf(info->memory);
     std::lock_guard<std::mutex> lock(state_->mutex);
@@ -5582,6 +5598,9 @@ void VulkanEtc2Emulation::FreeMemory(VkDevice device, VkDeviceMemory memory,
   if (dev == nullptr || dev->free_memory == nullptr) {
     return;
   }
+  std::unique_lock<std::mutex> mapping_lock(state_->mapping_mutex,
+                                             std::defer_lock);
+  if (dev->emulated) mapping_lock.lock();
   if (dev->emulated) {
     state_->WaitForReadsOf(memory);
     std::lock_guard<std::mutex> lock(state_->mutex);
@@ -6958,6 +6977,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       !state_->has_commands.load(std::memory_order_acquire)) {
     return result;
   }
+  std::unique_lock<std::mutex> mapping_lock(state_->mapping_mutex);
   struct Work {
     PendingUpload upload;
     std::uint8_t* source = nullptr;

@@ -2,6 +2,10 @@
 
 #include <gtest/gtest.h>
 #include <array>
+#include <chrono>
+#include <condition_variable>
+#include <future>
+#include <mutex>
 #include <cstring>
 #include <limits>
 
@@ -130,6 +134,102 @@ void MakeBuffer(VulkanEtc2Emulation& emulation, VkDeviceSize size) {
   ASSERT_EQ(buffer, kSource);
   ASSERT_EQ(emulation.BindBufferMemory(kDevice, buffer, kMemory, 0), VK_SUCCESS);
 }
+// A host mapping is exclusive even while the driver is returning it.
+struct MappingRaceDriver {
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool mapped = false;
+  bool entered = false;
+  bool proceed = false;
+};
+MappingRaceDriver* mapping_race = nullptr;
+
+VKAPI_ATTR VkResult VKAPI_CALL BlockingSourceMap(
+    VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
+    VkDeviceSize size, VkMemoryMapFlags flags, void** out) {
+  if (memory != kMemory) return Map(device, memory, offset, size, flags, out);
+  auto& race = *mapping_race;
+  std::unique_lock<std::mutex> lock(race.mutex);
+  if (race.mapped) return VK_ERROR_MEMORY_MAP_FAILED;
+  race.mapped = true;
+  if (!race.entered) {
+    race.entered = true;
+    race.changed.notify_all();
+    race.changed.wait(lock, [&] { return race.proceed; });
+  }
+  *out = source_bytes.data() + offset;
+  return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL BlockingSourceUnmap(VkDevice, VkDeviceMemory memory) {
+  if (memory != kMemory) return;
+  std::lock_guard<std::mutex> lock(mapping_race->mutex);
+  mapping_race->mapped = false;
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL MappingRaceGet(VkDevice device,
+                                                        const char* name) {
+  if (std::strcmp(name, "vkMapMemory") == 0)
+    return reinterpret_cast<PFN_vkVoidFunction>(BlockingSourceMap);
+  if (std::strcmp(name, "vkUnmapMemory") == 0)
+    return reinterpret_cast<PFN_vkVoidFunction>(BlockingSourceUnmap);
+  return Get(device, name);
+}
+
+TEST(Etc2MappingLifetimeTest, GuestMapWaitsForTemporarySourceMap) {
+  MappingRaceDriver race;
+  mapping_race = &race;
+  VulkanEtc2Emulation emulation(4096, 0, false);
+  VkPhysicalDeviceMemoryProperties memory{};
+  memory.memoryTypeCount = 1;
+  memory.memoryTypes[0].propertyFlags =
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  emulation.RegisterDevice(kDevice, kPhysical, true, memory, MappingRaceGet);
+  Track(emulation, source_bytes.size());
+  MakeBuffer(emulation, 64);
+  Record(emulation);
+  auto submit = std::async(std::launch::async, [&] {
+    return emulation.PrepareSubmit(&kCommand, 1, false).status;
+  });
+  bool entered;
+  {
+    std::unique_lock<std::mutex> lock(race.mutex);
+    entered = race.changed.wait_for(lock, std::chrono::seconds(2),
+                                   [&] { return race.entered; });
+    if (!entered) {
+      race.proceed = true;
+      race.changed.notify_all();
+    }
+  }
+  if (!entered) {
+    submit.wait();
+    FAIL() << "temporary map was not reached";
+  }
+
+  std::promise<void> starting;
+  auto started = starting.get_future();
+  auto guest = std::async(std::launch::async, [&] {
+    starting.set_value();
+    void* mapped = nullptr;
+    return emulation.MapMemory(kDevice, kMemory, 0, 64, 0, &mapped);
+  });
+  started.wait();
+  const bool waited = guest.wait_for(std::chrono::milliseconds(100)) ==
+                      std::future_status::timeout;
+  {
+    std::lock_guard<std::mutex> lock(race.mutex);
+    race.proceed = true;
+    race.changed.notify_all();
+  }
+  EXPECT_EQ(submit.get(), VK_SUCCESS);
+  const auto mapped = guest.get();
+  EXPECT_TRUE(waited);
+  EXPECT_EQ(mapped, VK_SUCCESS);
+  if (mapped == VK_SUCCESS) emulation.UnmapMemory(kDevice, kMemory);
+  emulation.DestroyDevice(kDevice);
+  mapping_race = nullptr;
+}
+
 TEST(Etc2CpuUploadFailureTest, MissingBindingRejectsPreparation) {
   VulkanEtc2Emulation emulation(4096, 0, false);
   Register(emulation);
