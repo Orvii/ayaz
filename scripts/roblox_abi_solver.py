@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright 2026 Mocktail Project Authors
+# Modified by the Ayaz project: neighbour scores are collected once per function.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -139,6 +140,13 @@ def _share(expected: Sequence[Any], present: set[Any]) -> float | None:
     if not expected:
         return None
     return sum(1 for item in expected if item in present) / len(expected)
+
+
+def _counted_share(expected: collections.Counter, present: set[Any]) -> float | None:
+    """`_share` for a counted list: walks the candidate's side, not `expected`."""
+    if not expected:
+        return None
+    return sum(expected[item] for item in present if item in expected) / expected.total()
 
 
 def _weighted(parts: Sequence[tuple[float | None, float]]) -> float:
@@ -282,21 +290,30 @@ class Solver(TARGETS.TargetDerivation):
         needed = max(1, len(refs) // 2)
         return {user for user in found_by_rare if votes[user] >= needed}
 
-    def _graph_score(self, start: int, other: int) -> float:
+    def _graph_scores(self, start: int, others: set[int]) -> dict[int, float]:
+        # An allocator has tens of thousands of callers and thousands of
+        # candidates, so its mapped neighbours are collected only once.
         reference = self.reference.functions[start]
-        candidate = self.candidate.functions[other]
-        size = min(reference.size, candidate.size) / max(reference.size, candidate.size)
-        calls = [self.pairs[c] for c in reference.calls if c in self.pairs]
-        callers = [self.pairs[c] for c in self.reference.callers.get(start, ()) if c in self.pairs]
-        data = [self.data_map[t] for t in reference.refs if t in self.data_map]
-        return _weighted(
-            (
-                (size, 1.0),
-                (_share(calls, set(candidate.calls)), 2.0),
-                (_share(callers, set(self.candidate.callers.get(other, ()))), 2.0),
-                (_share(data, set(candidate.refs)), 2.0),
-            )
+        calls = collections.Counter(self.pairs[c] for c in reference.calls if c in self.pairs)
+        callers = collections.Counter(
+            self.pairs[c] for c in self.reference.callers.get(start, ()) if c in self.pairs
         )
+        data = collections.Counter(
+            self.data_map[t] for t in reference.refs if t in self.data_map
+        )
+        scores = {}
+        for other in others:
+            candidate = self.candidate.functions[other]
+            size = min(reference.size, candidate.size) / max(reference.size, candidate.size)
+            scores[other] = _weighted(
+                (
+                    (size, 1.0),
+                    (_counted_share(calls, set(candidate.calls)), 2.0),
+                    (_counted_share(callers, set(self.candidate.callers.get(other, ()))), 2.0),
+                    (_counted_share(data, set(candidate.refs)), 2.0),
+                )
+            )
+        return scores
 
     def _full_score(self, start: int, other: int, graph: float) -> float:
         similarity = difflib.SequenceMatcher(
@@ -352,7 +369,7 @@ class Solver(TARGETS.TargetDerivation):
             and self.candidate.functions[other].size <= 8 * size + 64
             and (contract is None or contract(self.candidate.image, other))
         }
-        graph = {other: self._graph_score(start, other) for other in candidates}
+        graph = self._graph_scores(start, candidates)
         shortlist = sorted(candidates, key=graph.__getitem__, reverse=True)[:FULL_SCORE_LIMIT]
         if vtable_slot in candidates and vtable_slot not in shortlist:
             shortlist.append(vtable_slot)

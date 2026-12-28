@@ -155,8 +155,24 @@ To run the provider check yourself (needs Python's `requests`):
 python3 scripts/check_payload_source_drift.py --check-latest
 ```
 
+A second daily workflow, `Roblox compatibility candidate`, prepares Ayaz's own
+profile for a new `x86_64` build without waiting for Nightcap. It downloads the
+build, checks that Roblox signed it, derives its addresses from the supported
+build and has a second, independent solver confirm every one. It never runs
+Roblox. The result is an artifact with an `experimental` entry that is not
+allowed by default; the Roblox client itself is not uploaded.
+
+To prepare a candidate yourself (needs Python's `capstone`, and `apksigner` and
+`aapt` from the Android build-tools):
+
+```bash
+python3 scripts/prepare_compatibility_candidate.py \
+  --work-dir ~/.cache/ayaz-candidate --output candidate.json
+```
+
 A new compatibility profile is added only after signature verification, native
 CI and a test in a real game.
+`arm64-v8a` profiles are not derived yet.
 
 ## Building
 
@@ -178,7 +194,7 @@ sudo apt install build-essential cmake git ninja-build pkg-config lld \
   nlohmann-json3-dev libyaml-dev libpng-dev libelf-dev libminizip-dev \
   libcapstone-dev libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
   libsecret-1-dev libutf8proc-dev libfontconfig1-dev libegl-dev libvulkan-dev \
-  libplacebo-dev libavcodec-dev zlib1g-dev
+  libplacebo-dev libavcodec-dev zlib1g-dev meson patch libshaderc-dev python3-jinja2
 ```
 
 </details>
@@ -190,7 +206,7 @@ sudo apt install build-essential cmake git ninja-build pkg-config lld \
 sudo pacman -S --needed base-devel cmake git ninja pkgconf lld sdl3 sdl3_ttf \
   curl openssl nlohmann-json libyaml libpng libelf minizip capstone gtk4 \
   libadwaita libsecret webkitgtk-6.0 libutf8proc fontconfig libglvnd \
-  libplacebo ffmpeg vulkan-headers vulkan-icd-loader zlib
+  libplacebo ffmpeg vulkan-headers vulkan-icd-loader zlib meson patch shaderc python-jinja
 ```
 
 </details>
@@ -205,7 +221,7 @@ sudo dnf install gcc-c++ make cmake git ninja-build pkgconf-pkg-config lld \
   minizip-ng-compat-devel capstone-devel gtk4-devel libadwaita-devel \
   webkitgtk6.0-devel libsecret-devel utf8proc-devel fontconfig-devel \
   libglvnd-devel vulkan-headers vulkan-loader-devel libplacebo-devel \
-  ffmpeg-free-devel zlib-ng-compat-devel
+  ffmpeg-free-devel zlib-ng-compat-devel meson patch shaderc-devel python3-jinja2
 ```
 
 </details>

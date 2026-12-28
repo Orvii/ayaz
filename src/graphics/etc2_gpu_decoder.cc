@@ -717,10 +717,29 @@ bool Etc2GpuDecoder::SelfTest(VkQueue queue, std::uint32_t queue_family,
     source_bytes += VkDeviceSize{kTexelBlocks} * kTexelBlocks * 64;
     jobs.push_back(job);
   }
+  // The normal uploads use a table of push constants for small jobs.
+  // Exercise mixed extents and formats through that path as well as the
+  // individual dispatches, with independent outputs and padded source rows.
+  const std::size_t direct_count = jobs.size();
+  if (!transcode_only) {
+    for (std::size_t i = 0; i < std::size(kFormats); ++i) {
+      Etc2GpuJob job = jobs[i];
+      job.blocks_wide = 1 + static_cast<std::uint32_t>(i) * 2;
+      job.blocks_high = 13 - static_cast<std::uint32_t>(i) * 2;
+      jobs.push_back(job);
+    }
+  }
   VkDeviceSize total = source_bytes;
   for (Etc2GpuJob& job : jobs) {
     job.destination_offset = total;
     total += Etc2GpuOutputBytes(job);
+  }
+  std::vector<VkDeviceSize> batch_entries;
+  for (std::size_t i = direct_count; i < jobs.size(); ++i) {
+    // Like the real staging allocator, leave room for adjacent job entries.
+    total = (total + 255) / 256 * 256;
+    batch_entries.push_back(total);
+    total += 3 * kJobEntryBytes;
   }
   std::vector<std::uint8_t> source(source_bytes);
   std::uint64_t state = 0x9E3779B97F4A7C15ULL;
@@ -765,7 +784,9 @@ bool Etc2GpuDecoder::SelfTest(VkQueue queue, std::uint32_t queue_family,
   constexpr VkMemoryPropertyFlags kHost =
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   void* mapped = nullptr;
-  if (!CreateBuffer(total, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, memory, kHost,
+  const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+      (batch_entries.empty() ? 0 : VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  if (!CreateBuffer(total, usage, memory, kHost,
                     kHost, &buffer, &buffer_memory) ||
       p.map_memory(device_, buffer_memory, 0, VK_WHOLE_SIZE, 0, &mapped) !=
           VK_SUCCESS) {
@@ -796,8 +817,27 @@ bool Etc2GpuDecoder::SelfTest(VkQueue queue, std::uint32_t queue_family,
           VK_SUCCESS ||
       !CreateBinding(buffer, buffer, &binding) ||
       p.begin_command_buffer(command_buffer, &begin) != VK_SUCCESS ||
-      !Record(command_buffer, binding, jobs.data(), jobs.size())) {
+      !Record(command_buffer, binding, jobs.data(), direct_count)) {
     return finish(false, "self-test recording failed");
+  }
+  if (!batch_entries.empty()) {
+    for (std::size_t i = 0; i < batch_entries.size(); ++i) {
+      if (!RecordJobEntries(command_buffer, buffer, batch_entries[i],
+                            &jobs[direct_count + i], 1)) {
+        return finish(false, "self-test batch table recording failed");
+      }
+    }
+    VkMemoryBarrier table{};
+    table.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    table.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    table.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    p.cmd_pipeline_barrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &table,
+                           0, nullptr, 0, nullptr);
+    if (!RecordBatch(command_buffer, binding, jobs.data() + direct_count,
+                     batch_entries.data(), batch_entries.size())) {
+      return finish(false, "self-test batch recording failed");
+    }
   }
   VkMemoryBarrier barrier{};
   barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -860,7 +900,9 @@ bool Etc2GpuDecoder::SelfTest(VkQueue queue, std::uint32_t queue_family,
                           expected.data(), expected.size()) ||
           std::memcmp(bytes + job.destination_offset + layer * layer_bytes,
                       expected.data(), layer_bytes) != 0) {
-        return finish(false, "self-test output differs from the CPU decoder");
+        return finish(false, &job >= jobs.data() + direct_count
+            ? "self-test batch output differs from the CPU decoder"
+            : "self-test output differs from the CPU decoder");
       }
     }
   }
