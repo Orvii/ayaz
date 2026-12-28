@@ -9,6 +9,7 @@ Release notes on GitHub are taken from the matching section here.
 
 - Include the active nested Vulkan presentation call and ioctl request code in stall diagnostics.
 - Leave Haswell fast-clear and relocation settings at Mesa defaults unless the caller explicitly configures them.
+- Prefer FIFO for automatic direct Vulkan presentation on a single desktop i915 Haswell GPU, even with VSync off (including play/max); explicit present modes and Mesa overrides bypass this exception.
 - Reject duplicate JSON keys in offline frame-trial manifests and traces.
 - Include the bounded host allocator regression suite in CI without requiring jemalloc.
 - Contributor and agent guidance is centralized, and every pull request must include a changelog entry.

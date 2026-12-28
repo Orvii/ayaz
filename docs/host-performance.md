@@ -26,6 +26,15 @@ previous decode policy. Haswell also creates fresh host VkDevice and
 swapchain objects on guest recreation, rather than retaining the old
 objects. This removes reuse as a variable in the investigation of #28;
 it may increase recreation latency and is not a proven hang fix.
+On a single desktop Intel Haswell GPU using i915 and direct Vulkan, automatic
+presentation selects FIFO even when VSync is off (including the `play` and
+`max` profiles). This compatibility exception takes precedence over the normal
+auto resolver. An explicit present mode (`fifo`, `mailbox` or `immediate`)
+or an existing nonempty `MESA_VK_WSI_PRESENT_MODE` disables the exception;
+explicit Mesa values are preserved, and the adapter uses its normal resolver
+when the exception is disabled. This does not guarantee physical refresh timing
+or hardware stability.
+
 For direct Vulkan, Ayaz leaves `INTEL_DEBUG` and `HASVK_USERSPACE_RELOCS`
 unchanged. Mesa uses its default fast-clear and relocation settings unless
 the caller explicitly configures them.

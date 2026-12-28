@@ -831,6 +831,13 @@ target_link_libraries(engine_pump_rest_test PRIVATE
 )
 mocktail_apply_compile_options(engine_pump_rest_test)
 
+add_executable(haswell_present_precedence_test
+  haswell_present_precedence_test.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/present_mode_policy.cc)
+target_link_libraries(haswell_present_precedence_test PRIVATE
+  Mocktail::Runtime Vulkan::Headers GTest::gtest_main)
+mocktail_apply_compile_options(haswell_present_precedence_test)
+
 add_executable(supported_launch_policy_test
   supported_launch_policy_test.cc
   haswell_relocation_launch_test.cc
@@ -1960,6 +1967,7 @@ gtest_discover_tests(appimage_menu_entry_test)
 gtest_discover_tests(launch_program_test)
 gtest_discover_tests(single_instance_lock_test)
 gtest_discover_tests(supported_launch_policy_test)
+gtest_discover_tests(haswell_present_precedence_test)
 gtest_discover_tests(process_launch_policy_test)
 gtest_discover_tests(platform_cache_migration_test)
 gtest_discover_tests(roblox_desktop_app_policy_test)
