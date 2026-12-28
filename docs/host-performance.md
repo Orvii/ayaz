@@ -26,24 +26,22 @@ previous decode policy. Haswell also creates fresh host VkDevice and
 swapchain objects on guest recreation, rather than retaining the old
 objects. This removes reuse as a variable in the investigation of #28;
 it may increase recreation latency and is not a proven hang fix.
-On hosts with a detected Haswell GPU, direct Vulkan also defaults to
-`HASVK_USERSPACE_RELOCS=0` unless a non-Intel ICD is selected or the user
-provides an override. This uses the installed Mesa HASVK driver and its
-kernel relocation path without a private driver build. A hang after Alt+Tab
-was observed with this setting; it is a mitigation, not a stability fix.
-CPU ETC2 upload preparation on Haswell also defaults to synchronous decode,
-without the emulation-owned host-signalled timeline semaphore. This leaves
-the guest timeline feature, GPU decode policy and texture quality unchanged.
-`MOCKTAIL_ETC2_ASYNC_DECODE=1` restores the asynchronous upload path for
-diagnosis; `0` forces synchronous preparation on every GPU. This may
-increase CPU submit latency.
+For direct Vulkan, Ayaz leaves `INTEL_DEBUG` and `HASVK_USERSPACE_RELOCS`
+unchanged. Mesa uses its default fast-clear and relocation settings unless
+the caller explicitly configures them.
+CPU ETC2 upload preparation defaults to the asynchronous path, including on
+Haswell, when device timeline-semaphore support is enabled.
+`MOCKTAIL_ETC2_ASYNC_DECODE=0` selects synchronous preparation on any GPU;
+`1` retains the asynchronous policy. This leaves the guest timeline
+feature, GPU decode policy and texture quality unchanged.
 
-The same-surface Vulkan text compositor defaults on, including Haswell,
-when the device supports the required interop. This preserves the text
-entry surface while investigating #28. `MOCKTAIL_VULKAN_TEXT_OVERLAY=0`
-remains an explicit diagnostic opt-out. Device loss has been reproduced
-with the compositor both enabled and disabled; enabling it is not a
-hang fix. CPU ETC2 preparation and texture quality policies are unchanged.
+The same-surface Vulkan text compositor is forced off on confirmed Haswell
+desktop direct-Vulkan launches, including when
+`MOCKTAIL_VULKAN_TEXT_OVERLAY=1` is explicitly set. Active VR and other
+hardware keep their existing setting. Where supported, the compositor
+otherwise defaults on; `MOCKTAIL_VULKAN_TEXT_OVERLAY=0` disables it. This
+leaves CPU ETC2 preparation and texture quality unchanged and is not a
+proven hang fix.
 `MOCKTAIL_ETC2_GPU_DECODE=0` still forces CPU decode;
 exact `1` opts into GPU decoding on Haswell for diagnosis only and may cause
 device loss. The mitigation still needs validation on affected hardware; it

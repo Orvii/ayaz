@@ -101,7 +101,7 @@ TEST(HaswellRelocationLaunchTest, HaswellAutoFifoMatchesDriverPolicy) {
   }
 }
 
-TEST(HaswellRelocationLaunchTest, FastClearMitigationIsScopedAndOverridable) {
+TEST(HaswellRelocationLaunchTest, PreservesMesaFastClearDefaultAndExplicitSettings) {
   struct Case {
     HostGpuDetector detect;
     const char* backend;
@@ -109,7 +109,8 @@ TEST(HaswellRelocationLaunchTest, FastClearMitigationIsScopedAndOverridable) {
     const char* expected;
   };
   for (const Case& test : {
-           Case{Haswell, "direct-vulkan", nullptr, "nofc"},
+           Case{Haswell, "direct-vulkan", nullptr, nullptr},
+           Case{Haswell, "direct-vulkan", "nofc", "nofc"},
            Case{Haswell, "direct-vulkan", "", ""},
            Case{Haswell, "direct-vulkan", "sync", "sync"},
            Case{Broadwell, "direct-vulkan", nullptr, nullptr},
@@ -142,11 +143,13 @@ TEST(HaswellRelocationLaunchTest, FastClearMitigationIsScopedAndOverridable) {
   }
 }
 
-TEST(HaswellRelocationLaunchTest, DefaultsToKernelRelocation) {
-  ExpectRelocationDefault(Haswell, "direct-vulkan", nullptr, "0");
+TEST(HaswellRelocationLaunchTest, LeavesRelocationSelectionAtMesaDefault) {
+  ExpectRelocationDefault(Haswell, "direct-vulkan", nullptr, nullptr);
 }
 TEST(HaswellRelocationLaunchTest, PreservesExplicitOverride) {
-  ExpectRelocationDefault(Haswell, "direct-vulkan", "1", "1");
+  for (const char* existing : {"", "0", "1"}) {
+    ExpectRelocationDefault(Haswell, "direct-vulkan", existing, existing);
+  }
 }
 TEST(HaswellRelocationLaunchTest, LeavesOtherIntelGenerationUntouched) {
   ExpectRelocationDefault(Broadwell, "direct-vulkan", nullptr, nullptr);

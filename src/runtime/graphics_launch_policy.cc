@@ -942,9 +942,8 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
   if (!ApplyVulkanIcdPolicy(gpus, load_icds, &icd, error)) {
     return false;
   }
-  // ORV-6: kernel relocation is a Haswell compatibility mitigation,
-  // not a proven hang fix. Set before probing/using the host Vulkan driver.
-  // Respect an explicit user override and a selected non-Intel ICD.
+  // Identify Haswell for the remaining launch policies while honoring a
+  // selected non-Intel ICD.
   const bool haswell = (icd.vendor == 0 || icd.vendor == kPciVendorIntel) &&
       std::any_of(gpus.begin(), gpus.end(), [](const HostGpu& gpu) {
         return (gpu.kernel_driver.empty() || gpu.kernel_driver == "i915") &&
@@ -957,18 +956,6 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
   if (single_haswell &&
       !SetDefault("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE", "0", error)) {
     return false;
-  }
-  // Haswell can hang when fast clears overlap rendering in other contexts.
-  // Mesa 26.3.3 documents this in crocus_state.c and HASVK honors nofc in
-  // anv_layout_to_fast_clear_type. Avoid the fast-clear path for this
-  // process only; leave explicit INTEL_DEBUG settings (even empty) alone.
-  if (single_haswell && std::getenv("INTEL_DEBUG") == nullptr) {
-    if (!SetValue("INTEL_DEBUG", "nofc", error)) return false;
-    std::fprintf(stderr, "  [runtime] Haswell: disabling fast clears (ORV-6)\n");
-  }
-  if (haswell && !EnvSet("HASVK_USERSPACE_RELOCS")) {
-    if (!SetDefault("HASVK_USERSPACE_RELOCS", "0", error)) return false;
-    std::fprintf(stderr, "  [runtime] Haswell: using HASVK kernel relocation (#28)\n");
   }
   if (icd.vendor == 0 && !icd.user_pinned && probe != nullptr) {
     const auto probe_started = std::chrono::steady_clock::now();
