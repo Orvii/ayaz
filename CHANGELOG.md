@@ -5,17 +5,27 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
+### Changed
+
+- Reject duplicate JSON keys in offline frame-trial manifests and traces.
+- Include the bounded host allocator regression suite in CI without requiring jemalloc.
+- Contributor and agent guidance is centralized, and every pull request must include a changelog entry.
+
 ### Fixed
 
 - The game no longer freezes for about 1.7 seconds, 45 seconds after launch, in some sessions.
 - The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
   `-- ms`, and the real one comes back with the connection.
+- Apply the libplacebo legacy Vulkan barrier fix so empty source and destination stage
+  masks use valid fallback stages when synchronization2 is unavailable.
 
 - Validate ETC2 upload spans and Vulkan resource retirement; serialize guest and temporary ETC2 source mappings and preserve mappings when a reserved unmap fails.
 
 ### Changed
 
-- Pin libplacebo v7.387.0 with a legacy Vulkan barrier stage-mask backport and Vulkan-Headers v1.4.372. Update the Arch, Flatpak and Nix dependency configuration for the patched private libplacebo build.
+- Native and Nix builds use a pinned, privately built libplacebo v7.387.0; Flatpak builds
+  the same patched release in its application prefix. Align Vulkan-Headers at v1.4.372
+  and update native build instructions and Arch build and runtime requirements.
 - Exercise both direct and batched ETC2 decoder self-tests and reject corrupt batch output.
 
 ## [0.7.3] - 2026-12-24
