@@ -22,6 +22,7 @@ Release notes on GitHub are taken from the matching section here.
 - Complete pending CPU texture timeline signals before Vulkan presentation while keeping decode submissions asynchronous. Reject presentation after a failed host signal.
 - Match one known Roblox write-only compute shader to its signed image views on supported non-VR Haswell devices, without changing texture storage.
 - Validate ETC2 upload spans and Vulkan resource retirement; serialize guest and temporary ETC2 source mappings and preserve mappings when a reserved unmap fails.
+- Default Intel Haswell ETC2/EAC decoding to CPU while retaining asynchronous preparation; disable host Vulkan device and swapchain reuse on Haswell.
 
 ### Changed
 
