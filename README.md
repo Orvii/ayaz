@@ -209,16 +209,6 @@ sudo dnf install gcc-c++ make cmake git ninja-build pkgconf-pkg-config lld \
 
 </details>
 
-CMake uses libplacebo 7.387.0 with the upstream
-[legacy stage-mask fix](https://github.com/haasn/libplacebo/commit/3e24c5082d54b364c895f8a79766b6b947603435)
-for both the Vulkan adapter and its tests. CMake builds the SHA-256-pinned
-source in the build directory with Meson, patch, shaderc, Python (Jinja2),
-and the Vulkan loader development files. No system install is performed.
-Package builders may use `-DMOCKTAIL_LIBPLACEBO_USE_PATCHED_SYSTEM=ON` only
-when the exact system release includes that backport (as in the Flatpak).
-Offline builds can pass `-DMOCKTAIL_LIBPLACEBO_ARCHIVE=/absolute/path/to/archive.tar.gz`
-with the same pinned archive. Mesa remains a host driver, not a bundled library.
-
 Follow the [quick start](#quick-start) to build the player and its settings
 window. To install the build for your user with an app-menu entry and support
 for Roblox links, run `make install PREFIX="$HOME/.local"`. Make sure

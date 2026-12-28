@@ -27,6 +27,8 @@
 
 #include "etc2-submit.h"
 #include "native_atlas_layout.h"
+#include "storage_image_write_features.h"
+#include "mocktail/graphics/roblox_storage_image_qualifier.h"
 #include "present-profile.h"
 #include "developer-telemetry.h"
 #include "mocktail/graphics/android_vulkan_wsi_adapter.h"
@@ -316,6 +318,7 @@ struct AdapterState {
     std::string key;
     bool lost = false;
     bool reuse_allowed = true;
+    bool storage_image_write_repair = false;
     VkInstance instance = VK_NULL_HANDLE;
     bool has_allocator = false;
     VkAllocationCallbacks allocator{};
@@ -1738,7 +1741,35 @@ VkResult VKAPI_CALL ProfiledCreateShaderModule(
   }
   mocktail::graphics::TraceScope scope(mocktail::graphics::ActiveProfileTrace(),
                                        "vkCreateShaderModule", "pipeline");
-  const VkResult result = host(device, create_info, allocator, shader_module);
+  bool write_repair = false;
+  {
+    AdapterState& state = State();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    for (const auto& record : state.device_records) {
+      if (record.device == device) {
+        write_repair = record.storage_image_write_repair;
+        break;
+      }
+    }
+  }
+  std::vector<std::uint32_t> qualified_code;
+  VkShaderModuleCreateInfo qualified_info{};
+  const VkShaderModuleCreateInfo* host_info = create_info;
+  if (create_info != nullptr &&
+      mocktail::graphics::QualifyRobloxStorageImageWrites(
+          *create_info, write_repair, &qualified_code)) {
+    qualified_info = *create_info;
+    qualified_info.pCode = qualified_code.data();
+    qualified_info.codeSize = qualified_code.size() * sizeof(std::uint32_t);
+    host_info = &qualified_info;
+    static std::atomic<unsigned int> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 4) {
+      std::fprintf(stderr,
+                   "  [vulkan] qualified known write-only storage shader "
+                   "for its signed image views\n");
+    }
+  }
+  const VkResult result = host(device, host_info, allocator, shader_module);
   scope.Arg("bytes", create_info != nullptr
                          ? static_cast<std::int64_t>(create_info->codeSize)
                          : 0);
@@ -1794,11 +1825,15 @@ VkResult VKAPI_CALL TrackedAllocateMemory(
 }
 
 // Allocation tracking is needed for ETC2 source validation even without
-// profiling. Other entries are profiling-only wrappers.
+// profiling. Shader creation also needs compatibility interception when
+// profiling is off. Other entries are profiling-only wrappers.
 PFN_vkVoidFunction ProfileAdapterProc(const char* name) {
   if (name == nullptr) return nullptr;
   if (std::strcmp(name, "vkAllocateMemory") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(TrackedAllocateMemory);
+  }
+  if (std::strcmp(name, "vkCreateShaderModule") == 0) {
+    return reinterpret_cast<PFN_vkVoidFunction>(ProfiledCreateShaderModule);
   }
   const bool detailed = mocktail::graphics::ActiveProfileTrace() != nullptr;
   const auto* telemetry = mocktail::telemetry::AdapterCounters();
@@ -1811,9 +1846,6 @@ PFN_vkVoidFunction ProfileAdapterProc(const char* name) {
   if (std::strcmp(name, "vkCreateComputePipelines") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(
         ProfiledCreateComputePipelines);
-  }
-  if (std::strcmp(name, "vkCreateShaderModule") == 0) {
-    return reinterpret_cast<PFN_vkVoidFunction>(ProfiledCreateShaderModule);
   }
   if (std::strcmp(name, "vkCreatePipelineCache") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(ProfiledCreatePipelineCache);
@@ -2683,6 +2715,35 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                                   device, &result);
   }
 
+  mocktail::graphics::detail::StorageImageWriteFeatureRequest storage_write_request;
+  bool storage_image_write_repair = false;
+  if (!vr_handled && mocktail::graphics::IsHaswellIntelPciId(
+                         properties.vendorID, properties.deviceID)) {
+    VkPhysicalDeviceFeatures supported{};
+    if (const auto get_features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
+            HostInstanceProc(instance, "vkGetPhysicalDeviceFeatures"));
+        get_features != nullptr) {
+      get_features(physical_device, &supported);
+    }
+    if (mocktail::graphics::detail::StorageImageWriteRepairDevice(
+            properties, supported.shaderStorageImageWriteWithoutFormat == VK_TRUE,
+            vr_handled)) {
+      // Our optional Vulkan 1.2 node is owned locally. Temporarily remove it
+      // so the request can copy a caller-owned head Features2 without editing
+      // any caller-owned links, then restore our local prefix.
+      const bool owned_prefix = injected_required_features &&
+                                host_info.pNext == &injected;
+      if (owned_prefix) host_info.pNext = injected.pNext;
+      storage_image_write_repair = storage_write_request.Prepare(host_info, true);
+      if (owned_prefix) {
+        injected.pNext = const_cast<void*>(host_info.pNext);
+        host_info.pNext = &injected;
+      }
+      if (storage_image_write_repair)
+        enabled.root.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+    }
+  }
+
   const VkDeviceCreateInfo without_wave32 = host_info;
   mocktail::graphics::TextureWave32Request wave32_request;
   const auto gpu_decode_policy = mocktail::graphics::SelectEtc2GpuDecodePolicy(
@@ -2781,6 +2842,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     record.device = *device;
     record.key = std::move(device_key);
     record.reuse_allowed = reuse_allowed;
+    record.storage_image_write_repair = storage_image_write_repair;
     if (kept != VK_NULL_HANDLE) {
       record.instance = kept_parent;
       record.has_allocator = reused_has_allocator;
@@ -2797,6 +2859,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   if (!reuse_allowed) {
     Retirement().DisableReuse(*device);
     std::fprintf(stderr, "  [vulkan] host VkDevice and swapchain reuse off on Haswell (#28)\n");
+  }
+  if (storage_image_write_repair) {
+    std::fprintf(stderr, "  [vulkan] Haswell write-only shader compatibility enabled; "
+                         "formatless reading remains unchanged\n");
   }
   RegisterHostDeviceDispatch(*device, physical_device,
                              host_get_device_proc_addr);
@@ -3945,6 +4011,19 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
   if (present_info != nullptr && present_info->swapchainCount > 0) {
     Scope pacing(Area::Pacing);
     mocktail::graphics::PaceHostFrame();
+  }
+  // WSI requires every signal in the present dependency chain to have been
+  // issued. CPU decoding remains asynchronous until this boundary; wait for
+  // its host timeline signal before taking any queue or compositor lock.
+  const VkResult prerequisites =
+      state.etc2.WaitForPresentPrerequisites(dispatch.device);
+  if (prerequisites != VK_SUCCESS) {
+    if (present_info != nullptr && present_info->pResults != nullptr) {
+      std::fill_n(present_info->pResults, present_info->swapchainCount,
+                  prerequisites);
+    }
+    observation.SetResult(prerequisites, dispatch.device);
+    return prerequisites;
   }
   mocktail::graphics::ChromeTraceWriter* const trace =
       mocktail::graphics::ActiveProfileTrace();

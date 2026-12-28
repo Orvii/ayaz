@@ -634,6 +634,17 @@ add_dependencies(vulkan_loader_adapter_test stub_vulkan vulkan_host_fixture)
 set_target_properties(vulkan_loader_adapter_test PROPERTIES ENABLE_EXPORTS ON)
 mocktail_apply_compile_options(vulkan_loader_adapter_test)
 
+add_executable(roblox_storage_image_qualifier_test
+  roblox_storage_image_qualifier_test.cc
+  storage_image_write_features_test.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/roblox_storage_image_qualifier.cc
+)
+target_include_directories(roblox_storage_image_qualifier_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(roblox_storage_image_qualifier_test PRIVATE
+  Vulkan::Headers OpenSSL::Crypto GTest::gtest_main)
+mocktail_apply_compile_options(roblox_storage_image_qualifier_test)
+
 add_executable(http_client_policy_test http_client_policy_test.cc)
 target_link_libraries(http_client_policy_test PRIVATE
   Mocktail::Runtime
@@ -1329,6 +1340,7 @@ add_dependencies(vulkan_driver_pin_test vulkan_driver_pin_fixture)
 mocktail_apply_compile_options(vulkan_driver_pin_test)
 
 add_executable(vulkan_etc2_emulation_test
+  etc2_present_prerequisites_test.cc
   etc2_staging_write_run_test.cc
   etc2-submit-test.cc
   etc2_submit_failure_test.cc
@@ -1351,7 +1363,7 @@ target_include_directories(vulkan_etc2_emulation_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(vulkan_etc2_emulation_test PRIVATE GTest::gtest_main
-  Threads::Threads PkgConfig::LIBPNG)
+  Threads::Threads PkgConfig::LIBPNG Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_etc2_emulation_test)
 
 add_executable(vulkan_etc2_gpu_emulation_test
@@ -1368,7 +1380,7 @@ target_include_directories(vulkan_etc2_gpu_emulation_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(vulkan_etc2_gpu_emulation_test PRIVATE
-  GTest::gtest_main Threads::Threads PkgConfig::LIBPNG dl)
+  GTest::gtest_main Threads::Threads PkgConfig::LIBPNG Vulkan::Headers dl)
 mocktail_apply_compile_options(vulkan_etc2_gpu_emulation_test)
 
 add_executable(video_driver_policy_test
@@ -1892,6 +1904,7 @@ gtest_discover_tests(texture_memory_policy_test)
 gtest_discover_tests(device_memory_profile_test)
 gtest_discover_tests(display_size_test)
 gtest_discover_tests(vulkan_loader_adapter_test)
+gtest_discover_tests(roblox_storage_image_qualifier_test)
 gtest_discover_tests(http_client_policy_test)
 gtest_discover_tests(http_client_spin_guard_test)
 gtest_discover_tests(crash_report_policy_test)

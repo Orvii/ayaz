@@ -146,6 +146,7 @@ if [[ $suite == contracts ]]; then
   find config packaging/flatpak -type f -name '*.json' -print0 |
     xargs -0 -r -n1 python3 -m json.tool >/dev/null
   python3 -m unittest discover -s tests -p '*_test.py' -v 2>&1 | tee "$out/python-tests.log"
+  python3 -B -m unittest discover -s tests/benchmarks -p 'test_host_allocator_ab.py' -v 2>&1 | tee "$out/allocator-tests.log"
   for test in managed_payload_build_contract flatpak_packaging anylinux_dependencies shared_data_schema ayaz_gamescope; do
     bash "tests/${test}_test.sh" . || exit $?
   done 2>&1 | tee "$out/contracts.log"

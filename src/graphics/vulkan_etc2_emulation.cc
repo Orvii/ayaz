@@ -287,6 +287,10 @@ struct HostDevice {
   // on the GPU instead of on the submitting thread. Null when the device was
   // created without the timelineSemaphore feature.
   VkSemaphore timeline = VK_NULL_HANDLE;
+  // WSI cannot wait on a binary signal with an unresolved host-timeline
+  // prerequisite. Tickets are published under State::mutex in issue order.
+  mutable std::atomic<std::uint64_t> present_ticket{0};
+  mutable std::atomic<bool> decode_signal_failed{false};
   // From the startup probe; zero leaves encodes unbudgeted.
   Etc2GpuSpeed speed;
   // Guarded by State::mutex.
@@ -4038,6 +4042,9 @@ struct VulkanEtc2Emulation::State {
     info.semaphore = dev->timeline;
     info.value = value;
     if (dev->signal_semaphore(dev->device, &info) != VK_SUCCESS) {
+      // A submitted GPU wait may now be unresolved. Treat the device as
+      // unusable instead of allowing WSI to wait on a signal that never succeeded.
+      dev->decode_signal_failed.store(true, std::memory_order_release);
       LogFailure("could not signal the decode timeline semaphore");
     }
   }
@@ -7130,19 +7137,27 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         batch_device = found->second.device;
       }
     }
+  } else {
+    batch_device = work.front().upload.device;
+  }
+  const HostDevice* batch_dev = state_->Find(batch_device);
+  if (batch_dev != nullptr &&
+      batch_dev->decode_signal_failed.load(std::memory_order_acquire)) {
+    result.status = VK_ERROR_DEVICE_LOST;
+    return result;
+  }
+  if (work.empty()) {
     // Copies behind a running decode queue after it, so the GPU waits
     // instead of this thread.
-    const HostDevice* dev = state_->Find(batch_device);
     const std::uint64_t ticket = state_->TicketTouching(block_copies);
-    if (!allow_async || dev == nullptr || dev->timeline == VK_NULL_HANDLE ||
-        dev->signal_semaphore == nullptr ||
+    if (!allow_async || batch_dev == nullptr ||
+        batch_dev->timeline == VK_NULL_HANDLE ||
+        batch_dev->signal_semaphore == nullptr ||
         ticket <= state_->CompletedTicket()) {
       state_->WaitForTicket(ticket);
       state_->FillBlockCopies(block_copies);
       return result;
     }
-  } else {
-    batch_device = work.front().upload.device;
   }
   // A submit carries one device, but a batch that somehow spans two cannot be
   // signalled by a single timeline, so it decodes on this thread instead.
@@ -7153,7 +7168,6 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       break;
     }
   }
-  const HostDevice* batch_dev = state_->Find(batch_device);
   const bool async = allow_async && single_device && batch_dev != nullptr &&
                      batch_dev->timeline != VK_NULL_HANDLE &&
                      batch_dev->signal_semaphore != nullptr;
@@ -7355,6 +7369,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     if (!gpu_waits) {
       return result;
     }
+    batch_dev->present_ticket.store(ticket, std::memory_order_release);
     if (defer_gather) {
       result.source_read_ticket = ticket;
       for (const Work& item : work) {
@@ -7388,6 +7403,21 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
 
 void VulkanEtc2Emulation::WaitForSubmitSourceReads(std::uint64_t ticket) {
   state_->WaitUntil(state_->gathered_ticket, ticket);
+}
+
+VkResult VulkanEtc2Emulation::WaitForPresentPrerequisites(VkDevice device) {
+  const HostDevice* dev = state_->Find(device);
+  if (dev == nullptr) {
+    return VK_SUCCESS;
+  }
+  const auto ticket = dev->present_ticket.load(std::memory_order_acquire);
+  // RunDispatcher publishes completion only after vkSignalSemaphore returns.
+  // Gathering source bytes alone is insufficient: the decode and signal may
+  // still be pending. Do not hold the state, mapping or driver queue locks.
+  state_->WaitForTicket(ticket);
+  return dev->decode_signal_failed.load(std::memory_order_acquire)
+             ? VK_ERROR_DEVICE_LOST
+             : VK_SUCCESS;
 }
 
 bool VulkanEtc2Emulation::HasCommands() const {

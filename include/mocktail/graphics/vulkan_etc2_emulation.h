@@ -366,6 +366,10 @@ class VulkanEtc2Emulation final {
   // Before returning a failed submit, finish its deferred guest source reads.
   // No GPU completion wait is required.
   void WaitForSubmitSourceReads(std::uint64_t ticket);
+  // Before WSI presentation, finish this device's injected host-timeline
+  // signals. CPU decode stays asynchronous until this boundary; no GPU idle
+  // wait is performed. A failed signal makes the device unusable.
+  VkResult WaitForPresentPrerequisites(VkDevice device);
   // Destroys the staging buffers owned by a command buffer that is no longer
   // pending, after waiting for any decode still writing into them.
   void ReleaseCommandBuffer(VkCommandBuffer command_buffer);
