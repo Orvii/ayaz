@@ -209,15 +209,63 @@ sudo dnf install gcc-c++ make cmake git ninja-build pkgconf-pkg-config lld \
 
 </details>
 
-CMake uses libplacebo 7.387.0 with the upstream
-[legacy stage-mask fix](https://github.com/haasn/libplacebo/commit/3e24c5082d54b364c895f8a79766b6b947603435)
-for both the Vulkan adapter and its tests. CMake builds the SHA-256-pinned
-source in the build directory with Meson, patch, shaderc, Python (Jinja2),
-and the Vulkan loader development files. No system install is performed.
-Package builders may use `-DMOCKTAIL_LIBPLACEBO_USE_PATCHED_SYSTEM=ON` only
-when the exact system release includes that backport (as in the Flatpak).
-Offline builds can pass `-DMOCKTAIL_LIBPLACEBO_ARCHIVE=/absolute/path/to/archive.tar.gz`
-with the same pinned archive. Mesa remains a host driver, not a bundled library.
+### Patched Vulkan dependency
+
+The Vulkan adapter and its overlay tests use the same libplacebo 7.387.0
+dependency with the upstream
+[legacy stage-mask fix](https://github.com/haasn/libplacebo/commit/3e24c5082d54b364c895f8a79766b6b947603435).
+The release alone lacks this fix: when synchronization2 is unavailable,
+its legacy barrier path can pass empty stage masks to `vkCmdPipelineBarrier`.
+The [backport](third_party/patches/libplacebo-legacy-stage-mask.patch) substitutes
+`TOP_OF_PIPE` for an empty source stage and `BOTTOM_OF_PIPE` for an empty
+destination stage. It keeps the pinned release instead of tracking upstream
+development. CMake's private build verifies the source archive and the patched
+file's input and output hashes, including repeated patch steps.
+
+[ORV-6's original validation record](https://linear.app/orvii/issue/ORV-6/investigate-haswell-vulkan-device-loss-28#comment-25a1d7e0)
+reported ten `srcStageMask-03937` and ten `dstStageMask-03937` events at
+`922da788a25d` on 27 December 2026: Pentium G3260 / Haswell GT1, Arch Linux,
+Mesa 26.3.3, Clang 23.1.7 Release, libplacebo 7.387.0 and core Vulkan
+Validation Layers 1.4.370.0, with synchronization validation off.
+The [next recorded session](https://linear.app/orvii/issue/ORV-6/investigate-haswell-vulkan-device-loss-28#comment-426e6a12)
+at `a20f9d7b3e36` still reported three source-stage and ten destination-stage
+events, motivating this backport. The
+[patched follow-up](https://linear.app/orvii/issue/ORV-6/investigate-haswell-vulkan-device-loss-28#comment-4f79a228)
+at `aaae3b468bfa` resolved the private `libplacebo.so.387` and reported no
+`03937` events, but image-layout errors and a GPU reset remained. These are
+historical diagnostic sessions, not matched stability or performance tests;
+the backport does not establish prevention of the Haswell hang.
+
+| Build path | Dependency and packaging impact |
+| --- | --- |
+| Native CMake and Arch | Build the SHA-256-pinned source privately with Meson, patch, shaderc, Python (Jinja2) and Vulkan loader development files. The Arch recipe adds Meson, patch and python-jinja build requirements and a shaderc runtime dependency; its existing libplacebo package dependencies remain. |
+| Flatpak | Build libplacebo 7.387.0 with the same patch in the application prefix, then pass `-DMOCKTAIL_LIBPLACEBO_USE_PATCHED_SYSTEM=ON` to Ayaz. |
+| Nix | Fetch the pinned archives through Nix, supply libplacebo with `-DMOCKTAIL_LIBPLACEBO_ARCHIVE=...`, and use CMake's private patched build instead of the Nix system libplacebo input. |
+
+The Vulkan-Headers gitlink and dependency manifest pin
+`b32b336a4e540ca06c830c48deee337b6f5bca20`. Flatpak and Nix use hash-pinned
+archives of that same revision; the private build uses its headers and registry.
+Offline native builds can pass
+`-DMOCKTAIL_LIBPLACEBO_ARCHIVE=/absolute/path/to/archive.tar.gz` with the
+same pinned archive. Patched-system mode checks the exact release number;
+the packager must separately verify the backport. Cross compilation requires
+that verified library in the target sysroot and patched-system mode enabled.
+
+The private dependency is built inside the build directory without replacing
+host packages. On install, CMake places `libplacebo.so*` beside the Vulkan
+adapter under `${CMAKE_INSTALL_LIBDIR}/mocktail`, with an adapter `$ORIGIN`
+RPATH. It also installs the upstream archive and patch under
+`${CMAKE_INSTALL_DATADIR}/mocktail/sources`, and the upstream license as
+`${CMAKE_INSTALL_DATADIR}/mocktail/licenses/libplacebo.txt`.
+Patched-system mode skips these private-library install rules. Mesa remains
+a host driver. See the [CMake dependency setup](cmake/MocktailLibplacebo.cmake)
+and [patch verification](cmake/ApplyLibplaceboPatch.cmake).
+
+Before release, build and install the Flatpak, Nix and Arch packages, verify
+that the adapter actually loads the patched library, and inspect each artifact
+for the required source, patch, licenses and notices. Native CI does not prove
+these package-install or redistribution checks; independent review and the
+remaining Haswell hardware checks are still required.
 
 Follow the [quick start](#quick-start) to build the player and its settings
 window. To install the build for your user with an app-menu entry and support
