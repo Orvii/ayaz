@@ -1,7 +1,6 @@
 {
   lib,
   stdenv,
-  fetchFromGitHub,
   fetchurl,
 
   cmake,
@@ -11,6 +10,10 @@
   pkg-config,
   vulkan-headers,
   makeWrapper,
+  meson,
+  gnupatch,
+  python3,
+  shaderc,
 
   capstone,
   curl,
@@ -24,7 +27,6 @@
   elfutils,
   ffmpeg,
   libglvnd,
-  libplacebo,
   libpng,
   libsecret,
   libsoup_3,
@@ -43,11 +45,14 @@
 let
   # submodules are not part of the flake source tree
   # so Vulkan-Headers is fetched from its pinned upstream revision
-  vulkanHeadersSrc = fetchFromGitHub {
-    owner = "KhronosGroup";
-    repo = "Vulkan-Headers";
-    rev = "d277a0a3cda9c682708c93279f0c72cd6b0ae3f3";
-    hash = "sha256-TovDv0Aj7HI5FtTFfGuLmjlMt79djZsuyKpGG2lsaoU=";
+  vulkanHeadersSrc = fetchurl {
+    url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/b32b336a4e540ca06c830c48deee337b6f5bca20.tar.gz";
+    hash = "sha256-akOdU1fK/OPZu5pqDRvmNFmDpc1+ykPGk9GBMLz2C/M=";
+  };
+
+  libplaceboSrc = fetchurl {
+    url = "https://github.com/haasn/libplacebo/archive/refs/tags/v7.387.0.tar.gz";
+    hash = "sha256-+eYtN3SpxM/RmOw6uqiClKqt4uMcBNWrArz0q8mLHfU=";
   };
 
   # The VR renderer needs only SMAA's lookup textures and licence.
@@ -77,6 +82,8 @@ stdenv.mkDerivation (finalAttrs: {
   inherit version;
   inherit src;
 
+  # Meson is used only by the nested libplacebo build.
+  dontUseMesonConfigure = true;
   nativeBuildInputs = [
     cmake
     git
@@ -85,6 +92,9 @@ stdenv.mkDerivation (finalAttrs: {
     pkg-config
     vulkan-headers
     makeWrapper
+    meson
+    gnupatch
+    (python3.withPackages (ps: [ ps.jinja2 ]))
   ];
 
   buildInputs = [
@@ -102,7 +112,7 @@ stdenv.mkDerivation (finalAttrs: {
     elfutils
     ffmpeg
     libglvnd
-    libplacebo
+    shaderc
     libpng
     libsecret
     libsoup_3
@@ -121,7 +131,8 @@ stdenv.mkDerivation (finalAttrs: {
 
   preConfigure = ''
     rm -rf third_party/Vulkan-Headers
-    cp -r --no-preserve=mode ${vulkanHeadersSrc} third_party/Vulkan-Headers
+    mkdir -p third_party/Vulkan-Headers
+    tar -xzf ${vulkanHeadersSrc} --strip-components=1 -C third_party/Vulkan-Headers
     install -Dm644 ${smaaAreaTex} third_party/smaa/Textures/AreaTex.h
     install -Dm644 ${smaaSearchTex} third_party/smaa/Textures/SearchTex.h
     install -Dm644 ${smaaLicense} third_party/smaa/LICENSE.txt
@@ -137,6 +148,7 @@ stdenv.mkDerivation (finalAttrs: {
     "-DMOCKTAIL_DEFAULT_SIGNING_TRUST_MANIFEST=${placeholder "out"}/share/mocktail/metadata/roblox_signing_certificates.json"
     "-DMOCKTAIL_ENABLE_VR=ON"
     "-DMOCKTAIL_USE_SYSTEM_OPENXR=ON"
+    "-DMOCKTAIL_LIBPLACEBO_ARCHIVE=${libplaceboSrc}"
     "-DBUILD_TESTING=OFF"
   ];
 
