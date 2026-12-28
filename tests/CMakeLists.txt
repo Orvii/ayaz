@@ -1193,10 +1193,6 @@ target_link_libraries(vulkan_present_progress_gate_test PRIVATE
 )
 mocktail_apply_compile_options(vulkan_present_progress_gate_test)
 
-if(NOT TARGET PkgConfig::LIBPLACEBO)
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(LIBPLACEBO REQUIRED IMPORTED_TARGET libplacebo)
-endif()
 add_executable(vulkan_text_overlay_compositor_test
   vulkan_text_overlay_compositor_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
@@ -1207,7 +1203,7 @@ set_target_properties(vulkan_text_overlay_compositor_test PROPERTIES
 target_link_libraries(vulkan_text_overlay_compositor_test PRIVATE
   Nightcap::Overlay
   Mocktail::SdlVulkanWsi
-  PkgConfig::LIBPLACEBO
+  Mocktail::Libplacebo
   GTest::gtest_main
   ${CMAKE_DL_LIBS}
 )
@@ -1225,6 +1221,7 @@ mocktail_apply_compile_options(etc2_decoder_test)
 
 add_executable(etc2_gpu_decoder_test
   etc2_gpu_decoder_test.cc
+  etc2_gpu_self_test_batch_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_gpu_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/bc_decoder.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_decoder.cc

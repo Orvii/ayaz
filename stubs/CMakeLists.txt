@@ -112,15 +112,18 @@ configure_stub(stub_vulkan "libvulkan.so")
 # loader was loaded first. Host calls use explicitly resolved function pointers.
 target_link_options(stub_vulkan PRIVATE "LINKER:-Bsymbolic-functions")
 target_include_directories(stub_vulkan PRIVATE ${CMAKE_SOURCE_DIR}/include)
-pkg_check_modules(LIBPLACEBO REQUIRED IMPORTED_TARGET libplacebo)
 pkg_check_modules(LIBPNG REQUIRED IMPORTED_TARGET libpng)
 target_link_libraries(stub_vulkan PRIVATE
   Mocktail::SdlVulkanWsi
-  PkgConfig::LIBPLACEBO
+  Mocktail::Libplacebo
   PkgConfig::LIBPNG
   Threads::Threads
   dl
 )
+
+if(MOCKTAIL_LIBPLACEBO_PRIVATE)
+  set_property(TARGET stub_vulkan APPEND PROPERTY INSTALL_RPATH "\$ORIGIN")
+endif()
 
 add_custom_target(all_stubs DEPENDS
   stub_sys_m stub_sys_z stub_sys_dl stub_sys_c

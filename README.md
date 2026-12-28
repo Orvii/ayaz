@@ -286,7 +286,8 @@ sudo apt install build-essential cmake git ninja-build pkg-config lld \
   libcapstone-dev libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
   libsecret-1-dev \
   libutf8proc-dev libfontconfig1-dev libegl-dev libvulkan-dev \
-  libplacebo-dev libavcodec-dev zlib1g-dev
+  libavcodec-dev zlib1g-dev \
+  meson patch libshaderc-dev python3-jinja2
 ```
 
 </details>
@@ -298,7 +299,7 @@ sudo apt install build-essential cmake git ninja-build pkg-config lld \
 sudo pacman -S --needed base-devel cmake git ninja pkgconf lld sdl3 sdl3_ttf \
   curl openssl nlohmann-json libyaml libpng libelf minizip capstone gtk4 \
   libadwaita libsecret webkitgtk-6.0 libutf8proc fontconfig libglvnd \
-  libplacebo ffmpeg vulkan-headers vulkan-icd-loader zlib
+  ffmpeg vulkan-headers vulkan-icd-loader zlib meson patch shaderc python-jinja
 ```
 
 </details>
@@ -313,7 +314,7 @@ sudo dnf install gcc-c++ cmake git ninja-build pkgconf-pkg-config lld \
   minizip-ng-compat-devel \
   capstone-devel gtk4-devel libadwaita-devel webkitgtk6.0-devel libsecret-devel \
   utf8proc-devel fontconfig-devel libglvnd-devel vulkan-headers \
-  vulkan-loader-devel libplacebo-devel ffmpeg-free-devel zlib-ng-compat-devel
+  vulkan-loader-devel ffmpeg-free-devel zlib-ng-compat-devel meson patch shaderc-devel python3-jinja2
 ```
 
 </details>

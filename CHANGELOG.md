@@ -48,6 +48,10 @@ Release notes on GitHub are taken from the matching section here.
   `-- ms`, and the real one comes back with the connection.
 - With a proxy on your own PC, the game now starts with the proxy already set, which stops a false
   "Roblox closed unexpectedly" message at launch.
+- Apply the libplacebo legacy Vulkan barrier fix so empty source and destination stage
+  masks use valid fallback stages when synchronization2 is unavailable.
+
+
 
 ## [0.7.3] - 2026-12-24
 

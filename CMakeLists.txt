@@ -669,6 +669,7 @@ target_include_directories(libc_shim PUBLIC include)
 mocktail_apply_compile_options(libc_shim)
 target_link_libraries(mocktail_linker PUBLIC libc_shim)
 
+include(cmake/MocktailLibplacebo.cmake)
 add_subdirectory(stubs)
 foreach(stub_target IN ITEMS
     stub_sys_m stub_sys_z stub_sys_dl stub_sys_c
