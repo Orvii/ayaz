@@ -634,6 +634,18 @@ add_dependencies(vulkan_loader_adapter_test stub_vulkan vulkan_host_fixture)
 set_target_properties(vulkan_loader_adapter_test PROPERTIES ENABLE_EXPORTS ON)
 mocktail_apply_compile_options(vulkan_loader_adapter_test)
 
+# SDL symbol interposition is confined to the device-loss test executable.
+add_executable(vulkan_loader_device_loss_test vulkan_loader_device_loss_test.cc)
+target_include_directories(vulkan_loader_device_loss_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(vulkan_loader_device_loss_test PRIVATE
+  Vulkan::Headers SDL3::SDL3 GTest::gtest_main ${CMAKE_DL_LIBS})
+target_compile_definitions(vulkan_loader_device_loss_test PRIVATE
+  MOCKTAIL_VULKAN_ADAPTER="$<TARGET_FILE:stub_vulkan>")
+add_dependencies(vulkan_loader_device_loss_test stub_vulkan)
+set_target_properties(vulkan_loader_device_loss_test PROPERTIES ENABLE_EXPORTS ON)
+mocktail_apply_compile_options(vulkan_loader_device_loss_test)
+
 add_executable(roblox_storage_image_qualifier_test
   roblox_storage_image_qualifier_test.cc
   storage_image_write_features_test.cc
@@ -1921,6 +1933,7 @@ gtest_discover_tests(texture_memory_policy_test)
 gtest_discover_tests(device_memory_profile_test)
 gtest_discover_tests(display_size_test)
 gtest_discover_tests(vulkan_loader_adapter_test)
+gtest_discover_tests(vulkan_loader_device_loss_test)
 gtest_discover_tests(roblox_storage_image_qualifier_test)
 gtest_discover_tests(http_client_policy_test)
 gtest_discover_tests(http_client_spin_guard_test)

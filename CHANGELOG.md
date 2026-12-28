@@ -29,6 +29,7 @@ Release notes on GitHub are taken from the matching section here.
 - Keep the Vulkan text overlay disabled on detected Haswell desktop launches, including requests that fall back from VR to desktop.
 - Preserve presentation semaphore handoff and initialize native atlas image layouts; bound Haswell Vulkan recovery attempts. The underlying GPU-hang cause remains under investigation.
 - Validate ETC2 upload spans and Vulkan resource retirement; serialize guest and temporary ETC2 source mappings and preserve mappings when a reserved unmap fails.
+- Default Intel Haswell ETC2/EAC decoding to CPU while retaining asynchronous preparation; disable host Vulkan device and swapchain reuse on Haswell.
 
 ### Changed
 
