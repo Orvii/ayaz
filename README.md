@@ -154,8 +154,24 @@ To run the provider check yourself (needs Python's `requests`):
 python3 scripts/check_payload_source_drift.py --check-latest
 ```
 
+A second daily workflow, `Roblox compatibility candidate`, prepares Ayaz's own
+profile for a new `x86_64` build without waiting for Nightcap. It downloads the
+build, checks that Roblox signed it, derives its addresses from the supported
+build and has a second, independent solver confirm every one. It never runs
+Roblox. The result is an artifact with an `experimental` entry that is not
+allowed by default; the Roblox client itself is not uploaded.
+
+To prepare a candidate yourself (needs Python's `capstone`, and `apksigner` and
+`aapt` from the Android build-tools):
+
+```bash
+python3 scripts/prepare_compatibility_candidate.py \
+  --work-dir ~/.cache/ayaz-candidate --output candidate.json
+```
+
 A new compatibility profile is added only after signature verification, native
 CI and a test in a real game.
+`arm64-v8a` profiles are not derived yet.
 
 ## Building
 

@@ -5,8 +5,14 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
+### Added
+
+- Maintainers can prepare a compatibility profile for a new `x86_64` Roblox build without waiting for
+  Nightcap. A daily workflow does the same. Profiles stay experimental and off until tested in a real game.
+
 ### Changed
 
+- The independent solver that checks Roblox addresses for maintainers finishes much sooner, with the same results.
 - Reject duplicate JSON keys in offline frame-trial manifests and traces.
 - Include the bounded host allocator regression suite in CI without requiring jemalloc.
 - Contributor and agent guidance is centralized, and every pull request must include a changelog entry.
