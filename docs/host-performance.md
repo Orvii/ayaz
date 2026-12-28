@@ -31,8 +31,9 @@ presentation selects FIFO even when VSync is off (including the `play` and
 `max` profiles). This compatibility exception takes precedence over the normal
 auto resolver. An explicit present mode (`fifo`, `mailbox` or `immediate`)
 or an existing nonempty `MESA_VK_WSI_PRESENT_MODE` disables the exception;
-explicit Mesa values are preserved, and the adapter uses its normal resolver
-when the exception is disabled. This does not guarantee physical refresh timing
+with auto, an explicit Mesa value is preserved and the adapter uses its normal
+resolver. An explicit Ayaz present mode instead clears the Mesa override and
+selects the requested mode (subject to host support). This does not guarantee physical refresh timing
 or hardware stability.
 
 For direct Vulkan, Ayaz leaves `INTEL_DEBUG` and `HASVK_USERSPACE_RELOCS`

@@ -36,7 +36,7 @@ TEST(HaswellPresentPrecedenceTest, VsyncOffAutoAndExplicitOverrides) {
                 PresentModePolicy::kFifo, VK_PRESENT_MODE_FIFO_KHR, "0"},
            Case{Haswell, "auto", "mailbox", "mailbox",
                 PresentModePolicy::kUnthrottled, VK_PRESENT_MODE_IMMEDIATE_KHR, "0"},
-           Case{Haswell, "mailbox", "immediate", "immediate",
+           Case{Haswell, "mailbox", "immediate", nullptr,
                 PresentModePolicy::kMailbox, VK_PRESENT_MODE_MAILBOX_KHR, "0"},
            Case{Broadwell, "auto", nullptr, "immediate",
                 PresentModePolicy::kUnthrottled, VK_PRESENT_MODE_IMMEDIATE_KHR, "0"}}) {
