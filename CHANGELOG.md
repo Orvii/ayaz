@@ -16,8 +16,6 @@ Release notes on GitHub are taken from the matching section here.
 - Native and Nix builds use a private libplacebo v7.387.0 with the upstream legacy Vulkan
   barrier stage-mask fix; Flatpak builds the same patched release in its application prefix.
   Align Vulkan-Headers at v1.4.372 and update Arch build and runtime requirements.
-- Document the ORV-6 evidence behind the backport, dependency selection, installed source
-  and license files, and package checks still required before release.
 - Exercise both direct and batched ETC2 decoder self-tests and reject corrupt batch output.
 
 ## [0.7.3] - 2026-12-24
