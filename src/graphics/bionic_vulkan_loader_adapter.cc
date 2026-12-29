@@ -2932,9 +2932,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     graphics_queue_flags = queue_info.flags;
     break;
   }
-  if (desktop_haswell && !vr_handled && graphics_family != UINT32_MAX &&
+  // These adapter-owned command buffers and semaphore bridges assume one
+  // unprotected graphics queue and no device-group submission semantics.
+  const bool single_plain_graphics_queue =
+      graphics_family != UINT32_MAX &&
       create_info->queueCreateInfoCount == 1 &&
-      create_info->pQueueCreateInfos[0].queueCount == 1 && graphics_queue_flags == 0)
+      create_info->pQueueCreateInfos[0].queueCount == 1 &&
+      graphics_queue_flags == 0 &&
+      !FindFeature(create_info->pNext,
+                   VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO);
+  if (desktop_haswell && !vr_handled && single_plain_graphics_queue)
     State().native_layouts.Enable(*device, graphics_family, host_get_device_proc_addr);
   bool every_family_computes = true;
   for (std::uint32_t index = 0; index < create_info->queueCreateInfoCount;
@@ -2975,10 +2982,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
           create_info->enabledExtensionCount, graphics_family, graphics_count,
           &enabled.root, host_get_instance_proc_addr,
           host_get_device_proc_addr);
-  if (!overlay_allowed && graphics_family != UINT32_MAX) {
+  if (!registered && single_plain_graphics_queue) {
     State().text_overlay.RegisterPresentationDevice(
         *device, graphics_family, host_get_device_proc_addr,
-        desktop_haswell && !vr_handled);
+        desktop_haswell && !vr_handled && !overlay_allowed);
   }
   if (overlay_allowed && !registered) {
     std::fprintf(stderr,

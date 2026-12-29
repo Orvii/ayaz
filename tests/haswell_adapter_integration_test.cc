@@ -56,7 +56,7 @@ struct Adapter {
     }
     return reinterpret_cast<T>(dlsym(library, name));
   }
-  bool Initialize() {
+  bool Initialize(unsigned queue_count = 1, bool device_group = false) {
     fixture = dlopen(MOCKTAIL_HASWELL_HOST_FIXTURE, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
     if (!fixture) { std::fprintf(stderr, "fixture: %s\n", dlerror()); return false; }
     host_get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(fixture, "vkGetInstanceProcAddr"));
@@ -65,6 +65,9 @@ struct Adapter {
     complete = reinterpret_cast<Complete>(dlsym(fixture, "haswell_fixture_complete"));
     if (!host_get || !configure || !counter || !complete) return false;
     configure(0, 0);
+    auto set_queues = reinterpret_cast<void (*)(uint32_t)>(dlsym(fixture, "haswell_fixture_queue_count"));
+    if (!set_queues || queue_count < 1 || queue_count > 2) return false;
+    set_queues(queue_count);
     setenv("MOCKTAIL_ETC2_ASYNC_DECODE", "1", 1);
     unsetenv("MOCKTAIL_ETC2_GPU_DECODE");
     setenv("MOCKTAIL_VULKAN_TEXT_OVERLAY", "0", 1);
@@ -83,17 +86,23 @@ struct Adapter {
     auto get = Get<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
     if (!get || !get(instance, "vkGetPhysicalDeviceSurfacePresentModesKHR") ||
         !get(instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")) return false;
-    const float priority = 1;
+    const float priorities[] = {1, 1};
     VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    queue_info.queueCount = 1;
-    queue_info.pQueuePriorities = &priority;
+    queue_info.queueCount = queue_count;
+    queue_info.pQueuePriorities = priorities;
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queue_info;
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
     timeline.timelineSemaphore = VK_TRUE;
     info.pNext = &timeline;
-    if (create_device(Handle<VkPhysicalDevice>(2), &info, nullptr, &device) != VK_SUCCESS) return false;
+    const VkPhysicalDevice physical = Handle<VkPhysicalDevice>(2);
+    VkDeviceGroupDeviceCreateInfo group{VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO};
+    group.physicalDeviceCount = 1;
+    group.pPhysicalDevices = &physical;
+    group.pNext = &timeline;
+    if (device_group) info.pNext = &group;
+    if (create_device(physical, &info, nullptr, &device) != VK_SUCCESS) return false;
     get_queue(device, 0, 0, &queue);
     return queue != VK_NULL_HANDLE;
   }
@@ -124,14 +133,15 @@ struct Adapter {
   }
 };
 
-void Isolated(const std::function<void(Adapter&)>& scenario) {
+void Isolated(const std::function<void(Adapter&)>& scenario,
+              unsigned queue_count = 1, bool device_group = false) {
   std::fflush(nullptr);
   pid_t child = fork();
   ASSERT_GE(child, 0);
   if (child == 0) {
     alarm(15);
     Adapter adapter;
-    if (!adapter.Initialize()) std::_Exit(80);
+    if (!adapter.Initialize(queue_count, device_group)) std::_Exit(80);
     scenario(adapter);
     std::fflush(nullptr);
     std::_Exit(::testing::Test::HasFailure() ? 81 : 0);
@@ -142,6 +152,24 @@ void Isolated(const std::function<void(Adapter&)>& scenario) {
   EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
+TEST(HaswellAdapterIntegration, MultipleQueuesDoNotUseSingleQueuePresentBridge) {
+  Isolated([](Adapter& a) {
+    VkSwapchainKHR chain = VK_NULL_HANDLE;
+    ASSERT_EQ(a.Create(&chain), VK_SUCCESS);
+    a.Present(chain);
+    EXPECT_EQ(a.counter(4), 1u);
+    EXPECT_EQ(a.counter(12), 0u) << "no synthetic single-queue bridge";
+  }, 2);
+}
+TEST(HaswellAdapterIntegration, DeviceGroupDoesNotUseSingleQueuePresentBridge) {
+  Isolated([](Adapter& a) {
+    VkSwapchainKHR chain = VK_NULL_HANDLE;
+    ASSERT_EQ(a.Create(&chain), VK_SUCCESS);
+    a.Present(chain);
+    EXPECT_EQ(a.counter(4), 1u);
+    EXPECT_EQ(a.counter(12), 0u) << "no synthetic device-group bridge";
+  }, 1, true);
+}
 TEST(HaswellAdapterIntegration, GuestFifoIsReplacedBySupportedMailbox) {
   Isolated([](Adapter& a) {
     VkSwapchainKHR chain = VK_NULL_HANDLE;
