@@ -5057,6 +5057,72 @@ TEST(VulkanEtc2GpuEmulationTest, KeepsTheLastOfSeveralUploadsOfOneMip) {
   CloseTestDevices(&devices);
 }
 
+TEST(VulkanEtc2GpuEmulationTest, HaswellCpuWindowsKeepCopiedBlocksForPartialUpload) {
+  auto devices = OpenTestDevices();
+  if (devices.empty()) GTEST_SKIP() << "no Vulkan device";
+  for (auto& vk : devices) {
+    SCOPED_TRACE(vk.name);
+    // Force multiple scratch windows with small real Vulkan allocations.
+    VulkanEtc2Emulation emulation(4096, 0, false);
+    emulation.RegisterDevice(vk.device, vk.physical_device, true, vk.memory,
+        vk.get_device_proc_addr, false, false, false, false, false, true);
+    const auto source = CreateTestImage(&emulation, vk,
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, 32, 1);
+    const auto destination = CreateTestImage(&emulation, vk,
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, 32, 1);
+    const auto full = CreateRandomEtcSource(&emulation, vk, 32);
+    const auto patch = CreateRandomEtcSource(&emulation, vk, 16);
+    const auto commands = BeginTestCommands(vk);
+    UploadMip(&emulation, vk, commands.buffer, full.buffer, source.image, 0, 32);
+    ImageBarrier(&emulation, vk, commands.buffer, destination.image, 1,
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        0, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageCopy copy{};
+    copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.extent = {32, 32, 1};
+    emulation.CmdCopyImage(vk.device, commands.buffer, source.image,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    ImageBarrier(&emulation, vk, commands.buffer, destination.image, 1,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageOffset = {8, 8, 0};
+    region.imageExtent = {16, 16, 1};
+    emulation.CmdCopyBufferToImage(vk.device, commands.buffer, patch.buffer,
+        destination.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    ImageBarrier(&emulation, vk, commands.buffer, destination.image, 1,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    ASSERT_EQ(vk.Device<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(
+        commands.buffer), VK_SUCCESS);
+    const auto prepared = emulation.PrepareSubmit(&commands.buffer, 1, false, vk.queue);
+    ASSERT_EQ(prepared.status, VK_SUCCESS);
+    ASSERT_TRUE(prepared.decode_commands.empty());
+    const auto stats = emulation.CpuScratchBytes();
+    EXPECT_GT(stats.last_batch_decoded, 4096u);
+    EXPECT_LE(stats.last_window_decoded, 4096u);
+    EXPECT_LE(stats.retained_decoded, 4096u);
+    ASSERT_TRUE(SubmitAndWait(vk, {commands.buffer}));
+    auto expected = DecodeRgb8(full, 32);
+    const auto part = DecodeRgb8(patch, 16);
+    for (uint32_t row = 0; row < 16; ++row) {
+      std::memcpy(expected.data() + (std::size_t{row + 8} * 32 + 8) * 4,
+                  part.data() + std::size_t{row} * 16 * 4, 16 * 4);
+    }
+    ExpectTopLevelsOf(&emulation, vk, destination.image, expected);
+    emulation.ReleaseCommandBuffer(commands.buffer);
+    DestroyTestCommands(vk, commands);
+    DestroyEtcSource(&emulation, vk, patch);
+    DestroyEtcSource(&emulation, vk, full);
+    DestroyTestImage(&emulation, vk, destination);
+    DestroyTestImage(&emulation, vk, source);
+    emulation.DestroyDevice(vk.device);
+  }
+  CloseTestDevices(&devices);
+}
+
 TEST(VulkanEtc2GpuEmulationTest, TopLevelsFollowAReuploadedLevelZero) {
   ExpectTopLevelsFollowLevelZero(LevelZeroWrite::kUpload);
 }

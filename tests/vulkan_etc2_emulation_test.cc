@@ -1085,6 +1085,48 @@ TEST(VulkanEtc2EmulationTest, UpscalesLevelZeroIntoTheTopLevel) {
   emulation->ReleaseCommandBuffer(command_buffer);
 }
 
+TEST(VulkanEtc2EmulationTest, HaswellBoundsCpuScratchAcrossRepeatedSubmissions) {
+  const VkDevice device = FakeHandle<VkDevice>(0x98);
+  const VkBuffer source = FakeHandle<VkBuffer>(0x298);
+  const VkCommandBuffer first = FakeHandle<VkCommandBuffer>(0x798);
+  const VkCommandBuffer second = FakeHandle<VkCommandBuffer>(0x799);
+  ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "1", 1), 0);
+  // Use a small real allocation window so the fake mapping stays in bounds.
+  VulkanEtc2Emulation emulation(512, 0, false);
+  ASSERT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+  emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x29), true,
+      CoherentMemory(), FakeGetDeviceProcAddr, false, false, false, false, false, true);
+  MapSource(emulation, device, source);
+  for (size_t i = 0; i < g_source.size(); ++i)
+    g_source[i] = static_cast<uint8_t>(i * 37 + 11);
+  g_staging.fill(0xaa);
+  g_uploaded_regions.clear();
+  const auto a = CreateEtc2Image(emulation, device, 8, 1);
+  const auto b = CreateEtc2Image(emulation, device, 8, 1);
+  VkBufferImageCopy upload{};
+  upload.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  upload.imageExtent = {8, 8, 1};
+  emulation.CmdCopyBufferToImage(device, first, source, a,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &upload);
+  upload.bufferOffset = 32;
+  emulation.CmdCopyBufferToImage(device, second, source, b,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &upload);
+  // Replaying these recorded regions forces two CPU windows without any
+  // additional staging allocation or actual GPU submission.
+  const VkCommandBuffer commands[] = {first, second, first, second};
+  ASSERT_EQ(emulation.PrepareSubmit(commands, 4).status, VK_SUCCESS);
+  ASSERT_EQ(g_uploaded_regions.size(), 2u);
+  ExpectStaged(g_uploaded_regions[0], DecodeSquare(g_source.data(), 32, 8));
+  ExpectStaged(g_uploaded_regions[1], DecodeSquare(g_source.data() + 32, 32, 8));
+  const auto stats = emulation.CpuScratchBytes();
+  EXPECT_EQ(stats.last_batch_decoded, 1024u);
+  EXPECT_EQ(stats.last_window_decoded, 512u);
+  EXPECT_LE(stats.retained_decoded, 512u);
+  emulation.ReleaseCommandBuffer(first);
+  emulation.ReleaseCommandBuffer(second);
+  emulation.DestroyDevice(device);
+}
+
 TEST(VulkanEtc2EmulationTest, EmitsSmallAndLargeBatchesByteForByte) {
   const VkDevice device = FakeHandle<VkDevice>(0x51);
   const VkBuffer source = FakeHandle<VkBuffer>(0x251);

@@ -541,6 +541,10 @@ constexpr VkDeviceSize kIdleStagingBlocks = 4;
 // Device-local staging for one GPU upload is capped at this many blocks,
 // 128 MiB at the default block size.
 constexpr VkDeviceSize kMaxGpuStagingBlocks = 8;
+// Bound decoded heap scratch on the shared-memory desktop Haswell path.
+// A single indivisible upload may exceed this window.
+constexpr VkDeviceSize kHaswellCpuDecodeWindowBytes = 16 * 1024 * 1024;
+constexpr VkDeviceSize kHaswellCompressedScratchCacheBytes = 4 * 1024 * 1024;
 // A growable byte buffer that leaves new bytes uninitialized. The gather
 // writes every byte it later reads, and zeroing a multi-megabyte buffer is
 // itself frame-visible work.
@@ -556,6 +560,10 @@ class RawBuffer {
   }
   std::uint8_t* data() { return data_.get(); }
   std::size_t size() const { return size_; }
+  void Reset() {
+    data_.reset();
+    size_ = 0;
+  }
 
  private:
   std::unique_ptr<std::uint8_t[]> data_;
@@ -1932,10 +1940,12 @@ struct VulkanEtc2Emulation::State {
   std::vector<std::unique_ptr<StagingBlock>> staging_blocks;
   std::atomic<bool> staging_trim_due{false};
   VkDeviceSize staging_peak_bytes = 0;
-  // Heap buffers reused across submits; they only grow.
+  // Heap buffers reused across submits; large Haswell scratch is trimmed.
   std::mutex scratch_mutex;
   RawBuffer scratch_source;
   std::vector<std::uint8_t> scratch_decoded;
+  Etc2CpuScratchBytes cpu_scratch_stats;
+  VkDeviceSize cpu_scratch_logged_batch = 0;
   TextureOverrides overrides = TextureOverrides::FromEnvironment();
   const std::uint32_t upscale =
       SmallTextureUpscale(std::getenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"));
@@ -4937,6 +4947,14 @@ EmulatedTextureBytes VulkanEtc2Emulation::TextureBytes() const {
   return state_->texture_bytes;
 }
 
+Etc2CpuScratchBytes VulkanEtc2Emulation::CpuScratchBytes() const {
+  std::lock_guard<std::mutex> lock(state_->scratch_mutex);
+  auto stats = state_->cpu_scratch_stats;
+  stats.retained_compressed = state_->scratch_source.size();
+  stats.retained_decoded = state_->scratch_decoded.capacity();
+  return stats;
+}
+
 Etc2GpuSpeed VulkanEtc2Emulation::GpuSpeed(VkDevice device) const {
   const HostDevice* dev = state_->Find(device);
   return dev == nullptr ? Etc2GpuSpeed{} : dev->speed;
@@ -7029,6 +7047,24 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       (work.empty() && block_copies.empty())) {
     return result;
   }
+  const auto* batch_device = work.empty() ? nullptr :
+      state_->Find(work.front().upload.device);
+  const bool haswell_batch = batch_device && batch_device->haswell_adaptive_upscale &&
+      std::all_of(work.begin(), work.end(), [&](const Work& item) {
+        return item.upload.device == batch_device->device;
+      });
+  const bool windowed = haswell_batch && !state_->overrides.enabled();
+  const VkDeviceSize window_limit = std::max<VkDeviceSize>(1,
+      std::min(state_->staging_block_bytes, kHaswellCpuDecodeWindowBytes));
+  // The compressed snapshot and its uploads must use the same order.
+  // In particular, secondaries are collected after their primary.
+  if (windowed) {
+    const auto earlier = [](const Work& a, const Work& b) {
+      return a.upload.order < b.upload.order;
+    };
+    if (!std::is_sorted(work.begin(), work.end(), earlier))
+      std::stable_sort(work.begin(), work.end(), earlier);
+  }
   TraceScope trace_scope(ActiveProfileTrace(), "etc2 decode", "texture");
   // Mapped Vulkan memory is uncached or write-combined, which makes the
   // decoder's scattered byte reads and writes tens of times slower than on
@@ -7126,16 +7162,90 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     GatherCompressed(uploads, sources, state_->scratch_source.data());
     compressed = state_->scratch_source.data();
   }
-  if (state_->scratch_decoded.size() < decoded_total) {
-    state_->scratch_decoded.resize(decoded_total);
-  }
   for (const auto& [memory, mapping] : temporary) {
     if (mapping.dev->unmap_memory != nullptr) {
       mapping.dev->unmap_memory(mapping.dev->device, memory);
     }
   }
-  state_->DecodeAndEmit(uploads, compressed,
-                        state_->scratch_decoded.data(), block_copies);
+  auto& stats = state_->cpu_scratch_stats;
+  stats.last_batch_decoded = decoded_total;
+  stats.last_window_decoded = decoded_total;
+  if (windowed && decoded_total > window_limit) {
+    // Reserve once for the largest possible window, not the whole submit.
+    // Avoid vector growth rounding this allocation up on later windows.
+    VkDeviceSize capacity = window_limit;
+    for (const auto& upload : uploads)
+      capacity = std::max(capacity, upload.decoded);
+    if (state_->scratch_decoded.size() < capacity ||
+        state_->scratch_decoded.capacity() > capacity) {
+      std::vector<std::uint8_t>(capacity).swap(state_->scratch_decoded);
+    }
+    std::stable_sort(block_copies.begin(), block_copies.end(),
+        [](const BlockCopy& a, const BlockCopy& b) { return a.order < b.order; });
+    std::vector<PendingUpload> window_uploads;
+    std::vector<BlockCopy> window_copies;
+    VkDeviceSize source_offset = 0;
+    std::size_t copy_begin = 0;
+    stats.last_window_decoded = 0;
+    for (std::size_t begin = 0; begin < uploads.size();) {
+      VkDeviceSize decoded_bytes = 0;
+      VkDeviceSize compressed_bytes = 0;
+      std::size_t end = begin;
+      while (end < uploads.size()) {
+        const auto& upload = uploads[end];
+        if (end != begin && (decoded_bytes >= window_limit ||
+            upload.decoded > window_limit - decoded_bytes)) break;
+        decoded_bytes += upload.decoded;
+        compressed_bytes += upload.compressed;
+        ++end;
+      }
+      // Copies with equal order precede uploads, just as DecodeAndEmit
+      // does. Include any trailing copies in the final window.
+      std::size_t copy_end = copy_begin;
+      while (copy_end < block_copies.size() &&
+             (end == uploads.size() ||
+              block_copies[copy_end].order <= uploads[end - 1].order)) {
+        ++copy_end;
+      }
+      window_uploads.assign(uploads.begin() + begin, uploads.begin() + end);
+      window_copies.assign(block_copies.begin() + copy_begin,
+                           block_copies.begin() + copy_end);
+      state_->DecodeAndEmit(window_uploads, compressed + source_offset,
+                            state_->scratch_decoded.data(), window_copies);
+      stats.last_window_decoded = std::max(stats.last_window_decoded, decoded_bytes);
+      source_offset += compressed_bytes;
+      copy_begin = copy_end;
+      begin = end;
+    }
+  } else {
+    if (state_->scratch_decoded.size() < decoded_total) {
+      state_->scratch_decoded.resize(decoded_total);
+    }
+    state_->DecodeAndEmit(uploads, compressed,
+                          state_->scratch_decoded.data(), block_copies);
+  }
+  if (haswell_batch) {
+    // Keep the small common case reusable; release oversized heap storage
+    // only after all decode and emit workers have joined.
+    if (state_->scratch_decoded.capacity() > window_limit)
+      std::vector<std::uint8_t>().swap(state_->scratch_decoded);
+    if (state_->scratch_source.size() > kHaswellCompressedScratchCacheBytes)
+      state_->scratch_source.Reset();
+    if (decoded_total > window_limit &&
+        decoded_total > state_->cpu_scratch_logged_batch) {
+      state_->cpu_scratch_logged_batch = decoded_total;
+      std::fprintf(stderr,
+          "  [vulkan] ETC2 CPU scratch batch %s, largest window %s, "
+          "compressed snapshot %s, retained decoded %s, retained compressed %s\n",
+          FormatBytes(decoded_total).c_str(),
+          FormatBytes(stats.last_window_decoded).c_str(),
+          FormatBytes(compressed_total).c_str(),
+          FormatBytes(state_->scratch_decoded.capacity()).c_str(),
+          FormatBytes(state_->scratch_source.size()).c_str());
+    }
+  }
+  trace_scope.Arg("decoded_window_bytes",
+                  static_cast<std::int64_t>(stats.last_window_decoded));
   return result;
 }
 

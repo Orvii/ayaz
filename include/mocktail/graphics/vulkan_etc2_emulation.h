@@ -47,6 +47,14 @@ struct EmulatedTextureBytes {
   VkDeviceSize decoded = 0;
 };
 
+// CPU scratch allocation sizes, not driver residency or process RSS.
+struct Etc2CpuScratchBytes {
+  VkDeviceSize last_batch_decoded = 0;
+  VkDeviceSize last_window_decoded = 0;
+  VkDeviceSize retained_compressed = 0;
+  VkDeviceSize retained_decoded = 0;
+};
+
 // Whether emulated ETC2 is reported to the application as a supported
 // feature, from the MOCKTAIL_ADVERTISE_ETC2 value: "0" hides it, anything
 // else (or unset) reports it. Hidden ETC2 still decodes ETC2 images the
@@ -366,6 +374,7 @@ class VulkanEtc2Emulation final {
   // Traced as the "emulated texture (MB)" and "compressed texture (MB)"
   // counters.
   EmulatedTextureBytes TextureBytes() const;
+  Etc2CpuScratchBytes CpuScratchBytes() const;
   // The startup speed probe's result; zero when it did not run.
   Etc2GpuSpeed GpuSpeed(VkDevice device) const;
   // The encode budget was dry when `image` was created, so its BC encodes
