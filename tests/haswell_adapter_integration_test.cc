@@ -1,6 +1,7 @@
 // Executes the production adapter against a synthetic host, without SDL video
 // initialization, a physical GPU, a game image, or a Vulkan driver/ICD.
 #include <gtest/gtest.h>
+#include "../src/graphics/haswell_robust_buffers.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
@@ -57,7 +58,9 @@ struct Adapter {
     return reinterpret_cast<T>(dlsym(library, name));
   }
   bool Initialize(unsigned queue_count = 1, bool device_group = false,
-                  const char* upscale = "1") {
+                  const char* upscale = "1", bool robust = false,
+                  bool robust_supported = true, bool features2 = false,
+                  bool default_robust = false) {
     fixture = dlopen(MOCKTAIL_HASWELL_HOST_FIXTURE, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
     if (!fixture) { std::fprintf(stderr, "fixture: %s\n", dlerror()); return false; }
     host_get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(fixture, "vkGetInstanceProcAddr"));
@@ -69,6 +72,11 @@ struct Adapter {
     auto set_queues = reinterpret_cast<void (*)(uint32_t)>(dlsym(fixture, "haswell_fixture_queue_count"));
     if (!set_queues || queue_count < 1 || queue_count > 2) return false;
     set_queues(queue_count);
+    auto support_robust = reinterpret_cast<void (*)(int)>(dlsym(fixture, "haswell_fixture_robust_support"));
+    if (!support_robust) return false;
+    support_robust(robust_supported);
+    if (default_robust) unsetenv("MOCKTAIL_HASWELL_ROBUST_BUFFERS");
+    else setenv("MOCKTAIL_HASWELL_ROBUST_BUFFERS", robust ? "1" : "0", 1);
     setenv("MOCKTAIL_ETC2_ASYNC_DECODE", "1", 1);
     unsetenv("MOCKTAIL_ETC2_GPU_DECODE");
     setenv("MOCKTAIL_VULKAN_TEXT_OVERLAY", "0", 1);
@@ -103,7 +111,10 @@ struct Adapter {
     group.pPhysicalDevices = &physical;
     group.pNext = &timeline;
     if (device_group) info.pNext = &group;
+    VkPhysicalDeviceFeatures2 root{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    if (features2) { root.pNext = const_cast<void*>(info.pNext); info.pNext = &root; }
     if (create_device(physical, &info, nullptr, &device) != VK_SUCCESS) return false;
+    if (root.features.robustBufferAccess) return false;
     get_queue(device, 0, 0, &queue);
     return queue != VK_NULL_HANDLE;
   }
@@ -136,14 +147,16 @@ struct Adapter {
 
 void Isolated(const std::function<void(Adapter&)>& scenario,
               unsigned queue_count = 1, bool device_group = false,
-              const char* upscale = "1") {
+              const char* upscale = "1", bool robust = false,
+              bool robust_supported = true, bool features2 = false,
+                  bool default_robust = false) {
   std::fflush(nullptr);
   pid_t child = fork();
   ASSERT_GE(child, 0);
   if (child == 0) {
     alarm(15);
     Adapter adapter;
-    if (!adapter.Initialize(queue_count, device_group, upscale)) std::_Exit(80);
+    if (!adapter.Initialize(queue_count, device_group, upscale, robust, robust_supported, features2, default_robust)) std::_Exit(80);
     scenario(adapter);
     std::fflush(nullptr);
     std::_Exit(::testing::Test::HasFailure() ? 81 : 0);
@@ -152,6 +165,51 @@ void Isolated(const std::function<void(Adapter&)>& scenario,
   ASSERT_EQ(waitpid(child, &status, 0), child);
   ASSERT_TRUE(WIFEXITED(status)) << "child status=" << status;
   EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+TEST(HaswellAdapterIntegration, RobustBufferDiagnosticReachesHostOnlyWhenSupportedAndRequested) {
+  for (bool features2 : {false, true}) {
+    for (bool requested : {false, true}) {
+      for (bool supported : {false, true}) {
+        Isolated([=](Adapter& a) {
+          EXPECT_EQ(a.counter(21), unsigned(requested && supported));
+          EXPECT_EQ(a.counter(10), 1u);
+        }, 1, false, "1", requested, supported, features2);
+      }
+    }
+  }
+}
+
+TEST(HaswellAdapterIntegration, RobustBufferDefaultRequiresHostSupport) {
+  for (bool supported : {false, true}) {
+    Isolated([=](Adapter& a) {
+      EXPECT_EQ(a.counter(21), unsigned(supported));
+    }, 1, false, "1", false, supported, true, true);
+  }
+}
+
+TEST(HaswellRobustBufferRequestTest, RefusesUpdateAfterBindAndUnownedPrefix) {
+  mocktail::graphics::detail::HaswellRobustBufferRequest request;
+  VkPhysicalDeviceFeatures2 root{};
+  root.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+  VkPhysicalDeviceDescriptorIndexingFeatures indexing{};
+  indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+  indexing.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+  root.pNext = &indexing;
+  VkDeviceCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+  info.pNext = &root;
+  EXPECT_FALSE(request.Prepare(info, true));
+  EXPECT_EQ(info.pNext, &root);
+  EXPECT_FALSE(root.features.robustBufferAccess);
+  indexing.descriptorBindingStorageBufferUpdateAfterBind = VK_FALSE;
+  indexing.pNext = nullptr;
+  root.pNext = nullptr;
+  indexing.pNext = &root;
+  info.pNext = &indexing;
+  EXPECT_FALSE(request.Prepare(info, true));
+  EXPECT_EQ(info.pNext, &indexing);
+  EXPECT_FALSE(root.features.robustBufferAccess);
 }
 
 TEST(HaswellAdapterIntegration, MultipleQueuesDoNotUseSingleQueuePresentBridge) {

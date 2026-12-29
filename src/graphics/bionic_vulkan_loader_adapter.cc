@@ -28,6 +28,7 @@
 #include "etc2-submit.h"
 #include "native_atlas_layout.h"
 #include "storage_image_write_features.h"
+#include "haswell_robust_buffers.h"
 #include "mocktail/graphics/roblox_storage_image_qualifier.h"
 #include "present-profile.h"
 #include "developer-telemetry.h"
@@ -2732,6 +2733,33 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
       if (storage_image_write_repair)
         enabled.root.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
     }
+  }
+
+  mocktail::graphics::detail::HaswellRobustBufferRequest robust_request;
+  bool robust_diagnostic = false;
+  if (!vr_handled && desktop_haswell) {
+    const char* request = std::getenv("MOCKTAIL_HASWELL_ROBUST_BUFFERS");
+    const bool guest_robust = enabled.root.features.robustBufferAccess == VK_TRUE;
+    if ((!request || std::strcmp(request, "1") == 0) && !guest_robust) {
+      VkPhysicalDeviceFeatures supported{};
+      if (const auto get = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
+              HostInstanceProc(instance, "vkGetPhysicalDeviceFeatures")))
+        get(physical_device, &supported);
+      const bool owned_prefix = injected_required_features && host_info.pNext == &injected;
+      if (owned_prefix) host_info.pNext = injected.pNext;
+      robust_diagnostic = robust_request.Prepare(
+          host_info, supported.robustBufferAccess == VK_TRUE);
+      if (owned_prefix) {
+        injected.pNext = const_cast<void*>(host_info.pNext);
+        host_info.pNext = &injected;
+      }
+      if (robust_diagnostic)
+        enabled.root.features.robustBufferAccess = VK_TRUE;
+    }
+    std::fprintf(stderr,
+                 "  [vulkan] Haswell robust buffers: guest=%u diagnostic=%u effective=%u\n",
+                 unsigned(guest_robust), unsigned(robust_diagnostic),
+                 unsigned(enabled.root.features.robustBufferAccess));
   }
 
   const VkDeviceCreateInfo without_wave32 = host_info;

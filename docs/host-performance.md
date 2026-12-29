@@ -37,6 +37,14 @@ supported, otherwise use the other supported non-FIFO mode. Do not override
 the actual WSI support list or silently retry FIFO. Other GPU configurations
 and effective VR retain their existing presentation policies.
 
+On desktop Haswell the adapter also requests core `robustBufferAccess` when
+the guest has not enabled it, the host advertises it, and the feature chain
+can be safely copied without update-after-bind requests. Set
+`MOCKTAIL_HASWELL_ROBUST_BUFFERS=0` to disable the additional request.
+This can change shader performance and limits some out-of-range buffer
+access behavior; it is not index-buffer robustness2, a synchronization fix,
+or evidence that any particular draw accessed a buffer out of bounds.
+
 The Vulkan progress watchdog runs independently of the SDL event pump. Its bounded restart path is recovery, not a first-hang fix. The [ORV-6 investigation](https://linear.app/orvii/issue/ORV-6) records previous physical tests and distinguishes the successful CPU/Mailbox trials from later hangs. A rebuilt and passing synthetic adapter suite does not establish gameplay stability.
 
 Alternate the two driver versions. Repeat scene loading, the same movement sequence and the same window transitions. Record texture corruption, the first GPU hang, and the outcome of recovery separately. A clean exit on one run does not establish a driver regression; a successful restart after device loss does not mean the first hang was prevented.

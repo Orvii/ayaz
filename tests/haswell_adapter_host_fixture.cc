@@ -18,6 +18,8 @@ std::thread::id caller_thread;
 unsigned present_calls = 0;
 unsigned submit_calls = 0, acquire_calls = 0, sparse_calls = 0, idle_calls = 0;
 uint32_t advertised_queue_count = 1;
+bool supports_robust_buffers = true;
+unsigned requested_robust_buffers = 0;
 unsigned barrier2_calls = 0, barrier2_transfer_writes = 0, barrier2_extensions = 0;
 unsigned atlas_preludes = 0;
 VkResult next_submit_result = VK_SUCCESS;
@@ -56,21 +58,23 @@ unsigned haswell_fixture_counter(unsigned which) {
     case 18: return barrier2_extensions;
     case 19: return atlas_preludes;
     case 20: return last_image_width;
+    case 21: return requested_robust_buffers;
     default: return ~0u;
   }
 }
 void haswell_fixture_complete(VkFence fence) { completed_fence = fence; }
 void haswell_fixture_queue_count(uint32_t count) { advertised_queue_count = count; }
+void haswell_fixture_robust_support(int supported) { supports_robust_buffers = supported; }
 void haswell_fixture_next_submit_result(int result) { next_submit_result = static_cast<VkResult>(result); }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance* out) { *out = Handle<VkInstance>(1); return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceVersion(uint32_t* out) { *out = VK_API_VERSION_1_0; return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(VkInstance, const VkAllocationCallbacks*) {}
 VKAPI_ATTR VkResult VKAPI_CALL vkEnumeratePhysicalDevices(VkInstance, uint32_t* count, VkPhysicalDevice* out) { if (out && *count) *out = Handle<VkPhysicalDevice>(2); *count = 1; return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties* out) { *out = {}; out->apiVersion = VK_API_VERSION_1_0; out->vendorID = 0x8086; out->deviceID = 0x0402; out->deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; std::strcpy(out->deviceName, "Synthetic Haswell"); }
-VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures* out) { *out = {}; }
+VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures* out) { *out = {}; out->robustBufferAccess = supports_robust_buffers; }
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* out) { *out = {}; out->memoryTypeCount = 1; out->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT; out->memoryHeapCount = 1; out->memoryHeaps[0].size = 1u << 28; out->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT; }
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice, uint32_t* count, VkQueueFamilyProperties* out) { if (out && *count) { *out = {}; out->queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT; out->queueCount = advertised_queue_count; } *count = 1; }
-VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo* info, const VkAllocationCallbacks*, VkDevice* out) { for (auto* next = static_cast<const VkBaseInStructure*>(info->pNext); next; next = next->pNext) if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES) requested_timeline = reinterpret_cast<const VkPhysicalDeviceTimelineSemaphoreFeatures*>(next)->timelineSemaphore; *out = Handle<VkDevice>(3); return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo* info, const VkAllocationCallbacks*, VkDevice* out) { requested_robust_buffers = info->pEnabledFeatures ? info->pEnabledFeatures->robustBufferAccess : 0; for (auto* next = static_cast<const VkBaseInStructure*>(info->pNext); next; next = next->pNext) { if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES) requested_timeline = reinterpret_cast<const VkPhysicalDeviceTimelineSemaphoreFeatures*>(next)->timelineSemaphore; if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) requested_robust_buffers = reinterpret_cast<const VkPhysicalDeviceFeatures2*>(next)->features.robustBufferAccess; } *out = Handle<VkDevice>(3); return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice, const VkAllocationCallbacks*) {}
 VKAPI_ATTR void VKAPI_CALL vkGetDeviceQueue(VkDevice, uint32_t, uint32_t, VkQueue* out) { *out = Handle<VkQueue>(4); }
 VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice) { return VK_SUCCESS; }
