@@ -16,6 +16,8 @@ std::atomic<unsigned> destroyed_swapchains{0}, destroyed_semaphores{0};
 std::atomic<unsigned> off_caller_destroys{0};
 std::thread::id caller_thread;
 unsigned present_calls = 0;
+unsigned submit_calls = 0, acquire_calls = 0, sparse_calls = 0, idle_calls = 0;
+VkResult next_submit_result = VK_SUCCESS;
 unsigned create_calls = 0, compute_pipelines = 0, timeline_semaphores = 0;
 bool fifo_only = false, fail_create = false;
 VkPresentModeKHR last_mode = VK_PRESENT_MODE_MAX_ENUM_KHR;
@@ -41,10 +43,15 @@ unsigned haswell_fixture_counter(unsigned which) {
     case 9: return recorded_copies;
     case 10: return requested_timeline;
     case 11: return off_caller_destroys;
+    case 12: return submit_calls;
+    case 13: return acquire_calls;
+    case 14: return sparse_calls;
+    case 15: return idle_calls;
     default: return ~0u;
   }
 }
 void haswell_fixture_complete(VkFence fence) { completed_fence = fence; }
+void haswell_fixture_next_submit_result(int result) { next_submit_result = static_cast<VkResult>(result); }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance* out) { *out = Handle<VkInstance>(1); return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceVersion(uint32_t* out) { *out = VK_API_VERSION_1_0; return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(VkInstance, const VkAllocationCallbacks*) {}
@@ -57,7 +64,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice, const VkDeviceCr
 VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice, const VkAllocationCallbacks*) {}
 VKAPI_ATTR void VKAPI_CALL vkGetDeviceQueue(VkDevice, uint32_t, uint32_t, VkQueue* out) { *out = Handle<VkQueue>(4); }
 VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice) { return VK_SUCCESS; }
-VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue) { return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue) { ++idle_calls; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR* out) { *out = {}; out->minImageCount = 2; out->maxImageCount = 4; out->currentExtent = {64, 64}; out->supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice, VkSurfaceKHR, uint32_t* count, VkPresentModeKHR* out) { const uint32_t size = fifo_only ? 1 : 2; if (out) { const uint32_t capacity = *count; if (capacity) out[0] = VK_PRESENT_MODE_FIFO_KHR; if (capacity > 1 && !fifo_only) out[1] = VK_PRESENT_MODE_MAILBOX_KHR; *count = std::min(capacity, size); return capacity < size ? VK_INCOMPLETE : VK_SUCCESS; } *count = size; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR* info, const VkAllocationCallbacks*, VkSwapchainKHR* out) { ++create_calls; last_mode = info->presentMode; if (fail_create) return VK_ERROR_INITIALIZATION_FAILED; *out = Handle<VkSwapchainKHR>(++next_handle); return VK_SUCCESS; }
@@ -66,13 +73,14 @@ VKAPI_ATTR void VKAPI_CALL vkDestroySwapchainKHR(VkDevice, VkSwapchainKHR, const
   ++destroyed_swapchains;
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkGetSwapchainImagesKHR(VkDevice, VkSwapchainKHR chain, uint32_t* count, VkImage* out) { if (out && *count) *out = Handle<VkImage>(reinterpret_cast<std::uintptr_t>(chain) + 1000); *count = 1; return VK_SUCCESS; }
-VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR, uint64_t, VkSemaphore, VkFence, uint32_t* out) { *out = 0; return VK_SUBOPTIMAL_KHR; }
-VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(VkDevice, const VkAcquireNextImageInfoKHR*, uint32_t* out) { *out = 0; return VK_SUBOPTIMAL_KHR; }
+VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR, uint64_t, VkSemaphore, VkFence, uint32_t* out) { ++acquire_calls; *out = 0; return VK_SUBOPTIMAL_KHR; }
+VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(VkDevice, const VkAcquireNextImageInfoKHR*, uint32_t* out) { ++acquire_calls; *out = 0; return VK_SUBOPTIMAL_KHR; }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateSemaphore(VkDevice, const VkSemaphoreCreateInfo* info, const VkAllocationCallbacks*, VkSemaphore* out) { *out = Handle<VkSemaphore>(++next_handle); if (info->pNext) { ++timeline_semaphores; timelines.insert(*out); } return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkSignalSemaphore(VkDevice, const VkSemaphoreSignalInfo*) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroySemaphore(VkDevice, VkSemaphore, const VkAllocationCallbacks*) { ++destroyed_semaphores; }
-VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue, uint32_t count, const VkSubmitInfo* submits, VkFence) { for (uint32_t i = 0; i < count; ++i) for (uint32_t j = 0; j < submits[i].waitSemaphoreCount; ++j) if (timelines.count(submits[i].pWaitSemaphores[j])) ++submitted_timeline_waits; return VK_SUCCESS; }
-VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) { return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue, uint32_t count, const VkSubmitInfo* submits, VkFence) { ++submit_calls; for (uint32_t i = 0; i < count; ++i) for (uint32_t j = 0; j < submits[i].waitSemaphoreCount; ++j) if (timelines.count(submits[i].pWaitSemaphores[j])) ++submitted_timeline_waits; const auto result = next_submit_result; next_submit_result = VK_SUCCESS; return result; }
+VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) { ++submit_calls; return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkQueueBindSparse(VkQueue, uint32_t, const VkBindSparseInfo*, VkFence) { ++sparse_calls; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR*) { ++present_calls; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkGetFenceStatus(VkDevice, VkFence fence) { return fence == completed_fence ? VK_SUCCESS : VK_NOT_READY; }
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice, uint32_t count, const VkFence* fences, VkBool32 all, uint64_t) { bool any = false; for (uint32_t i = 0; i < count; ++i) { bool ready = fences[i] == completed_fence; if (all && !ready) return VK_TIMEOUT; any |= ready; } return any ? VK_SUCCESS : VK_TIMEOUT; }
@@ -107,7 +115,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice, const cha
   if (std::strcmp(name, "vkQueueSubmit2KHR") == 0)
     return reinterpret_cast<PFN_vkVoidFunction>(vkQueueSubmit2);
   PROC(vkCreateBuffer); PROC(vkDestroyBuffer); PROC(vkAllocateMemory); PROC(vkFreeMemory); PROC(vkBindBufferMemory); PROC(vkGetBufferMemoryRequirements); PROC(vkMapMemory); PROC(vkUnmapMemory); PROC(vkAllocateCommandBuffers); PROC(vkBeginCommandBuffer); PROC(vkEndCommandBuffer); PROC(vkCmdCopyBufferToImage); PROC(vkCmdPipelineBarrier); PROC(vkCreateFence); PROC(vkSignalSemaphore);
-  PROC(vkDestroyDevice); PROC(vkGetDeviceQueue); PROC(vkDeviceWaitIdle); PROC(vkQueueWaitIdle); PROC(vkCreateSwapchainKHR); PROC(vkDestroySwapchainKHR); PROC(vkGetSwapchainImagesKHR); PROC(vkAcquireNextImageKHR); PROC(vkAcquireNextImage2KHR); PROC(vkCreateSemaphore); PROC(vkDestroySemaphore); PROC(vkQueueSubmit); PROC(vkQueueSubmit2); PROC(vkQueuePresentKHR); PROC(vkGetFenceStatus); PROC(vkWaitForFences); PROC(vkResetFences); PROC(vkDestroyFence); PROC(vkCreateImage); PROC(vkDestroyImage); PROC(vkCreateComputePipelines);
+  PROC(vkDestroyDevice); PROC(vkGetDeviceQueue); PROC(vkDeviceWaitIdle); PROC(vkQueueWaitIdle); PROC(vkCreateSwapchainKHR); PROC(vkDestroySwapchainKHR); PROC(vkGetSwapchainImagesKHR); PROC(vkAcquireNextImageKHR); PROC(vkAcquireNextImage2KHR); PROC(vkCreateSemaphore); PROC(vkDestroySemaphore); PROC(vkQueueSubmit); PROC(vkQueueSubmit2); PROC(vkQueueBindSparse); PROC(vkQueuePresentKHR); PROC(vkGetFenceStatus); PROC(vkWaitForFences); PROC(vkResetFences); PROC(vkDestroyFence); PROC(vkCreateImage); PROC(vkDestroyImage); PROC(vkCreateComputePipelines);
 #undef PROC
   return nullptr;
 }

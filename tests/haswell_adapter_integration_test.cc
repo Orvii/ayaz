@@ -302,6 +302,81 @@ TEST(HaswellAdapterIntegration, Acquire2AndSubmit2ForwardGuestFence) {
 TEST(HaswellAdapterIntegration, Acquire2AndSubmit2KhrForwardGuestFence) {
   Isolated([](Adapter& a) { AcquireRetirement(a, true, 2, false); });
 }
+TEST(HaswellAdapterIntegration, ReportedDeviceLossRejectsNewWorkButAllowsCleanup) {
+  Isolated([](Adapter& a) {
+    auto inject = reinterpret_cast<void (*)(int)>(
+        dlsym(fixture, "haswell_fixture_next_submit_result"));
+    ASSERT_NE(inject, nullptr);
+    VkSwapchainKHR chain = VK_NULL_HANDLE;
+    ASSERT_EQ(a.Create(&chain), VK_SUCCESS);
+    auto submit = a.Get<PFN_vkQueueSubmit>("vkQueueSubmit");
+    auto submit2 = a.Get<PFN_vkQueueSubmit2>("vkQueueSubmit2");
+    auto submit2khr = a.Get<PFN_vkQueueSubmit2KHR>("vkQueueSubmit2KHR");
+    auto sparse = a.Get<PFN_vkQueueBindSparse>("vkQueueBindSparse");
+    auto present = a.Get<PFN_vkQueuePresentKHR>("vkQueuePresentKHR");
+    auto acquire = a.Get<PFN_vkAcquireNextImageKHR>("vkAcquireNextImageKHR");
+    auto acquire2 = a.Get<PFN_vkAcquireNextImage2KHR>("vkAcquireNextImage2KHR");
+    auto idle = a.Get<PFN_vkQueueWaitIdle>("vkQueueWaitIdle");
+    ASSERT_TRUE(submit && submit2 && submit2khr && sparse && present && acquire && acquire2 && idle);
+    VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    inject(VK_ERROR_OUT_OF_HOST_MEMORY);
+    EXPECT_EQ(submit(a.queue, 1, &info, VK_NULL_HANDLE), VK_ERROR_OUT_OF_HOST_MEMORY);
+    EXPECT_EQ(submit(a.queue, 1, &info, VK_NULL_HANDLE), VK_SUCCESS);
+    inject(VK_ERROR_DEVICE_LOST);
+    ASSERT_EQ(submit(a.queue, 1, &info, VK_NULL_HANDLE), VK_ERROR_DEVICE_LOST);
+    const unsigned submits = a.counter(12);
+    EXPECT_EQ(submit(a.queue, 1, &info, VK_NULL_HANDLE), VK_ERROR_DEVICE_LOST);
+    VkSubmitInfo2 modern{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    EXPECT_EQ(submit2(a.queue, 1, &modern, VK_NULL_HANDLE), VK_ERROR_DEVICE_LOST);
+    EXPECT_EQ(submit2khr(a.queue, 1, &modern, VK_NULL_HANDLE), VK_ERROR_DEVICE_LOST);
+    EXPECT_EQ(a.counter(12), submits);
+    VkBindSparseInfo bind{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
+    EXPECT_EQ(sparse(a.queue, 1, &bind, VK_NULL_HANDLE), VK_ERROR_DEVICE_LOST);
+    EXPECT_EQ(a.counter(14), 0u);
+    uint32_t image = 0;
+    VkResult individual = VK_SUCCESS;
+    VkPresentInfoKHR frame{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    frame.swapchainCount = 1;
+    frame.pSwapchains = &chain;
+    frame.pImageIndices = &image;
+    frame.pResults = &individual;
+    EXPECT_EQ(present(a.queue, &frame), VK_ERROR_DEVICE_LOST);
+    EXPECT_EQ(individual, VK_ERROR_DEVICE_LOST);
+    EXPECT_EQ(a.counter(4), 0u);
+    EXPECT_EQ(acquire(a.device, chain, 0, VK_NULL_HANDLE,
+                      Handle<VkFence>(70), &image), VK_ERROR_DEVICE_LOST);
+    VkAcquireNextImageInfoKHR next{VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR};
+    next.swapchain = chain;
+    next.fence = Handle<VkFence>(71);
+    next.deviceMask = 1;
+    EXPECT_EQ(acquire2(a.device, &next, &image), VK_ERROR_DEVICE_LOST);
+    EXPECT_EQ(a.counter(13), 0u);
+    VkSwapchainKHR replacement = VK_NULL_HANDLE;
+    EXPECT_EQ(a.Create(&replacement, chain), VK_ERROR_DEVICE_LOST);
+    EXPECT_EQ(a.counter(0), 1u);
+    EXPECT_EQ(idle(a.queue), VK_SUCCESS);
+    EXPECT_EQ(a.counter(15), 1u);
+    a.Get<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR")(a.device, chain, nullptr);
+    EXPECT_EQ(a.counter(2), 1u);
+    a.Get<PFN_vkDestroyDevice>("vkDestroyDevice")(a.device, nullptr);
+    // The fixture recycles the numeric device handle. A new generation is not lost.
+    const float priority = 1;
+    VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queue_info.queueCount = 1;
+    queue_info.pQueuePriorities = &priority;
+    VkDeviceCreateInfo create{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    create.queueCreateInfoCount = 1;
+    create.pQueueCreateInfos = &queue_info;
+    auto create_device = reinterpret_cast<PFN_vkCreateDevice>(
+        dlsym(a.library, "vkCreateDevice"));
+    auto get_queue = reinterpret_cast<PFN_vkGetDeviceQueue>(
+        dlsym(a.library, "vkGetDeviceQueue"));
+    ASSERT_TRUE(create_device && get_queue);
+    ASSERT_EQ(create_device(Handle<VkPhysicalDevice>(2), &create, nullptr, &a.device), VK_SUCCESS);
+    get_queue(a.device, 0, 0, &a.queue);
+    EXPECT_EQ(a.Get<PFN_vkQueueSubmit>("vkQueueSubmit")(a.queue, 1, &info, VK_NULL_HANDLE), VK_SUCCESS);
+  });
+}
 TEST(HaswellAdapterIntegration, FenceResetInvalidatesAcquireGeneration) {
   Isolated([](Adapter& a) { AcquireRetirement(a, false, 0, true); });
 }

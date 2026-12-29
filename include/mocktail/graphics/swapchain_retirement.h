@@ -98,6 +98,7 @@ class SwapchainRetirement final {
   void NotePresented(VkSwapchainKHR swapchain, std::uint32_t image_index);
   void NoteResult(VkSwapchainKHR swapchain, VkResult result);
   void MarkDeviceLost(VkDevice device);
+  bool DeviceLost(VkDevice device);
   void ForgetDevice(VkDevice device);
   // A failed create still retires its oldSwapchain.
   void Retired(VkSwapchainKHR old_swapchain);
@@ -136,6 +137,7 @@ class SwapchainRetirement final {
   std::unordered_map<VkSurfaceKHR, SurfaceUse> surfaces_;
   HeldSwapchain held_;
   std::atomic<bool> enabled_{false};
+  std::atomic<bool> has_lost_devices_{false};
 };
 
 }  // namespace mocktail::graphics
