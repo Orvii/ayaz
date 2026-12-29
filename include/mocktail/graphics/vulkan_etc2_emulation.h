@@ -180,6 +180,7 @@ class VulkanEtc2Emulation final {
   // texture overrides, and usages or flags BC lacks stay decoded.
   // `bc_fallback`: textureCompressionBC is enabled but `bc_textures` is off,
   // so new images are BC only while video memory is low.
+  // Desktop Haswell uses a smaller adaptive enlargement budget.
   void RegisterDevice(VkDevice device, VkPhysicalDevice physical_device,
                       bool emulated,
                       const VkPhysicalDeviceMemoryProperties& memory,
@@ -187,7 +188,8 @@ class VulkanEtc2Emulation final {
                       bool legacy_timeline = false,
                       bool bc_textures = false, bool bc_fallback = false,
                       bool decode_wave32 = false,
-                      bool track_gpu_reads = false);
+                      bool track_gpu_reads = false,
+                      bool haswell_adaptive_upscale = false);
   // False when VK_EXT_memory_budget is unavailable. With it, small texture
   // upscaling also leaves a tenth of video memory, and at least 96 MiB, free
   // by the driver's count.

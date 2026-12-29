@@ -157,6 +157,14 @@ its own size, so it stays as sharp as memory allows:
 - The upscale an override file asks for is not limited, but counts toward
   the budget.
 
+Desktop Haswell uses a tighter automatic budget instead: one sixteenth of the
+reported local heap, capped at 64 MiB (32 MiB when the heap size is unknown).
+Automatic 4x fits only within the first half, even for the smallest images;
+2x fits within the full budget. If live free memory is known, 4x must also
+leave twice the ordinary free-memory reserve. 1x remains the fallback, and
+explicit replacement texture sizing retains its existing semantics. These
+thresholds are a conservative policy, not a verified stability limit.
+
 The session log says the first time textures step down to each size.
 `MOCKTAIL_ETC2_VIDEO_MEMORY_MB` sets the video memory for one run, so a large
 card acts as a small one; the driver's free memory is then not read.

@@ -2860,7 +2860,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                               memory_properties, host_get_device_proc_addr,
                               false,  // No emulation-owned CPU decode timeline.
                               bc_preferred, bc_textures && !bc_preferred,
-                              decode_wave32, desktop_haswell && !vr_handled);
+                              decode_wave32, desktop_haswell && !vr_handled,
+                              desktop_haswell && !vr_handled);
   if (wave32_requested && !decode_wave32)
     std::fprintf(stderr, "  [vulkan] ETC2 Wave32 unavailable; using driver default\n");
   // A physical-device query of a supported device extension needs no

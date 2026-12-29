@@ -1189,6 +1189,39 @@ std::unique_ptr<VulkanEtc2Emulation> EmulationWithVideoMemory(
   return emulation;
 }
 
+// The Haswell policy is separate from the generic heap-share policy.
+TEST(VulkanEtc2EmulationTest, HaswellUpscaleUsesLiveHeadroom) {
+  const VkDevice device = FakeHandle<VkDevice>(0x92);
+  ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "4", 1), 0);
+  VulkanEtc2Emulation emulation;
+  ASSERT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+  auto memory = CoherentMemory();
+  memory.memoryHeapCount = 1;
+  memory.memoryHeaps[0].size = VkDeviceSize{512} << 20;
+  memory.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+  emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x29), true,
+      memory, FakeGetDeviceProcAddr, false, false, false, false, false, true);
+  emulation.SetMemoryBudgetQuery(device,
+      [](VkPhysicalDeviceMemoryBudgetPropertiesEXT* budget) {
+        budget->heapBudget[0] = VkDeviceSize{512} << 20;
+        budget->heapUsage[0] = budget->heapBudget[0] -
+            (VkDeviceSize{192} << 20) - 100 * 1024;
+        return true;
+      });
+  CreateEtc2Image(emulation, device, 32, 1);
+  EXPECT_EQ(g_created_extent.width, 128u);
+  CreateEtc2Image(emulation, device, 32, 1);
+  EXPECT_EQ(g_created_extent.width, 64u);
+  emulation.SetMemoryBudgetQuery(device,
+      [](VkPhysicalDeviceMemoryBudgetPropertiesEXT* budget) {
+        budget->heapBudget[0] = VkDeviceSize{512} << 20;
+        budget->heapUsage[0] = budget->heapBudget[0] - (VkDeviceSize{96} << 20);
+        return true;
+      });
+  CreateEtc2Image(emulation, device, 32, 1);
+  EXPECT_EQ(g_created_extent.width, 32u);
+}
+
 // Upscaled textures take at most an eighth of video memory, 128 KiB on a
 // 1 MiB card. A 32 px texture costs 84 KiB at 4x and 20 KiB at 2x, so past
 // the budget the next ones step down to 2x, then 1x, and destroying one

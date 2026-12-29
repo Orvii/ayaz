@@ -56,7 +56,8 @@ struct Adapter {
     }
     return reinterpret_cast<T>(dlsym(library, name));
   }
-  bool Initialize(unsigned queue_count = 1, bool device_group = false) {
+  bool Initialize(unsigned queue_count = 1, bool device_group = false,
+                  const char* upscale = "1") {
     fixture = dlopen(MOCKTAIL_HASWELL_HOST_FIXTURE, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
     if (!fixture) { std::fprintf(stderr, "fixture: %s\n", dlerror()); return false; }
     host_get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(fixture, "vkGetInstanceProcAddr"));
@@ -74,7 +75,7 @@ struct Adapter {
     setenv("MOCKTAIL_VULKAN_HASWELL_NO_FIFO", "1", 1);
     setenv("MOCKTAIL_PRESENT_MODE", "mailbox", 1);
     setenv("MOCKTAIL_VR_ENABLED", "0", 1);
-    setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "1", 1);
+    setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", upscale, 1);
     library = dlopen(MOCKTAIL_VULKAN_ADAPTER, RTLD_NOW | RTLD_LOCAL);
     if (!library) { std::fprintf(stderr, "adapter: %s\n", dlerror()); return false; }
     auto create_instance = Get<PFN_vkCreateInstance>("vkCreateInstance");
@@ -134,14 +135,15 @@ struct Adapter {
 };
 
 void Isolated(const std::function<void(Adapter&)>& scenario,
-              unsigned queue_count = 1, bool device_group = false) {
+              unsigned queue_count = 1, bool device_group = false,
+              const char* upscale = "1") {
   std::fflush(nullptr);
   pid_t child = fork();
   ASSERT_GE(child, 0);
   if (child == 0) {
     alarm(15);
     Adapter adapter;
-    if (!adapter.Initialize(queue_count, device_group)) std::_Exit(80);
+    if (!adapter.Initialize(queue_count, device_group, upscale)) std::_Exit(80);
     scenario(adapter);
     std::fflush(nullptr);
     std::_Exit(::testing::Test::HasFailure() ? 81 : 0);
@@ -253,6 +255,36 @@ TEST(HaswellAdapterIntegration, ExtendedDependencyKeepsGuestBarrierAndNoPrelude)
     // First use carried an extension; do not synthesize its initial layout.
     EXPECT_EQ(a.counter(19), 0u);
   });
+}
+TEST(HaswellAdapterIntegration, HaswellUpscaleStepsDownAndRecovers) {
+  Isolated([](Adapter& a) {
+    VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.format = VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK;
+    info.extent = {64, 64, 1};
+    info.mipLevels = info.arrayLayers = 1;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    auto create = a.Get<PFN_vkCreateImage>("vkCreateImage");
+    auto destroy = a.Get<PFN_vkDestroyImage>("vkDestroyImage");
+    ASSERT_TRUE(create && destroy);
+    std::vector<VkImage> images;
+    // A 256 MiB synthetic local heap: 8 MiB for 4x, 16 MiB total.
+    // A 64px image with one guest mip costs 336 KiB at 4x, 80 KiB at 2x.
+    for (unsigned i = 0; i < 129; ++i) {
+      VkImage image = VK_NULL_HANDLE;
+      ASSERT_EQ(create(a.device, &info, nullptr, &image), VK_SUCCESS);
+      images.push_back(image);
+      EXPECT_EQ(a.counter(20), i < 24 ? 256u : i < 128 ? 128u : 64u)
+          << "image " << i;
+    }
+    for (auto image : images) destroy(a.device, image, nullptr);
+    VkImage recovered = VK_NULL_HANDLE;
+    ASSERT_EQ(create(a.device, &info, nullptr, &recovered), VK_SUCCESS);
+    EXPECT_EQ(a.counter(20), 256u);
+    destroy(a.device, recovered, nullptr);
+  }, 1, false, "4");
 }
 TEST(HaswellAdapterIntegration, Etc2ImageReachesHostAsDecodedFormat) {
   Isolated([](Adapter& a) {

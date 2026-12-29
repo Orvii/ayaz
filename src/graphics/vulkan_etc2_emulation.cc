@@ -228,6 +228,9 @@ struct HostDevice {
   VkPhysicalDevice physical_device = VK_NULL_HANDLE;
   bool emulated = false;
   bool track_gpu_reads = false;
+  bool haswell_adaptive_upscale = false;
+  VkDeviceSize haswell_upscale_budget = 0;
+  VkDeviceSize haswell_keep_free = 0;
   bool bc_textures = false;
   bool decode_wave32 = false;
   // BC only while video memory is low, which `bc_low_memory` tracks.
@@ -1943,7 +1946,9 @@ struct VulkanEtc2Emulation::State {
   // What emulated textures cost, at the first image and then every
   // kEncodeLogIntervalNs while images are created, so a reporter's log
   // shows the upscale's share. Called with `mutex` held.
-  std::string TakeMemoryLogLocked(std::uint64_t now) {
+  std::string TakeMemoryLogLocked(std::uint64_t now, const HostDevice& dev) {
+    const VkDeviceSize effective_budget = dev.haswell_adaptive_upscale
+        ? dev.haswell_upscale_budget : upscale_budget;
     if (memory_log_ns != 0 && now - memory_log_ns < kEncodeLogIntervalNs) {
       return {};
     }
@@ -1964,15 +1969,15 @@ struct VulkanEtc2Emulation::State {
       counters->texture_gpu_bytes.store(texture_bytes.decoded, std::memory_order_relaxed);
       counters->texture_upscaled_bytes.store(upscaled_bytes, std::memory_order_relaxed);
       counters->texture_cpu_bytes.store(kept, std::memory_order_relaxed);
-      counters->texture_budget_bytes.store(upscale_budget, std::memory_order_relaxed);
+      counters->texture_budget_bytes.store(effective_budget, std::memory_order_relaxed);
       counters->texture_free_bytes.store(video_free, std::memory_order_relaxed);
       counters->texture_free_known.store(video_free_known, std::memory_order_relaxed);
       counters->texture_stats_at_ns.store(now, std::memory_order_relaxed);
       counters->texture_memory_known.store(true, std::memory_order_release);
     }
     std::string budget;
-    if (upscale_budget != 0) {
-      budget = " (budget " + FormatBytes(upscale_budget);
+    if (effective_budget != 0) {
+      budget = " (budget " + FormatBytes(effective_budget);
       if (video_free_known) {
         budget += ", " + FormatBytes(video_free) + " free";
       }
@@ -2087,23 +2092,33 @@ struct VulkanEtc2Emulation::State {
   // rungs.size() when none does. Unless the driver reports twice KeepFree()
   // free, textures above kSharpestMaxExtent take 4x only in the first half
   // of the budget, so the cheaper ones keep it longest.
-  std::size_t ReserveUpscale(const std::vector<UpscaleRung>& rungs,
+  std::size_t ReserveUpscale(const HostDevice& dev,
+                             const std::vector<UpscaleRung>& rungs,
                              bool larger, std::string* log) {
     std::lock_guard<std::mutex> lock(mutex);
+    const bool haswell = dev.haswell_adaptive_upscale;
+    const VkDeviceSize budget = haswell ? dev.haswell_upscale_budget : upscale_budget;
+    const VkDeviceSize keep_free = haswell ? dev.haswell_keep_free : KeepFree();
+    const bool free_known = video_free_known && (!haswell || budget_device == dev.device);
     std::size_t pick = 0;
     for (; pick < rungs.size(); ++pick) {
       const UpscaleRung& rung = rungs[pick];
-      const auto free_after = [&](VkDeviceSize keep_free) {
-        return video_free_known &&
-               video_free >= reserved_since_free + rung.cost + keep_free;
+      const auto free_after = [&](VkDeviceSize headroom) {
+        return free_known && reserved_since_free <= video_free &&
+               rung.cost <= video_free - reserved_since_free &&
+               headroom <= video_free - reserved_since_free - rung.cost;
       };
-      const bool tight = !free_after(KeepFree() * 2);
-      const VkDeviceSize limit = larger && rung.scale >= 4 && tight
-                                     ? upscale_budget / 2
-                                     : upscale_budget;
-      const bool in_budget =
-          upscale_budget == 0 || upscaled_bytes + rung.cost <= limit;
-      const bool in_free = !video_free_known || free_after(KeepFree());
+      const bool high_scale = rung.scale >= 4;
+      const bool tight = !free_after(keep_free * 2);
+      // Haswell's high rung always uses the first half of its smaller
+      // budget, even when the shared-memory driver reports ample free space.
+      const VkDeviceSize limit =
+          high_scale && (haswell || (larger && tight)) ? budget / 2 : budget;
+      const bool in_budget = (!haswell && budget == 0) ||
+          (upscaled_bytes <= limit && rung.cost <= limit - upscaled_bytes);
+      const bool in_free = !free_known ||
+          free_after(haswell && high_scale ? keep_free * 2 : keep_free);
+      if (haswell && rung.cost == 0) continue;
       if (in_budget && in_free) {
         upscaled_bytes += rung.cost;
         reserved_since_free += rung.cost;
@@ -2123,8 +2138,8 @@ struct VulkanEtc2Emulation::State {
                     "  [vulkan] small texture upscaling stepped down to %ux: "
                     "%s of a %s budget used, %s free\n",
                     scale, FormatBytes(upscaled_bytes).c_str(),
-                    FormatBytes(upscale_budget).c_str(),
-                    video_free_known ? FormatBytes(video_free).c_str()
+                    FormatBytes(budget).c_str(),
+                    free_known ? FormatBytes(video_free).c_str()
                                      : "unknown");
       *log = text;
     }
@@ -4253,7 +4268,7 @@ void VulkanEtc2Emulation::RegisterDevice(
     const VkPhysicalDeviceMemoryProperties& memory,
     PFN_vkGetDeviceProcAddr get_device_proc_addr, bool /*legacy_timeline*/,
     bool bc_textures, bool bc_fallback, bool decode_wave32,
-    bool track_gpu_reads) {
+    bool track_gpu_reads, bool haswell_adaptive_upscale) {
   if (device == VK_NULL_HANDLE || get_device_proc_addr == nullptr) {
     return;
   }
@@ -4263,6 +4278,7 @@ void VulkanEtc2Emulation::RegisterDevice(
   dev->physical_device = physical_device;
   dev->emulated = emulated;
   dev->track_gpu_reads = emulated && track_gpu_reads;
+  dev->haswell_adaptive_upscale = emulated && haswell_adaptive_upscale;
   dev->decode_wave32 = emulated && decode_wave32;
   dev->bc_textures = emulated && bc_textures;
   dev->bc_fallback = emulated && !bc_textures && bc_fallback;
@@ -4291,6 +4307,16 @@ void VulkanEtc2Emulation::RegisterDevice(
     state_->video_heap = video_heap;
     state_->video_memory_overridden = overridden != 0;
     state_->upscale_budget = video_memory / 8;
+    if (dev->haswell_adaptive_upscale) {
+      // This is a conservative allocation policy, not a measured GPU limit.
+      // With no heap size, retain a bounded 32 MiB fallback instead of
+      // treating an unknown heap as unlimited.
+      dev->haswell_upscale_budget = video_memory == 0
+          ? VkDeviceSize{32} << 20
+          : std::min<VkDeviceSize>(video_memory / 16, VkDeviceSize{64} << 20);
+      dev->haswell_keep_free =
+          std::max<VkDeviceSize>(video_memory / 10, VkDeviceSize{96} << 20);
+    }
   }
   dev->create_image = DeviceProc<PFN_vkCreateImage>(get, device, "vkCreateImage");
   dev->destroy_image =
@@ -4651,8 +4677,10 @@ VkResult VulkanEtc2Emulation::CreateImage(VkDevice device,
       create_info->arrayLayers == 1 && create_info->extent.depth == 1) {
     const std::uint32_t override_upscale = state_->overrides.UpscaleFor(
         create_info->extent.width, create_info->extent.height);
+    const auto max_scale = dev->haswell_adaptive_upscale
+        ? std::min(state_->upscale, 4u) : state_->upscale;
     scale = SmallTextureScale(create_info->extent.width,
-                              create_info->extent.height, state_->upscale,
+                              create_info->extent.height, max_scale,
                               override_upscale);
     override_scale =
         SmallTextureScale(create_info->extent.width,
@@ -4702,7 +4730,7 @@ VkResult VulkanEtc2Emulation::CreateImage(VkDevice device,
     }
     std::string log;
     const std::size_t pick = state_->ReserveUpscale(
-        rungs,
+        *dev, rungs,
         std::max(create_info->extent.width, create_info->extent.height) >
             kSharpestMaxExtent,
         &log);
@@ -4805,7 +4833,7 @@ VkResult VulkanEtc2Emulation::CreateImage(VkDevice device,
       }
       totals = state_->texture_bytes;
       now = TraceClockNanos();
-      memory_log = state_->TakeMemoryLogLocked(now);
+      memory_log = state_->TakeMemoryLogLocked(now, *dev);
       if (transcoded && !dev->bc_textures) {
         ++dev->stats.low_memory;
         CountEncode(&dev->stats, scale, create_info->extent, true);

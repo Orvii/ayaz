@@ -16,6 +16,8 @@ A setting you saved yourself overrides the profile, and an environment variable 
 
 The independent **Texture quality preset** uses the selected profile's defaults in auto mode, restores the decoder's default 4x enlargement in quality mode, and disables enlargement in memory mode. The existing GPU memory budget still applies. `MOCKTAIL_SMALL_TEXTURE_UPSCALE` overrides the enlargement factor for one run.
 
+On desktop Haswell the automatic enlargement budget is the smaller of one sixteenth of the reported local heap and 64 MiB (32 MiB if the heap size is unknown). New textures take 4x only within the first half of the budget, 2x up to the full budget, then 1x. When live free-memory information is available, 4x must also leave twice the existing free-memory reserve; 2x must leave the ordinary reserve. Destroying textures makes budget available to later images; live images are not resized. An explicit 1x or 2x maximum remains effective. Explicit replacement texture sizing retains its existing override semantics. These are conservative starting limits, not measurements of a safe GPU threshold.
+
 **ETC2 decode subgroup** uses the driver's default subgroup size unless you explicitly select the experimental **Wave32** option. The request applies only to Ayaz's own GPU ETC2 decoder on compatible desktop Vulkan devices, including VR-enabled builds running without an active XR backend. Unsupported or XR-owned devices retain the driver default.
 
 The old `nightcap-perf` launcher and its commands are gone. [native-launcher-migration.md](native-launcher-migration.md) lists what was ported and what was not.
