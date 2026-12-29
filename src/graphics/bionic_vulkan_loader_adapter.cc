@@ -4772,8 +4772,16 @@ VKAPI_ATTR VkResult VKAPI_CALL mocktail_vulkan_submit_synchronized(
     const VkSubmitInfo *submits, VkFence fence) {
   if (!raw)
     return VK_ERROR_INITIALIZATION_FAILED;
-  const QueueCallGuard guard(device, queue);
-  return raw(queue, count, submits, fence);
+  const VkResult result = [&] {
+    const QueueCallGuard guard(device, queue);
+    // Preparation or a previous internal submit may have observed loss since
+    // the outer adapter entry point checked the device.
+    if (Retirement().DeviceLost(device))
+      return VK_ERROR_DEVICE_LOST;
+    return raw(queue, count, submits, fence);
+  }();
+  ObserveDeviceLoss(device, result);
+  return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
