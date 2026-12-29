@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -12,6 +13,8 @@ namespace {
 template <typename T> T Handle(std::uintptr_t n) { return reinterpret_cast<T>(n); }
 unsigned next_handle = 100;
 std::atomic<unsigned> destroyed_swapchains{0}, destroyed_semaphores{0};
+std::atomic<unsigned> off_caller_destroys{0};
+std::thread::id caller_thread;
 unsigned present_calls = 0;
 unsigned create_calls = 0, compute_pipelines = 0, timeline_semaphores = 0;
 bool fifo_only = false, fail_create = false;
@@ -23,7 +26,7 @@ std::unordered_set<VkSemaphore> timelines;
 unsigned submitted_timeline_waits = 0, recorded_copies = 0, requested_timeline = 0;
 }
 extern "C" {
-void haswell_fixture_configure(int only_fifo, int fail) { fifo_only = only_fifo; fail_create = fail; }
+void haswell_fixture_configure(int only_fifo, int fail) { fifo_only = only_fifo; fail_create = fail; caller_thread = std::this_thread::get_id(); }
 unsigned haswell_fixture_counter(unsigned which) {
   switch (which) {
     case 0: return create_calls;
@@ -37,6 +40,7 @@ unsigned haswell_fixture_counter(unsigned which) {
     case 8: return submitted_timeline_waits;
     case 9: return recorded_copies;
     case 10: return requested_timeline;
+    case 11: return off_caller_destroys;
     default: return ~0u;
   }
 }
@@ -57,7 +61,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue) { return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR* out) { *out = {}; out->minImageCount = 2; out->maxImageCount = 4; out->currentExtent = {64, 64}; out->supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice, VkSurfaceKHR, uint32_t* count, VkPresentModeKHR* out) { const uint32_t size = fifo_only ? 1 : 2; if (out) { const uint32_t capacity = *count; if (capacity) out[0] = VK_PRESENT_MODE_FIFO_KHR; if (capacity > 1 && !fifo_only) out[1] = VK_PRESENT_MODE_MAILBOX_KHR; *count = std::min(capacity, size); return capacity < size ? VK_INCOMPLETE : VK_SUCCESS; } *count = size; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR* info, const VkAllocationCallbacks*, VkSwapchainKHR* out) { ++create_calls; last_mode = info->presentMode; if (fail_create) return VK_ERROR_INITIALIZATION_FAILED; *out = Handle<VkSwapchainKHR>(++next_handle); return VK_SUCCESS; }
-VKAPI_ATTR void VKAPI_CALL vkDestroySwapchainKHR(VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*) { ++destroyed_swapchains; }
+VKAPI_ATTR void VKAPI_CALL vkDestroySwapchainKHR(VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*) {
+  if (std::this_thread::get_id() != caller_thread) ++off_caller_destroys;
+  ++destroyed_swapchains;
+}
 VKAPI_ATTR VkResult VKAPI_CALL vkGetSwapchainImagesKHR(VkDevice, VkSwapchainKHR chain, uint32_t* count, VkImage* out) { if (out && *count) *out = Handle<VkImage>(reinterpret_cast<std::uintptr_t>(chain) + 1000); *count = 1; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR, uint64_t, VkSemaphore, VkFence, uint32_t* out) { *out = 0; return VK_SUBOPTIMAL_KHR; }
 VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(VkDevice, const VkAcquireNextImageInfoKHR*, uint32_t* out) { *out = 0; return VK_SUBOPTIMAL_KHR; }

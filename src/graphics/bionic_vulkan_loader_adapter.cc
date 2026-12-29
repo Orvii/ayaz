@@ -1934,7 +1934,8 @@ bool KeepHostDevice(VkDevice device, AdapterState::DeviceRecord record,
   return true;
 }
 
-void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held);
+void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held,
+                          bool inline_destroy = false);
 
 // Destroys a kept device that a create with a different key could not reuse,
 // in the background, so the slot is free for the device replacing it.
@@ -2039,7 +2040,8 @@ VkResult CreateNestedDevice(VkInstance owner, VkPhysicalDevice physical_device,
   return result;
 }
 
-void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held) {
+void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held,
+                          bool inline_destroy) {
   if (!held) {
     return;
   }
@@ -2050,21 +2052,25 @@ void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held) {
   }
   void* const library =
       HoldLibraryOf(reinterpret_cast<const void*>(host_destroy));
-  // Concurrent: a slow destroy must not delay the next one, or a new swapchain
-  // on the same window waits for every queued destroy in turn.
-  Teardown().PostConcurrent([held, host_destroy, library] {
+  // No-reuse devices retire the host object inline once WSI proof allows
+  // it. Keep the concurrent slow-driver path for other devices.
+  auto destroy = [held, host_destroy, library, inline_destroy] {
     const std::uint64_t start_ns = MonotonicNanos();
     host_destroy(held.device, held.swapchain, held.Allocator());
     const std::uint64_t elapsed_ms = (MonotonicNanos() - start_ns) / 1000000;
     if (elapsed_ms >= 100) {
-      Retirement().Enable();
+      if (!inline_destroy) Retirement().Enable();
       std::fprintf(stderr,
-                   "  [vulkan] old swapchain destroyed in the background "
-                   "after %llu ms\n",
+                   "  [vulkan] old swapchain destroyed %s after %llu ms\n",
+                   inline_destroy ? "inline" : "in the background",
                    static_cast<unsigned long long>(elapsed_ms));
     }
     ReleaseLibrary(library);
-  });
+  };
+  if (inline_destroy)
+    destroy();
+  else
+    Teardown().PostConcurrent(std::move(destroy));
   const mocktail::graphics::KeptSurface kept =
       Retirement().SwapchainGone(held.surface);
   if (!kept) {
@@ -3317,7 +3323,7 @@ vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
     // HeldSwapchain owns a copy of allocation callbacks; never capture the
     // caller's callback structure across a deferred completion notification.
     ObserveDeviceLoss(device, State().text_overlay.DestroySwapchain(
-        device, swapchain, [held] { PostSwapchainDestroy(held); },
+        device, swapchain, [held] { PostSwapchainDestroy(held, true); },
         allocator == nullptr));
     return;
   }

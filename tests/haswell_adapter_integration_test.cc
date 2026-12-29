@@ -64,6 +64,7 @@ struct Adapter {
     counter = reinterpret_cast<Counter>(dlsym(fixture, "haswell_fixture_counter"));
     complete = reinterpret_cast<Complete>(dlsym(fixture, "haswell_fixture_complete"));
     if (!host_get || !configure || !counter || !complete) return false;
+    configure(0, 0);
     setenv("MOCKTAIL_ETC2_ASYNC_DECODE", "1", 1);
     unsetenv("MOCKTAIL_ETC2_GPU_DECODE");
     setenv("MOCKTAIL_VULKAN_TEXT_OVERLAY", "0", 1);
@@ -276,14 +277,21 @@ void AcquireRetirement(Adapter& a, bool modern_acquire, unsigned submit_variant,
   if (reset_fence) ASSERT_EQ(a.Get<PFN_vkResetFences>("vkResetFences")(a.device, 1, &fence), VK_SUCCESS);
   a.complete(fence);
   ASSERT_EQ(a.Get<PFN_vkGetFenceStatus>("vkGetFenceStatus")(a.device, fence), VK_SUCCESS);
-  // Host destruction is deliberately posted to the production teardown
-  // executor after proof is observed, so allow that executor to run.
-  if (!reset_fence) {
-    for (unsigned i = 0; i < 200 && a.counter(2) == 0; ++i) usleep(1000);
-  } else {
-    usleep(20000);
-  }
+  // After actual successor completion, Haswell retirement must finish
+  // on the caller before the completion wrapper returns.
   EXPECT_EQ(a.counter(2), reset_fence ? 0u : 1u);
+  EXPECT_EQ(a.counter(11), 0u);
+}
+TEST(HaswellAdapterIntegration, UnlinkedDestroyFinishesInlineWithoutDroppingOwnedWait) {
+  Isolated([](Adapter& a) {
+    VkSwapchainKHR chain = VK_NULL_HANDLE;
+    ASSERT_EQ(a.Create(&chain), VK_SUCCESS);
+    a.Present(chain);
+    a.Get<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR")(a.device, chain, nullptr);
+    EXPECT_EQ(a.counter(2), 1u);
+    EXPECT_EQ(a.counter(11), 0u);
+    EXPECT_EQ(a.counter(3), 0u) << "unproven WSI wait must remain owned";
+  });
 }
 TEST(HaswellAdapterIntegration, AcquireAndGuestFenceReleaseLinkedSwapchain) {
   Isolated([](Adapter& a) { AcquireRetirement(a, false, 0, false); });
