@@ -407,6 +407,18 @@ VKAPI_ATTR void VKAPI_CALL FakeCopyImage(VkCommandBuffer, VkImage,
   g_image_copies.insert(g_image_copies.end(), copies, copies + count);
 }
 
+VKAPI_ATTR void VKAPI_CALL FakeCopyImage2(VkCommandBuffer command,
+                                           const VkCopyImageInfo2* info) {
+  std::vector<VkImageCopy> copies;
+  for (uint32_t i = 0; i < info->regionCount; ++i) {
+    const auto& region = info->pRegions[i];
+    copies.push_back({region.srcSubresource, region.srcOffset,
+                      region.dstSubresource, region.dstOffset, region.extent});
+  }
+  FakeCopyImage(command, info->srcImage, info->srcImageLayout, info->dstImage,
+                info->dstImageLayout, copies.size(), copies.data());
+}
+
 VKAPI_ATTR void VKAPI_CALL FakeBlitImage(VkCommandBuffer, VkImage,
                                          VkImageLayout, VkImage, VkImageLayout,
                                          std::uint32_t count,
@@ -788,6 +800,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL FakeGetDeviceProcAddr(
     return reinterpret_cast<PFN_vkVoidFunction>(
         FakePushDescriptorSetWithTemplate);
   if (is("vkCmdCopyImage")) return reinterpret_cast<PFN_vkVoidFunction>(FakeCopyImage);
+  if (is("vkCmdCopyImage2")) return reinterpret_cast<PFN_vkVoidFunction>(FakeCopyImage2);
   if (is("vkCmdBlitImage")) return reinterpret_cast<PFN_vkVoidFunction>(FakeBlitImage);
   if (is("vkCmdBlitImage2"))
     return reinterpret_cast<PFN_vkVoidFunction>(FakeBlitImage2);
@@ -1640,6 +1653,69 @@ void ExpectStreamedMipChainKept(const char* upscale, std::uint32_t top) {
 
 TEST(VulkanEtc2EmulationTest, OneTimesUpscaleKeepsTheStreamedMipChain) {
   ExpectStreamedMipChainKept("1", 0);
+}
+
+TEST(VulkanEtc2EmulationTest, HaswellStreamedTailCopiesStayInsideDecodedMips) {
+  const VkDevice device = FakeHandle<VkDevice>(0x95);
+  const VkCommandBuffer command = FakeHandle<VkCommandBuffer>(0x795);
+  ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "1", 1), 0);
+  VulkanEtc2Emulation emulation;
+  ASSERT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+  emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x29), true,
+      CoherentMemory(), FakeGetDeviceProcAddr, false, false, false, false, false, true);
+  const VkImage source = CreateEtc2Image(emulation, device, 8, 4);
+  const VkImage destination = CreateEtc2Image(emulation, device, 16, 5);
+  std::array<VkImageCopy, 4> regions{};
+  std::array<VkImageCopy2, 4> modern{};
+  for (uint32_t mip = 0; mip < regions.size(); ++mip) {
+    auto& r = regions[mip];
+    r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 0, 1};
+    r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip + 1, 0, 1};
+    const uint32_t rounded = std::max(4u, 8u >> mip);
+    r.extent = {rounded, rounded, 1};
+    modern[mip] = {VK_STRUCTURE_TYPE_IMAGE_COPY_2, nullptr, r.srcSubresource,
+                   r.srcOffset, r.dstSubresource, r.dstOffset, r.extent};
+  }
+  VkCopyImageInfo2 info{};
+  info.sType = VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2;
+  info.srcImage = source;
+  info.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  info.dstImage = destination;
+  info.dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  info.regionCount = modern.size();
+  info.pRegions = modern.data();
+  for (bool use_modern : {false, true}) {
+    SCOPED_TRACE(use_modern);
+    g_image_copies.clear();
+    if (use_modern)
+      emulation.CmdCopyImage2(device, command, &info);
+    else
+      emulation.CmdCopyImage(device, command, source, info.srcImageLayout,
+          destination, info.dstImageLayout, regions.size(), regions.data());
+    ASSERT_EQ(g_image_copies.size(), 4u);
+    for (uint32_t mip = 0; mip < 4; ++mip) {
+      EXPECT_EQ(g_image_copies[mip].extent.width, 8u >> mip);
+      EXPECT_EQ(g_image_copies[mip].extent.height, 8u >> mip);
+      EXPECT_EQ(g_image_copies[mip].srcSubresource.mipLevel, mip);
+      EXPECT_EQ(g_image_copies[mip].dstSubresource.mipLevel, mip + 1);
+    }
+    EXPECT_EQ(emulation.PrepareSubmit(&command, 1).status, VK_SUCCESS);
+    emulation.ReleaseCommandBuffer(command);
+  }
+  EXPECT_EQ(regions[3].extent.width, 4u);
+  EXPECT_EQ(modern[3].extent.width, 4u);
+
+  // Reject unsupported geometry instead of clipping arbitrary bad extents.
+  auto invalid = regions[2];
+  invalid.extent.width = 5;
+  g_image_copies.clear();
+  emulation.CmdCopyImage(device, command, source, info.srcImageLayout,
+      destination, info.dstImageLayout, 1, &invalid);
+  EXPECT_TRUE(g_image_copies.empty());
+  EXPECT_NE(emulation.PrepareSubmit(&command, 1).status, VK_SUCCESS);
+  emulation.ReleaseCommandBuffer(command);
+  emulation.DestroyImage(device, source, nullptr);
+  emulation.DestroyImage(device, destination, nullptr);
 }
 
 TEST(VulkanEtc2EmulationTest, TwoTimesUpscaleKeepsTheStreamedMipChain) {

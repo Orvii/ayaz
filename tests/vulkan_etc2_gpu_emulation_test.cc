@@ -1133,6 +1133,84 @@ void UploadMip(VulkanEtc2Emulation* emulation, const VulkanTestDevice& vk,
                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, mip);
 }
 
+TEST(VulkanEtc2GpuEmulationTest, HaswellDecodedStreamedTailCopiesPreservePixels) {
+  auto devices = OpenTestDevices();
+  if (devices.empty()) GTEST_SKIP() << "no Vulkan device";
+  for (auto& vk : devices) {
+    SCOPED_TRACE(vk.name);
+    ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "1", 1), 0);
+    VulkanEtc2Emulation emulation;
+    ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE",
+                     std::to_string(kTestUpscale).c_str(), 1), 0);
+    // Exercise the Haswell decoded-copy policy without a compute decoder.
+    emulation.RegisterDevice(vk.device, vk.physical_device, true, vk.memory,
+        vk.get_device_proc_addr, false, false, false, false, false, true);
+    const auto source = CreateTestImage(&emulation, vk,
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, 8, 4);
+    const auto destination = CreateTestImage(&emulation, vk,
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, 16, 5);
+    const auto blocks = CreateRandomEtcSource(&emulation, vk, 4);
+    auto readback = CreateHostBuffer(vk, 20, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    BindAndMap(vk, &readback);
+    const auto commands = BeginTestCommands(vk);
+    VkDeviceSize offset = 0;
+    for (uint32_t mip : {2u, 3u}) {
+      const auto size = 8u >> mip;
+      UploadMip(&emulation, vk, commands.buffer, blocks.buffer, source.image,
+                mip, size);
+      ImageBarrier(&emulation, vk, commands.buffer, destination.image, 1,
+          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          0, VK_ACCESS_TRANSFER_WRITE_BIT, mip + 1);
+      VkImageCopy copy{};
+      copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 0, 1};
+      copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip + 1, 0, 1};
+      copy.extent = {4, 4, 1};
+      emulation.CmdCopyImage(vk.device, commands.buffer, source.image,
+          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.image,
+          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+      ImageBarrier(&emulation, vk, commands.buffer, destination.image, 1,
+          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, mip + 1);
+      VkBufferImageCopy back{};
+      back.bufferOffset = offset;
+      back.imageSubresource = copy.dstSubresource;
+      back.imageExtent = {size, size, 1};
+      vk.Device<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(
+          commands.buffer, destination.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          readback.buffer, 1, &back);
+      offset += size * size * 4;
+    }
+    HostReadBarrier(vk, commands.buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT);
+    ASSERT_EQ(vk.Device<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(
+        commands.buffer), VK_SUCCESS);
+    const auto prepared = emulation.PrepareSubmit(&commands.buffer, 1, false, vk.queue);
+    ASSERT_EQ(prepared.status, VK_SUCCESS);
+    ASSERT_TRUE(prepared.decode_commands.empty());
+    ASSERT_TRUE(SubmitAndWait(vk, {commands.buffer}));
+    offset = 0;
+    for (uint32_t size : {2u, 1u}) {
+      UploadCase c;
+      c.etc = EtcFormat::kEtc2Rgb8;
+      c.width = c.height = size;
+      const auto expected = DecodeOnCpu(c, static_cast<const uint8_t*>(blocks.mapped));
+      const auto* actual = static_cast<const uint8_t*>(readback.mapped) + offset;
+      EXPECT_EQ(std::memcmp(actual, expected.data(), expected.size()), 0);
+      offset += expected.size();
+    }
+    emulation.ReleaseCommandBuffer(commands.buffer);
+    DestroyTestCommands(vk, commands);
+    emulation.UnmapMemory(vk.device, blocks.memory);
+    emulation.DestroyBuffer(vk.device, blocks.buffer, nullptr);
+    emulation.FreeMemory(vk.device, blocks.memory, nullptr);
+    DestroyHostBuffer(vk, readback);
+    DestroyTestImage(&emulation, vk, destination);
+    DestroyTestImage(&emulation, vk, source);
+    emulation.DestroyDevice(vk.device);
+  }
+  CloseTestDevices(&devices);
+}
+
 VkDeviceSize Bc7MipBytes(std::uint32_t size) {
   const VkDeviceSize blocks = (std::max<std::uint32_t>(1, size) + 3) / 4;
   return blocks * blocks * 16;

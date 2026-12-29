@@ -3801,7 +3801,8 @@ struct VulkanEtc2Emulation::State {
                          VkImage source, VkImageLayout source_layout,
                          VkImage destination,
                          VkImageLayout destination_layout, std::uint32_t count,
-                         const VkImageCopy* regions);
+                         const VkImageCopy* regions,
+                         const VkCopyImageInfo2* modern = nullptr);
 
   // RedirectImageCopy for records already looked up. Returns false when the
   // copy can pass through with each side's mip_offset added.
@@ -5778,7 +5779,7 @@ bool VulkanEtc2Emulation::State::RedirectImageCopy(
     const HostDevice& dev, VkCommandBuffer command_buffer, VkImage source,
     VkImageLayout source_layout, VkImage destination,
     VkImageLayout destination_layout, std::uint32_t count,
-    const VkImageCopy* regions) {
+    const VkImageCopy* regions, const VkCopyImageInfo2* modern) {
   ImageRecord source_record;
   ImageRecord destination_record;
   const bool source_found = LookupImage(dev, source, &source_record);
@@ -5800,6 +5801,78 @@ bool VulkanEtc2Emulation::State::RedirectImageCopy(
     LogFailure("invalid ETC2 image copy subresource");
     RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
     return true;
+  }
+  // Streamed ETC2 tails may use a block-rounded extent (4x4 for a
+  // 2x2 or 1x1 mip). Unlike the guest compressed image, the decoded
+  // 1x host image has one-texel blocks. The upscaled copy path already
+  // clamps its native levels; the plain copy used to miss that step.
+  if (dev.haswell_adaptive_upscale && source_found && destination_found &&
+      !source_record.transcoded && !destination_record.transcoded &&
+      source_record.scale == 1 && destination_record.scale == 1 &&
+      source_record.top == 0 && destination_record.top == 0) {
+    const auto clip_axis = [](std::uint32_t base, std::uint32_t mip,
+                              std::int32_t offset, std::uint32_t extent,
+                              std::uint32_t* clipped) {
+      if (base == 0 || offset < 0 || extent == 0) return false;
+      const auto edge = std::max(1u, base >> mip);
+      const auto start = static_cast<std::uint32_t>(offset);
+      if (start >= edge) return false;
+      const auto remaining = edge - start;
+      if (VkDeviceSize{extent} > ((VkDeviceSize{remaining} + 3) / 4) * 4)
+        return false;
+      *clipped = std::min(*clipped, remaining);
+      return true;
+    };
+    std::vector<VkImageCopy> clipped;
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto& r = regions[i];
+      auto extent = r.extent;
+      if (!clip_axis(source_record.width, r.srcSubresource.mipLevel,
+                     r.srcOffset.x, r.extent.width, &extent.width) ||
+          !clip_axis(source_record.height, r.srcSubresource.mipLevel,
+                     r.srcOffset.y, r.extent.height, &extent.height) ||
+          !clip_axis(destination_record.width, r.dstSubresource.mipLevel,
+                     r.dstOffset.x, r.extent.width, &extent.width) ||
+          !clip_axis(destination_record.height, r.dstSubresource.mipLevel,
+                     r.dstOffset.y, r.extent.height, &extent.height)) {
+        LogFailure("invalid decoded ETC2 image copy extent");
+        RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
+        return true;
+      }
+      if (extent.width != r.extent.width || extent.height != r.extent.height) {
+        if (clipped.empty()) clipped.assign(regions, regions + count);
+        clipped[i].extent = extent;
+      }
+    }
+    if (!clipped.empty()) {
+      if (modern && (modern->pNext ||
+          std::any_of(modern->pRegions, modern->pRegions + count,
+                      [](const VkImageCopy2& r) { return r.pNext != nullptr; }))) {
+        // Do not reinterpret extension-defined copy geometry.
+        LogFailure("unsupported extended decoded ETC2 image copy extent");
+        RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
+        return true;
+      }
+      if (RedirectRecords(dev, command_buffer, source, source_layout,
+                          source_record, source_found, destination,
+                          destination_layout, destination_record,
+                          destination_found, count, clipped.data()))
+        return true;
+      static std::atomic<bool> clipped_copy_logged{false};
+      if (!clipped_copy_logged.exchange(true, std::memory_order_relaxed))
+        std::fprintf(stderr, "  [vulkan] clipped block-rounded decoded ETC2 image copy\n");
+      if (modern) {
+        std::vector<VkImageCopy2> host(modern->pRegions, modern->pRegions + count);
+        for (std::uint32_t i = 0; i < count; ++i) host[i].extent = clipped[i].extent;
+        auto info = *modern;
+        info.pRegions = host.data();
+        dev.copy_image2(command_buffer, &info);
+      } else {
+        dev.copy_image(command_buffer, source, source_layout, destination,
+                       destination_layout, count, clipped.data());
+      }
+      return true;
+    }
   }
   if (source_record.top != 0 || destination_record.top != 0) {
     CopyTopImageRegions(dev, command_buffer, source, source_layout,
@@ -6117,7 +6190,7 @@ void VulkanEtc2Emulation::CmdCopyImage2(VkDevice device,
     if (state_->RedirectImageCopy(*dev, command_buffer, info->srcImage,
                                   info->srcImageLayout, info->dstImage,
                                   info->dstImageLayout, info->regionCount,
-                                  regions.data())) {
+                                  regions.data(), info)) {
       return;
     }
   }
