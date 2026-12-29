@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <vector>
 
 #include "mocktail/graphics/etc2_decoder.h"
@@ -142,6 +143,11 @@ struct Etc2SubmitWait {
   VkSemaphore semaphore = VK_NULL_HANDLE;
   std::uint64_t value = 0;
   std::vector<VkCommandBuffer> decode_commands;
+  VkResult status = VK_SUCCESS;
+  // Highest ticket still allowed to read guest-owned source memory.
+  std::uint64_t source_read_ticket = 0;
+  // Recorded staging slices that the forwarded GPU submission will read.
+  std::vector<VkCommandBuffer> staging_commands;
 };
 
 // How many times this process has hit the ETC2 failure `message`, including
@@ -186,7 +192,8 @@ class VulkanEtc2Emulation final {
                       PFN_vkGetDeviceProcAddr get_device_proc_addr,
                       bool timeline_semaphore = false,
                       bool bc_textures = false, bool bc_fallback = false,
-                      bool decode_wave32 = false);
+                      bool decode_wave32 = false,
+                      bool track_gpu_reads = false);
   // False when VK_EXT_memory_budget is unavailable. With it, small texture
   // upscaling also leaves a tenth of video memory, and at least 96 MiB, free
   // by the driver's count.
@@ -196,7 +203,10 @@ class VulkanEtc2Emulation final {
   // `park_gpu_decoder` keeps a ready decoder for the next EnableGpuDecode on
   // the same kept VkDevice. It owns objects on that device, so
   // DropParkedGpuDecoder must run before the device is destroyed.
-  void DestroyDevice(VkDevice device, bool park_gpu_decoder = false);
+  // A lost device with an active GPU decoder is not eligible for GPU decode
+  // again on this physical device during this emulation session.
+  void DestroyDevice(VkDevice device, bool park_gpu_decoder = false,
+                     bool device_lost = false);
   void DropParkedGpuDecoder(VkDevice device);
 
   void RegisterQueue(VkDevice device, VkQueue queue,
@@ -231,6 +241,8 @@ class VulkanEtc2Emulation final {
       const VkAllocationCallbacks* allocator, VkDescriptorSetLayout* layout);
   // Called after a successful vkAllocateMemory, so the CPU never maps memory
   // the host cannot read.
+  VkResult CreateBuffer(VkDevice device, const VkBufferCreateInfo* info,
+                        const VkAllocationCallbacks* allocator, VkBuffer* buffer);
   void TrackAllocation(VkDevice device, const VkMemoryAllocateInfo* info,
                        VkDeviceMemory memory);
   VkResult BindBufferMemory(VkDevice device, VkBuffer buffer,
@@ -355,8 +367,24 @@ class VulkanEtc2Emulation final {
   Etc2SubmitWait PrepareSubmit(const VkCommandBuffer* command_buffers,
                                std::uint32_t count, bool allow_async = false,
                                VkQueue queue = VK_NULL_HANDLE);
-  // Destroys the staging buffers owned by a command buffer that is no longer
-  // pending, after waiting for any decode still writing into them.
+  // Before returning a failed submit, finish its deferred guest source reads.
+  // No GPU completion wait is required.
+  void WaitForSubmitSourceReads(std::uint64_t ticket);
+  // Serialize preparation, forwarding and fence retirement on tracked devices.
+  bool HasTrackedGpuReadCommands(VkDevice device,
+      const VkCommandBuffer* commands, std::uint32_t count) const;
+  std::unique_lock<std::mutex> LockGpuReadSubmissions(VkDevice device);
+  VkResult CreateGpuReadFence(VkDevice device, VkFence guest, VkFence* host);
+  void NoteGpuReadSubmission(VkDevice device,
+      const std::vector<VkCommandBuffer>& commands, VkFence guest,
+      VkFence host, VkResult result);
+  void CompleteGpuReadFence(VkDevice device, VkFence fence);
+  // Before WSI presentation, finish this device's injected host-timeline
+  // signals. CPU decode stays asynchronous until this boundary; no GPU idle
+  // wait is performed. A failed signal makes the device unusable.
+  VkResult WaitForPresentPrerequisites(VkDevice device);
+  // Retires staging owned by a command buffer; defer reuse while CPU decode
+  // or a tracked GPU read is still pending.
   void ReleaseCommandBuffer(VkCommandBuffer command_buffer);
   bool HasCommands() const;
   // Waits for the staging blocks being made or freed in the background.

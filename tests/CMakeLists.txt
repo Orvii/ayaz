@@ -1369,6 +1369,7 @@ mocktail_apply_compile_options(vulkan_driver_pin_test)
 
 add_executable(vulkan_etc2_emulation_test
   etc2-submit-test.cc
+  etc2_pending_staging_test.cc
   vulkan_etc2_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc
@@ -1382,7 +1383,7 @@ target_include_directories(vulkan_etc2_emulation_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(vulkan_etc2_emulation_test PRIVATE GTest::gtest_main
-  Threads::Threads PkgConfig::LIBPNG)
+  Threads::Threads PkgConfig::LIBPNG Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_etc2_emulation_test)
 
 add_executable(vulkan_etc2_gpu_emulation_test
@@ -1399,7 +1400,7 @@ target_include_directories(vulkan_etc2_gpu_emulation_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(vulkan_etc2_gpu_emulation_test PRIVATE
-  GTest::gtest_main Threads::Threads PkgConfig::LIBPNG dl)
+  GTest::gtest_main Threads::Threads PkgConfig::LIBPNG Vulkan::Headers dl)
 mocktail_apply_compile_options(vulkan_etc2_gpu_emulation_test)
 
 add_executable(video_driver_policy_test
