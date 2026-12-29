@@ -1,6 +1,7 @@
 #include "runtime/graphics_launch_policy.h"
 
 #include "runtime/frame_rate_policy.h"
+#include "mocktail/graphics/haswell_pci.h"
 
 #include <dlfcn.h>
 #include <elf.h>
@@ -140,6 +141,8 @@ std::vector<HostGpu> DetectHostGpus() {
     if (!(input >> raw) || !ParsePciVendor(raw, &gpu.vendor)) {
       continue;
     }
+    std::ifstream device_id(device + "/device");
+    if (device_id >> raw) ParsePciVendor(raw, &gpu.device);
     std::error_code error;
     const std::filesystem::path driver =
         std::filesystem::read_symlink(device + "/driver", error);
@@ -233,6 +236,31 @@ const char* AnvSysMemLimitPercent() {
 bool EnvSet(const char* name) {
   const char* value = std::getenv(name);
   return value != nullptr && value[0] != '\0';
+}
+
+// This is evidence for the overlay policy only. Do not change the vendor
+// classification of a user pin used by the existing driver/launch policies.
+bool IsIntelHasvkOverlayPin(const char* pin) {
+  if (pin == nullptr || pin[0] == '\0') return false;
+  bool hasvk = false;
+  std::string_view rest(pin);
+  for (;;) {
+    const std::size_t colon = rest.find(':');
+    const std::filesystem::path manifest(std::string(rest.substr(0, colon)));
+    std::error_code error;
+    if (manifest.empty() || !std::filesystem::is_regular_file(manifest, error))
+      return false;
+    const std::string library =
+        std::filesystem::path(IcdManifestLibrary(manifest)).filename().string();
+    if (library == "libvulkan_intel_hasvk.so") {
+      hasvk = true;
+    } else if (library != "libvulkan_intel.so") {
+      return false;
+    }
+    if (colon == std::string_view::npos) break;
+    rest.remove_prefix(colon + 1);
+  }
+  return hasvk;
 }
 
 struct VulkanIcdPolicy {
@@ -844,10 +872,27 @@ bool LoadPinnedHostIcds(const std::string& manifests) {
   return any_loads;
 }
 
+bool ApplyVulkanTextOverlayLaunchPolicy(
+    const VulkanTextOverlayLaunchPolicy& policy, GraphicsBackend backend,
+    bool effective_vr, std::string* error) {
+  if (!policy.confirmed_haswell || backend != GraphicsBackend::kVulkan ||
+      effective_vr) {
+    return true;
+  }
+  const char* current = std::getenv("MOCKTAIL_VULKAN_TEXT_OVERLAY");
+  if (current != nullptr && std::strcmp(current, "0") == 0) return true;
+  if (!SetValue("MOCKTAIL_VULKAN_TEXT_OVERLAY", "0", error)) return false;
+  std::fprintf(stderr,
+               "  [runtime] Haswell desktop Vulkan: text overlay disabled\n");
+  return true;
+}
+
 bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
                                std::string* error, HostVulkanProbe probe,
                                HostGpuDetector detect_gpus,
-                               HostIcdLoader load_icds) {
+                               HostIcdLoader load_icds,
+                               VulkanTextOverlayLaunchPolicy* overlay_policy) {
+  if (overlay_policy != nullptr) *overlay_policy = {};
   const RuntimeConfig& config = *runtime_config;
   if (!RuntimeConfig::IsValidPresentMode(config.present_mode())) {
     if (error != nullptr) *error = "cannot apply an invalid present mode";
@@ -885,8 +930,31 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
     return true;
   }
   const std::vector<HostGpu> gpus = detect_gpus();
+  const char* overlay_pin = std::getenv("VK_DRIVER_FILES");
+  if (overlay_pin == nullptr) overlay_pin = std::getenv("VK_ICD_FILENAMES");
+  const bool explicit_overlay_pin = overlay_pin != nullptr;
+  const bool hasvk_overlay_pin = IsIntelHasvkOverlayPin(overlay_pin);
   VulkanIcdPolicy icd;
   if (!ApplyVulkanIcdPolicy(gpus, load_icds, &icd, error)) {
+    return false;
+  }
+  const bool haswell = (icd.vendor == 0 || icd.vendor == kPciVendorIntel) &&
+      std::any_of(gpus.begin(), gpus.end(), [](const HostGpu& gpu) {
+        return (gpu.kernel_driver.empty() || gpu.kernel_driver == "i915") &&
+               graphics::IsHaswellIntelPciId(gpu.vendor, gpu.device);
+      });
+  const bool single_haswell = haswell && IsSingleHaswellI915(gpus) &&
+      !config.vr_enabled();
+  if (!SetValue("MOCKTAIL_VULKAN_HASWELL_LOSS_GUARD",
+                single_haswell ? "1" : "0", error)) {
+    return false;
+  }
+  if (single_haswell &&
+      !SetValue("MOCKTAIL_ETC2_ASYNC_DECODE", "0", error)) {
+    return false;
+  }
+  if (single_haswell &&
+      !SetDefault("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE", "0", error)) {
     return false;
   }
   if (icd.vendor == 0 && !icd.user_pinned && probe != nullptr) {
@@ -905,7 +973,7 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
                    "OpenGL backend (set VK_DRIVER_FILES to force Vulkan)\n");
       runtime_config->UseGraphicsBackend("opengl");
       return ApplyGraphicsLaunchPolicy(runtime_config, error, nullptr,
-                                       detect_gpus);
+                                       detect_gpus, load_icds, overlay_policy);
     }
   }
   const bool intel =
@@ -918,18 +986,32 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
   // iGPU+dGPU pair on one Mesa ICD; keep it for a pinned AMD or Intel ICD.
   const bool mesa_pinned =
       icd.vendor == kPciVendorAmd || icd.vendor == kPciVendorIntel;
-  return SetDefault("MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON",
-                    kVulkanClientSettingsOverrides, error) &&
-         (!intel ||
-          SetDefault("ANV_SYS_MEM_LIMIT", AnvSysMemLimitPercent(), error)) &&
-         (config.present_mode() != "auto" ||
-          SetDefault("MESA_VK_WSI_PRESENT_MODE",
-                     UnthrottledPresentation(config) ? "immediate" : "mailbox",
-                     error)) &&
-         // Move GEM_EXECBUFFER2 off the application thread onto Mesa's submit
-         // worker so the render thread is not stuck in i915 ioctl.
-         (!intel || SetDefault("MESA_VK_ENABLE_SUBMIT_THREAD", "1", error)) &&
-         (mesa_pinned || SetDefault("NODEVICE_SELECT", "1", error));
+  const bool published =
+      SetDefault("MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON",
+                 kVulkanClientSettingsOverrides, error) &&
+      (!intel ||
+       SetDefault("ANV_SYS_MEM_LIMIT", AnvSysMemLimitPercent(), error)) &&
+      (config.present_mode() != "auto" ||
+       SetDefault("MESA_VK_WSI_PRESENT_MODE",
+                  UnthrottledPresentation(config) ? "immediate" : "mailbox",
+                  error)) &&
+      // Move GEM_EXECBUFFER2 off the application thread onto Mesa's submit
+      // worker so the render thread is not stuck in i915 ioctl.
+      (!intel || SetDefault("MESA_VK_ENABLE_SUBMIT_THREAD", "1", error)) &&
+      (mesa_pinned || SetDefault("NODEVICE_SELECT", "1", error));
+  if (!published) return false;
+
+  const bool overlay_intel = explicit_overlay_pin
+                                 ? hasvk_overlay_pin
+                                 : icd.vendor == kPciVendorIntel;
+  const VulkanTextOverlayLaunchPolicy resolved_overlay{
+      haswell && overlay_intel &&
+      std::all_of(gpus.begin(), gpus.end(), [](const HostGpu& gpu) {
+        return gpu.vendor != kPciVendorIntel ||
+               graphics::IsHaswellIntelPciId(gpu.vendor, gpu.device);
+      })};
+  if (overlay_policy != nullptr) *overlay_policy = resolved_overlay;
+  return true;
 }
 
 }  // namespace runtime

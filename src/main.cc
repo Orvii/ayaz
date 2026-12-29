@@ -1115,8 +1115,12 @@ int main(int argc, char* argv[]) {
         "overrides enabled.");
     return EXIT_FAILURE;
   }
-  if (!mocktail::runtime::ApplyGraphicsLaunchPolicy(&runtime_config.config,
-                                                    &command_line_error)) {
+  mocktail::runtime::VulkanTextOverlayLaunchPolicy text_overlay;
+  if (!mocktail::runtime::ApplyGraphicsLaunchPolicy(
+          &runtime_config.config, &command_line_error,
+          mocktail::runtime::ProbeHostVulkanDevices,
+          mocktail::runtime::DetectHostGpus,
+          mocktail::runtime::LoadPinnedHostIcds, &text_overlay)) {
     std::cerr << "[FATAL] " << command_line_error << '\n';
     return EXIT_FAILURE;
   }
@@ -1514,6 +1518,12 @@ int main(int argc, char* argv[]) {
         std::cerr << "[FATAL] Cannot disable VR for this Roblox build\n";
         return EXIT_FAILURE;
       }
+    }
+    if (!mocktail::runtime::ApplyVulkanTextOverlayLaunchPolicy(
+            text_overlay, runtime_config.config.graphics_backend(), vr_active,
+            &command_line_error)) {
+      std::cerr << "[FATAL] " << command_line_error << '\n';
+      return EXIT_FAILURE;
     }
     if (vr_active) {
       std::string vr_settings_error;

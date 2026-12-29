@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "runtime/runtime_config.h"
+#include "mocktail/graphics/haswell_pci.h"
 
 namespace mocktail {
 namespace runtime {
@@ -22,7 +23,14 @@ std::string SelectVulkanIcdManifest(
 struct HostGpu {
   unsigned int vendor = 0;    // PCI vendor ID.
   std::string kernel_driver;  // Bound kernel driver; empty when unknown.
+  unsigned int device = 0;    // PCI device ID, or zero when unknown.
 };
+
+// Match the single desktop i915 device scope used by Haswell launch policy.
+inline bool IsSingleHaswellI915(const std::vector<HostGpu>& gpus) {
+  return gpus.size() == 1 && gpus.front().kernel_driver == "i915" &&
+         graphics::IsHaswellIntelPciId(gpus.front().vendor, gpus.front().device);
+}
 
 struct VulkanIcdSelection {
   // Empty when no GPU has a usable driver. Intel pins ANV and hasvk together
@@ -85,6 +93,15 @@ bool LoadPinnedHostIcds(const std::string& manifests);
 
 using HostIcdLoader = bool (*)(const std::string& manifests);
 
+struct VulkanTextOverlayLaunchPolicy {
+  bool confirmed_haswell = false;
+};
+
+// Apply after resolving VR fallback, before guest initialization.
+bool ApplyVulkanTextOverlayLaunchPolicy(const VulkanTextOverlayLaunchPolicy& policy,
+                                        GraphicsBackend backend, bool active_vr,
+                                        std::string* error = nullptr);
+
 // Publishes the resolved graphics backend before the managed payload updater
 // starts. OpenGL is a strict system EGL/GLES path; it never silently retries
 // through ANGLE/Vulkan or accepts a window without a real graphics context.
@@ -95,7 +112,8 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* config,
                                std::string* error = nullptr,
                                HostVulkanProbe probe = ProbeHostVulkanDevices,
                                HostGpuDetector detect_gpus = DetectHostGpus,
-                               HostIcdLoader load_icds = LoadPinnedHostIcds);
+                               HostIcdLoader load_icds = LoadPinnedHostIcds,
+                               VulkanTextOverlayLaunchPolicy* overlay = nullptr);
 
 }  // namespace runtime
 }  // namespace mocktail
