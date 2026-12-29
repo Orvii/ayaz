@@ -22,7 +22,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <future>
 #include <map>
 #include <iterator>
@@ -273,8 +272,6 @@ struct HostDevice {
   PFN_vkCmdWaitEvents wait_events = nullptr;
   PFN_vkCmdWaitEvents2 wait_events2 = nullptr;
   PFN_vkCmdSetEvent2 set_event2 = nullptr;
-  PFN_vkSignalSemaphore signal_semaphore = nullptr;
-  PFN_vkDestroySemaphore destroy_semaphore = nullptr;
   PFN_vkGetDeviceProcAddr get_device_proc_addr = nullptr;
   PFN_vkCmdCopyBuffer copy_buffer = nullptr;
   PFN_vkCreateCommandPool create_command_pool = nullptr;
@@ -284,14 +281,6 @@ struct HostDevice {
   PFN_vkBeginCommandBuffer begin_command_buffer = nullptr;
   PFN_vkEndCommandBuffer end_command_buffer = nullptr;
   std::unique_ptr<Etc2GpuDecoder> gpu;
-  // Signalled by the decode dispatcher so a submit can wait for its uploads
-  // on the GPU instead of on the submitting thread. Null when the device was
-  // created without the timelineSemaphore feature.
-  VkSemaphore timeline = VK_NULL_HANDLE;
-  // WSI cannot wait on a binary signal with an unresolved host-timeline
-  // prerequisite. Tickets are published under State::mutex in issue order.
-  mutable std::atomic<std::uint64_t> present_ticket{0};
-  mutable std::atomic<bool> decode_signal_failed{false};
   // From the startup probe; zero leaves encodes unbudgeted.
   Etc2GpuSpeed speed;
   // Guarded by State::mutex.
@@ -364,9 +353,6 @@ struct ImageRecord {
   // Compressed blocks of each full-mip upload to a scaled or decoded image,
   // by mip. Copies into a BC image are transcoded from them.
   std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> blocks;
-  // The last queued batch that reads or writes `blocks`, so a copy waits
-  // only for the batches it depends on.
-  std::uint64_t ticket = 0;
 };
 
 // The application's levels of an image, planned unscaled and recorded
@@ -548,17 +534,9 @@ constexpr VkDeviceSize kStagingAlignment = 256;
 // Empty blocks kept for reuse, counted in block sizes; the rest are
 // destroyed.
 constexpr VkDeviceSize kIdleStagingBlocks = 4;
-// Decode batches kept for their buffers once they complete.
-constexpr std::size_t kMaxSpareBatches = 8;
-// A loading burst should not pin hundreds of MiB in idle CPU scratch.
-constexpr std::size_t kMaxSpareBatchBytes = 32 * 1024 * 1024;
 // Device-local staging for one GPU upload is capped at this many blocks,
 // 128 MiB at the default block size.
 constexpr VkDeviceSize kMaxGpuStagingBlocks = 8;
-// Kept blocks up to this size are read on the submitting thread. Every small
-// mip's fit: 64x64 texels at 16 bytes a block.
-constexpr VkDeviceSize kMaxInlineKeepBytes = 4096;
-
 // A growable byte buffer that leaves new bytes uninitialized. The gather
 // writes every byte it later reads, and zeroing a multi-megabyte buffer is
 // itself frame-visible work.
@@ -631,8 +609,6 @@ struct PendingUpload {
   // Place among the uploads and block copies of its submit, which replay in
   // that order because each may read kept blocks another writes.
   std::uint64_t order = 0;
-  // The batch it was queued in; 0 when decoded on the submitting thread.
-  std::uint64_t ticket = 0;
 };
 
 template <typename Region>
@@ -735,9 +711,8 @@ struct BlockCopy {
   std::uint32_t keep_y = 0;
   std::uint32_t keep_blocks_wide = 0;
   std::uint32_t keep_blocks_high = 0;
-  // As PendingUpload::order and PendingUpload::ticket.
+  // As PendingUpload::order.
   std::uint64_t order = 0;
-  std::uint64_t ticket = 0;
 };
 
 void KeepIn(BlockCopy* copy, VkImage destination, const ImageRecord& record,
@@ -879,44 +854,7 @@ struct CommandRecord {
   // Where each of `secondaries` replays among this record's orders; its
   // uploads and block copies take that many orders from next_order.
   std::vector<std::uint64_t> secondary_orders;
-  // Highest decode ticket dispatched for this command buffer. Its staging
-  // must not be released before that ticket completes.
-  std::uint64_t last_ticket = 0;
   std::shared_ptr<GpuReadCompletion> gpu_read;
-};
-
-// One submit's worth of uploads, decoded off the submitting thread. The
-// buffers and the upload list are owned so nothing in them depends on the
-// caller's stack.
-struct DecodeBatch {
-  VkDevice device = VK_NULL_HANDLE;
-  std::uint64_t ticket = 0;
-  RawBuffer source;
-  std::vector<std::uint8_t> decoded;
-  // Bytes each buffer must hold. Both are grown on the dispatcher, since
-  // sizing them on the submitting thread puts that cost back on the frame.
-  // `decoded` stays a zeroed vector so a failed decode leaves defined bytes
-  // rather than whatever the allocator handed back.
-  VkDeviceSize source_bytes = 0;
-  VkDeviceSize decoded_bytes = 0;
-  std::vector<PendingUpload> uploads;
-  // The application's mapped pointer for each upload, parallel to `uploads`.
-  // Non-empty when the gather was deferred to the dispatcher, which Vulkan
-  // allows: the application may not write these bytes between the submit and
-  // the copy's completion. Unmapping or freeing that memory waits for the
-  // gather first, so the pointers stay dereferenceable.
-  std::vector<const std::uint8_t*> deferred_sources;
-  // Only a single tightly packed, already mapped HOST_CACHED upload may
-  // bypass the gather. The normal deferred-read ticket protects its lifetime.
-  bool direct_cached_source = false;
-  std::vector<BlockCopy> block_copies;
-
-  std::size_t RetainedBytes() const {
-    return source.size() + decoded.capacity() +
-           uploads.capacity() * sizeof(PendingUpload) +
-           deferred_sources.capacity() * sizeof(const std::uint8_t*) +
-           block_copies.capacity() * sizeof(BlockCopy);
-  }
 };
 
 std::atomic<unsigned> g_image_logs{0};
@@ -1110,10 +1048,8 @@ void GatherCompressed(const std::vector<PendingUpload>& uploads,
   }
 }
 
-// Makes the decode's host writes to staging visible to the transfer that
-// reads them. A queue submission performs the host-to-device domain operation
-// only for writes that happened before it, and an asynchronous decode writes
-// after the submit, so the dependency has to be recorded explicitly.
+// Preserve the explicit host-write to transfer-read dependency for staging.
+// Synchronous CPU preparation completes before the queue submission.
 void RecordHostWriteBarrier(const HostDevice& dev,
                             VkCommandBuffer command_buffer) {
   if (dev.pipeline_barrier == nullptr) {
@@ -1475,9 +1411,8 @@ struct VulkanEtc2Emulation::State {
     g_lod_generation.fetch_add(1, std::memory_order_acq_rel);
   }
 
-  // Protect guest mapping lifetime and hidden source maps through gathering
-  // or deferred-read ticket publication. Take before mutex; the dispatcher
-  // never takes this lock, including when an unmap waits for its reads.
+  // Protect guest mappings through synchronous gathering, decoding and
+  // emission. Acquire before the state mutex.
   std::mutex mapping_mutex;
   std::mutex mutex;
   std::mutex devices_mutex;
@@ -1495,9 +1430,6 @@ struct VulkanEtc2Emulation::State {
   };
   ParkedGpuDecoder parked_gpu;
   std::unordered_map<VkImage, ImageRecord> images;
-  // Destroyed images a queued batch may still look up, by that batch's
-  // ticket; see FindBatchImage.
-  std::unordered_map<VkImage, std::uint64_t> retired_images;
   // Sum over `images`; guarded by `mutex`.
   EmulatedTextureBytes texture_bytes;
   // GPU bytes of upscaled images, and the most a small texture's upscale may
@@ -1960,7 +1892,6 @@ struct VulkanEtc2Emulation::State {
     VkDeviceSize size = 0;
   };
   std::unordered_map<VkDeviceMemory, Allocation> allocation_flags;
-  std::unordered_map<VkDeviceMemory, std::uint64_t> deferred_reads;
   std::unordered_map<VkCommandBuffer, CommandRecord> commands;
   // The adapter holds this across preparation and the actual host submit.
   // Keep private fences alive even after a guest command record is retired.
@@ -1972,10 +1903,9 @@ struct VulkanEtc2Emulation::State {
   };
   std::unordered_map<VkQueue, QueueFamily> queue_families;
   std::atomic<bool> has_commands{false};
-  // Keep staging alive until both CPU decode and tracked GPU reads finish.
-  // A later release reclaims completed entries. Under `mutex`.
+  // Keep staging alive until tracked GPU reads finish. CPU preparation
+  // finishes before submission. A later release reclaims completed entries.
   struct ParkedRelease {
-    std::uint64_t ticket = 0;
     std::vector<Staging> staging;
     std::vector<DecodeCommands> decode_commands;
     std::shared_ptr<GpuReadCompletion> gpu_read;
@@ -2328,13 +2258,13 @@ struct VulkanEtc2Emulation::State {
     if (upload.mip_level == 0) {
       replacement = LookupOverride(upload, compressed, decoded);
       std::lock_guard<std::mutex> lock(mutex);
-      const auto record = FindBatchImage(upload.image, upload.ticket);
+      const auto record = images.find(upload.image);
       if (record != images.end()) {
         record->second.override_image = replacement;
       }
     } else {
       std::lock_guard<std::mutex> lock(mutex);
-      const auto record = FindBatchImage(upload.image, upload.ticket);
+      const auto record = images.find(upload.image);
       if (record != images.end()) {
         replacement = record->second.override_image;
       }
@@ -2447,7 +2377,7 @@ struct VulkanEtc2Emulation::State {
     ImageRecord record;
     {
       std::lock_guard<std::mutex> lock(mutex);
-      const auto found = FindBatchImage(upload.image, upload.ticket);
+      const auto found = images.find(upload.image);
       if (found != images.end()) {
         // PatchKeptBlocks reads only the extent.
         record.width = found->second.width;
@@ -2499,7 +2429,7 @@ struct VulkanEtc2Emulation::State {
       auto blocks = std::make_shared<const std::vector<std::uint8_t>>(
           compressed, compressed + upload.compressed);
       std::lock_guard<std::mutex> lock(mutex);
-      const auto record = FindBatchImage(upload.image, upload.ticket);
+      const auto record = images.find(upload.image);
       if (record != images.end()) {
         std::vector<std::shared_ptr<const std::vector<std::uint8_t>>>& mips =
             record->second.blocks;
@@ -2512,7 +2442,7 @@ struct VulkanEtc2Emulation::State {
       // Dropped when there is nothing to patch, so no copy reads stale
       // texels.
       std::lock_guard<std::mutex> lock(mutex);
-      const auto record = FindBatchImage(upload.image, upload.ticket);
+      const auto record = images.find(upload.image);
       if (record != images.end() &&
           upload.mip_level < record->second.blocks.size()) {
         std::shared_ptr<const std::vector<std::uint8_t>>& kept =
@@ -2627,7 +2557,7 @@ struct VulkanEtc2Emulation::State {
     std::lock_guard<std::mutex> lock(mutex);
     for (const EmitJob* job : picks.jobs) {
       const auto record =
-          FindBatchImage(job->upload->image, job->upload->ticket);
+          images.find(job->upload->image);
       if (record != images.end()) {
         record->second.override_image = job->replacement;
       }
@@ -3884,21 +3814,6 @@ struct VulkanEtc2Emulation::State {
     return true;
   }
 
-  // `images.find` for batch work, with `mutex` held. A batch queued before a
-  // reused handle's old image was destroyed finds nothing, so it never
-  // writes that image's blocks or override into the new one.
-  std::unordered_map<VkImage, ImageRecord>::iterator FindBatchImage(
-      VkImage image, std::uint64_t ticket) {
-    const auto found = images.find(image);
-    if (found == images.end() || ticket == 0) {
-      return found;
-    }
-    const auto retired = retired_images.find(image);
-    return retired != retired_images.end() && ticket <= retired->second
-               ? images.end()
-               : found;
-  }
-
   template <typename Region>
   bool ReadbackFits(VkDevice device, VkImage source, VkBuffer destination,
                     std::uint32_t count, const Region* regions) {
@@ -3955,25 +3870,7 @@ struct VulkanEtc2Emulation::State {
     has_commands.store(true, std::memory_order_release);
   }
 
-  // Asynchronous decode. One dispatcher runs batches in the order tickets
-  // were handed out, so the timeline semaphore is always signalled with an
-  // increasing value and a waiter never observes a later batch's signal.
-  std::mutex queue_mutex;
-  std::condition_variable queue_ready;
-  std::condition_variable queue_done;
-  std::deque<std::unique_ptr<DecodeBatch>> queue;
-  std::vector<std::unique_ptr<DecodeBatch>> spare_batches;
-  std::size_t spare_batch_bytes = 0;
-  std::uint64_t issued_ticket = 0;
-  // Written under queue_mutex; atomic so a satisfied wait skips the lock.
-  std::atomic<std::uint64_t> completed_ticket{0};
-  // The last batch done reading the application's memory.
-  std::atomic<std::uint64_t> gathered_ticket{0};
-  bool stopping = false;
-  std::thread dispatcher;
-
-  // Read CPU pressure only on the background decode dispatcher, at most
-  // once per second. The submit/render thread never opens procfs.
+  // Opt-in pressure sampling is serialized with synchronous CPU preparation.
   const bool adaptive_workers = [] {
     const char* enabled = std::getenv("AYAZ_ADAPTIVE_TEXTURE_WORKERS");
     return enabled && std::strcmp(enabled, "1") == 0 &&
@@ -4007,132 +3904,6 @@ struct VulkanEtc2Emulation::State {
     pressure_worker_limit.store(limit, std::memory_order_relaxed);
   }
 
-  // Recycles a batch's buffers; they only grow, as the scratch buffers do.
-  std::unique_ptr<DecodeBatch> AcquireBatch() {
-    std::lock_guard<std::mutex> lock(queue_mutex);
-    if (spare_batches.empty()) {
-      return std::make_unique<DecodeBatch>();
-    }
-    std::unique_ptr<DecodeBatch> batch = std::move(spare_batches.back());
-    spare_batches.pop_back();
-    spare_batch_bytes -= batch->RetainedBytes();
-    batch->uploads.clear();
-    return batch;
-  }
-
-  void StartDispatcher() {
-    std::lock_guard<std::mutex> lock(queue_mutex);
-    if (dispatcher.joinable() || stopping) {
-      return;
-    }
-    dispatcher = std::thread([this] { RunDispatcher(); });
-  }
-
-  // Hands out the next ticket and queues the batch behind it.
-  std::uint64_t Enqueue(std::unique_ptr<DecodeBatch> batch) {
-    std::lock_guard<std::mutex> lock(queue_mutex);
-    batch->ticket = ++issued_ticket;
-    const std::uint64_t ticket = batch->ticket;
-    for (PendingUpload& upload : batch->uploads) {
-      upload.ticket = ticket;
-    }
-    for (BlockCopy& copy : batch->block_copies) {
-      copy.ticket = ticket;
-    }
-    queue.push_back(std::move(batch));
-    queue_ready.notify_one();
-    return ticket;
-  }
-
-  void RunDispatcher() {
-    for (;;) {
-      std::unique_ptr<DecodeBatch> batch;
-      {
-        std::unique_lock<std::mutex> lock(queue_mutex);
-        queue_ready.wait(lock, [this] { return stopping || !queue.empty(); });
-        if (queue.empty()) {
-          if (stopping) {
-            return;
-          }
-          continue;
-        }
-        batch = std::move(queue.front());
-        queue.pop_front();
-      }
-      RefreshWorkerPressure();
-      RunBatch(*batch);
-      {
-        std::lock_guard<std::mutex> lock(queue_mutex);
-        completed_ticket.store(batch->ticket, std::memory_order_release);
-        const auto bytes = batch->RetainedBytes();
-        if (spare_batches.size() < kMaxSpareBatches &&
-            bytes <= kMaxSpareBatchBytes - spare_batch_bytes) {
-          spare_batch_bytes += bytes;
-          spare_batches.push_back(std::move(batch));
-        }
-        queue_done.notify_all();
-      }
-    }
-  }
-
-  void RunBatch(DecodeBatch& batch) {
-    TraceScope trace_scope(ActiveProfileTrace(), "etc2 decode", "texture");
-    trace_scope.Arg("uploads", static_cast<std::int64_t>(batch.uploads.size()));
-    trace_scope.Arg("compressed_bytes",
-                    static_cast<std::int64_t>(batch.source_bytes));
-    trace_scope.Arg("decoded_bytes",
-                    static_cast<std::int64_t>(batch.decoded_bytes));
-    const std::uint8_t* compressed = nullptr;
-    if (batch.direct_cached_source) {
-      compressed = batch.deferred_sources.front();
-      trace_scope.Arg("direct_cached_source", 1);
-    } else {
-      batch.source.EnsureSize(batch.source_bytes);
-      if (!batch.deferred_sources.empty()) {
-        GatherCompressed(batch.uploads, batch.deferred_sources,
-                         batch.source.data());
-      }
-      compressed = batch.source.data();
-    }
-    if (batch.decoded.size() < batch.decoded_bytes) {
-      batch.decoded.resize(batch.decoded_bytes);
-    }
-    const auto finish_source_reads = [&] {
-      std::lock_guard<std::mutex> lock(queue_mutex);
-      gathered_ticket.store(batch.ticket, std::memory_order_release);
-      queue_done.notify_all();
-    };
-    // A copied source no longer needs the application's mapping. Direct
-    // cached reads must keep it alive until the decoder has finished.
-    if (!batch.direct_cached_source) finish_source_reads();
-    DecodeAndEmit(batch.uploads, compressed, batch.decoded.data(),
-                  batch.block_copies);
-    if (batch.direct_cached_source) finish_source_reads();
-    batch.deferred_sources.clear();
-    batch.direct_cached_source = false;
-    SignalDecoded(batch.device, batch.ticket);
-  }
-
-  void SignalDecoded(VkDevice device, std::uint64_t value) {
-    const HostDevice* dev = Find(device);
-    if (dev == nullptr || dev->timeline == VK_NULL_HANDLE ||
-        dev->signal_semaphore == nullptr) {
-      return;
-    }
-    VkSemaphoreSignalInfo info{};
-    info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
-    info.semaphore = dev->timeline;
-    info.value = value;
-    if (dev->signal_semaphore(dev->device, &info) != VK_SUCCESS) {
-      // A submitted GPU wait may now be unresolved. Treat the device as
-      // unusable instead of allowing WSI to wait on a signal that never succeeded.
-      dev->decode_signal_failed.store(true, std::memory_order_release);
-      LogFailure("could not signal the decode timeline semaphore");
-    }
-  }
-
-  // Decodes every layer of every upload and writes the host texels. Shared by
-  // the dispatcher and by the synchronous path.
   void DecodeAndEmit(const std::vector<PendingUpload>& uploads,
                      const std::uint8_t* source_base, std::uint8_t* decoded_base,
                      const std::vector<BlockCopy>& block_copies) {
@@ -4314,7 +4085,7 @@ struct VulkanEtc2Emulation::State {
                        copy.wide == copy.keep_blocks_wide &&
                        copy.high == copy.keep_blocks_high;
     std::lock_guard<std::mutex> lock(mutex);
-    const auto record = FindBatchImage(copy.keep, copy.ticket);
+    const auto record = images.find(copy.keep);
     if (record == images.end()) {
       return;
     }
@@ -4401,7 +4172,7 @@ struct VulkanEtc2Emulation::State {
     bool found = false;
     {
       std::lock_guard<std::mutex> lock(mutex);
-      const auto record = FindBatchImage(copy.image, copy.ticket);
+      const auto record = images.find(copy.image);
       if (record != images.end()) {
         found = true;
         // Only what the log names; the blocks and override stay behind.
@@ -4440,101 +4211,7 @@ struct VulkanEtc2Emulation::State {
     KeepBlocks(copy, &region);
   }
 
-  std::uint64_t IssuedTicket() {
-    std::lock_guard<std::mutex> lock(queue_mutex);
-    return issued_ticket;
-  }
 
-  std::uint64_t CompletedTicket() {
-    return completed_ticket.load(std::memory_order_acquire);
-  }
-
-  // The last queued batch that touches an image `copies` read or write.
-  std::uint64_t TicketTouching(const std::vector<BlockCopy>& copies) {
-    std::lock_guard<std::mutex> lock(mutex);
-    std::uint64_t ticket = 0;
-    for (const BlockCopy& copy : copies) {
-      for (const VkImage image : {copy.image, copy.keep}) {
-        const auto found = images.find(image);
-        if (found != images.end()) {
-          ticket = std::max(ticket, found->second.ticket);
-        }
-      }
-    }
-    return ticket;
-  }
-
-  // Called with `mutex` held, after `ticket` is queued.
-  void RememberTickets(const std::vector<VkImage>& touched,
-                       std::uint64_t ticket) {
-    for (const VkImage image : touched) {
-      const auto found = images.find(image);
-      if (found != images.end()) {
-        found->second.ticket = ticket;
-      }
-    }
-  }
-
-  // Blocks until every batch up to `ticket` has been decoded and emitted.
-  void WaitForTicket(std::uint64_t ticket) {
-    WaitUntil(completed_ticket, ticket);
-  }
-
-  void WaitUntil(const std::atomic<std::uint64_t>& reached,
-                 std::uint64_t ticket) {
-    // Every command-buffer reset lands here, almost always after its decode.
-    if (ticket == 0 || reached.load(std::memory_order_acquire) >= ticket) {
-      return;
-    }
-    std::unique_lock<std::mutex> lock(queue_mutex);
-    queue_done.wait(lock, [this, &reached, ticket] {
-      return reached.load(std::memory_order_relaxed) >= ticket || stopping;
-    });
-  }
-
-  // Blocks until the dispatcher has copied out what it reads of `memory`.
-  // The decode after that uses its own copy.
-  void WaitForReadsOf(VkDeviceMemory memory) {
-    std::uint64_t ticket = 0;
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      const auto found = deferred_reads.find(memory);
-      if (found == deferred_reads.end()) {
-        return;
-      }
-      ticket = found->second;
-    }
-    WaitUntil(gathered_ticket, ticket);
-    std::lock_guard<std::mutex> lock(mutex);
-    const auto found = deferred_reads.find(memory);
-    if (found != deferred_reads.end() && found->second <= ticket) {
-      deferred_reads.erase(found);
-    }
-  }
-
-  // Blocks until nothing is queued or in flight.
-  void DrainDecodes() {
-    std::uint64_t ticket = 0;
-    {
-      std::lock_guard<std::mutex> lock(queue_mutex);
-      ticket = issued_ticket;
-    }
-    WaitForTicket(ticket);
-  }
-
-  void StopDispatcher() {
-    std::thread worker;
-    {
-      std::lock_guard<std::mutex> lock(queue_mutex);
-      stopping = true;
-      queue_ready.notify_all();
-      queue_done.notify_all();
-      worker = std::move(dispatcher);
-    }
-    if (worker.joinable()) {
-      worker.join();
-    }
-  }
 };
 
 VulkanEtc2Emulation::VulkanEtc2Emulation(VkDeviceSize staging_block_bytes,
@@ -4544,7 +4221,6 @@ VulkanEtc2Emulation::VulkanEtc2Emulation(VkDeviceSize staging_block_bytes,
                        background_staging)) {}
 
 VulkanEtc2Emulation::~VulkanEtc2Emulation() {
-  state_->StopDispatcher();
   state_->StopStagingThread();
   delete state_;
 }
@@ -4575,7 +4251,7 @@ bool VulkanEtc2Emulation::PhysicalDeviceNeedsEmulation(
 void VulkanEtc2Emulation::RegisterDevice(
     VkDevice device, VkPhysicalDevice physical_device, bool emulated,
     const VkPhysicalDeviceMemoryProperties& memory,
-    PFN_vkGetDeviceProcAddr get_device_proc_addr, bool timeline_semaphore,
+    PFN_vkGetDeviceProcAddr get_device_proc_addr, bool /*legacy_timeline*/,
     bool bc_textures, bool bc_fallback, bool decode_wave32,
     bool track_gpu_reads) {
   if (device == VK_NULL_HANDLE || get_device_proc_addr == nullptr) {
@@ -4697,10 +4373,6 @@ void VulkanEtc2Emulation::RegisterDevice(
       DeviceProc<PFN_vkCmdPushDescriptorSetWithTemplateKHR>(
           get, device, "vkCmdPushDescriptorSetWithTemplateKHR",
           "vkCmdPushDescriptorSetWithTemplate");
-  dev->signal_semaphore = DeviceProc<PFN_vkSignalSemaphore>(
-      get, device, "vkSignalSemaphore", "vkSignalSemaphoreKHR");
-  dev->destroy_semaphore =
-      DeviceProc<PFN_vkDestroySemaphore>(get, device, "vkDestroySemaphore");
   dev->get_device_proc_addr = get;
   dev->copy_buffer = DeviceProc<PFN_vkCmdCopyBuffer>(get, device, "vkCmdCopyBuffer");
   dev->create_command_pool =
@@ -4715,25 +4387,6 @@ void VulkanEtc2Emulation::RegisterDevice(
       DeviceProc<PFN_vkBeginCommandBuffer>(get, device, "vkBeginCommandBuffer");
   dev->end_command_buffer =
       DeviceProc<PFN_vkEndCommandBuffer>(get, device, "vkEndCommandBuffer");
-  if (emulated && timeline_semaphore && dev->signal_semaphore != nullptr) {
-    const auto create_semaphore =
-        DeviceProc<PFN_vkCreateSemaphore>(get, device, "vkCreateSemaphore");
-    VkSemaphoreTypeCreateInfo type{};
-    type.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
-    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-    type.initialValue = 0;
-    VkSemaphoreCreateInfo info{};
-    info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    info.pNext = &type;
-    if (create_semaphore != nullptr &&
-        create_semaphore(device, &info, nullptr, &dev->timeline) !=
-            VK_SUCCESS) {
-      dev->timeline = VK_NULL_HANDLE;
-    }
-    if (dev->timeline != VK_NULL_HANDLE) {
-      state_->StartDispatcher();
-    }
-  }
   if (emulated) {
     std::fprintf(stderr,
                  "  [vulkan] ETC2/EAC emulation enabled: compressed uploads "
@@ -4794,8 +4447,8 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
     state_->encoders_pending.fetch_sub(1, std::memory_order_acq_rel);
     encoder_unfinished = true;
   }
-  // Nothing may free staging or the semaphore while a decode still writes it.
-  state_->DrainDecodes();
+  // Serialize teardown with any synchronous source preparation.
+  std::unique_lock<std::mutex> mapping_lock(state_->mapping_mutex);
   // The adapter has already finished the device or observed device loss.
   // Internal fences must be destroyed before the host device disappears.
   std::vector<std::shared_ptr<GpuReadCompletion>> retired_reads;
@@ -4884,16 +4537,6 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
     erase_owned(state_->buffer_sizes);
     erase_owned(state_->mappings);
     erase_owned(state_->allocation_flags);
-    // Tickets are process-monotonic. Keep any newer work of other devices.
-    const auto completed = state_->CompletedTicket();
-    const auto erase_completed = [completed](auto& entries) {
-      for (auto it = entries.begin(); it != entries.end();) {
-        it = it->second <= completed ? entries.erase(it) : std::next(it);
-      }
-    };
-    erase_completed(state_->deferred_reads);
-    erase_completed(state_->retired_images);
-    // Their blocks and pools go below; DrainDecodes finished their batches.
     auto& parked = state_->parked_releases;
     parked.erase(
         std::remove_if(
@@ -4964,9 +4607,6 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
     }
     for (const auto& block : doomed) {
       DestroyStagingBlock(*dev, *block);
-    }
-    if (dev->timeline != VK_NULL_HANDLE && dev->destroy_semaphore != nullptr) {
-      dev->destroy_semaphore(device, dev->timeline, nullptr);
     }
   }
   std::lock_guard<std::mutex> lock(state_->devices_mutex);
@@ -5204,26 +4844,15 @@ void VulkanEtc2Emulation::DestroyImage(VkDevice device, VkImage image,
     return;
   }
   if (dev->emulated) {
-    // A batch the GPU does not wait for may still keep this image's blocks;
-    // FindBatchImage drops them, so destroying never waits on it.
-    const std::uint64_t completed = state_->CompletedTicket();
+    // No deferred CPU batch can retain this image.
+    std::lock_guard<std::mutex> mapping_lock(state_->mapping_mutex);
     EmulatedTextureBytes totals;
     std::uint64_t now = 0;
     bool changed = false;
     {
       std::lock_guard<std::mutex> lock(state_->mutex);
-      auto& retired = state_->retired_images;
-      if (retired.size() >= 64) {
-        for (auto entry = retired.begin(); entry != retired.end();) {
-          entry = entry->second <= completed ? retired.erase(entry)
-                                             : std::next(entry);
-        }
-      }
       const auto it = state_->images.find(image);
       if (it != state_->images.end() && it->second.device == device) {
-        if (it->second.ticket > completed) {
-          retired[image] = it->second.ticket;
-        }
         dev->budget.Refund(it->second.prepaid_ns);
         state_->texture_bytes.compressed -= it->second.bytes.compressed;
         state_->texture_bytes.decoded -= it->second.bytes.decoded;
@@ -5678,9 +5307,6 @@ void VulkanEtc2Emulation::UnmapMemory(VkDevice device, VkDeviceMemory memory) {
                                              std::defer_lock);
   if (dev->emulated) mapping_lock.lock();
   if (dev->emulated) {
-    // A deferred gather reads this mapping on a worker, so it must finish
-    // before the pointer stops being valid.
-    state_->WaitForReadsOf(memory);
     std::lock_guard<std::mutex> lock(state_->mutex);
     state_->mappings.erase(memory);
   }
@@ -5696,9 +5322,6 @@ VkResult VulkanEtc2Emulation::UnmapMemory2(VkDevice device,
   std::unique_lock<std::mutex> mapping_lock(state_->mapping_mutex,
                                              std::defer_lock);
   if (dev->emulated) mapping_lock.lock();
-  if (dev->emulated && info != nullptr) {
-    state_->WaitForReadsOf(info->memory);
-  }
   const VkResult result = dev->unmap_memory2(device, info);
   if (dev->emulated && info != nullptr) {
     // VK_EXT_map_memory_placed explicitly preserves the host mapping if
@@ -5723,7 +5346,6 @@ void VulkanEtc2Emulation::FreeMemory(VkDevice device, VkDeviceMemory memory,
                                              std::defer_lock);
   if (dev->emulated) mapping_lock.lock();
   if (dev->emulated) {
-    state_->WaitForReadsOf(memory);
     std::lock_guard<std::mutex> lock(state_->mutex);
     state_->mappings.erase(memory);
     state_->allocation_flags.erase(memory);
@@ -7089,7 +6711,7 @@ void VulkanEtc2Emulation::FinishEncoder(VkQueue queue) {
 
 Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     const VkCommandBuffer* command_buffers, std::uint32_t count,
-    bool allow_async, VkQueue queue) {
+    bool /*legacy_allow_async*/, VkQueue queue) {
   Etc2SubmitWait result;
   if (state_->staging_trim_due.load(std::memory_order_acquire)) {
     state_->TrimIdleStaging(TraceClockNanos());
@@ -7146,7 +6768,6 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     std::uint8_t* source = nullptr;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize memory_offset = 0;
-    VkDeviceMemory source_memory = VK_NULL_HANDLE;
     bool host_cached = false;
   };
   std::vector<Work> work;
@@ -7186,7 +6807,6 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         Work item;
         item.upload = upload;
         item.upload.order += base;
-        item.source_memory = binding->second.memory;
         constexpr auto max_offset = std::numeric_limits<VkDeviceSize>::max();
         if (upload.source_offset > max_offset - binding->second.offset) {
           LogFailure("upload source offset overflows");
@@ -7275,98 +6895,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       (work.empty() && block_copies.empty())) {
     return result;
   }
-  VkDevice batch_device = VK_NULL_HANDLE;
-  if (work.empty()) {
-    {
-      std::lock_guard<std::mutex> lock(state_->mutex);
-      const auto found = state_->images.find(block_copies.front().image);
-      if (found != state_->images.end()) {
-        batch_device = found->second.device;
-      }
-    }
-  } else {
-    batch_device = work.front().upload.device;
-  }
-  const HostDevice* batch_dev = state_->Find(batch_device);
-  if (batch_dev != nullptr &&
-      batch_dev->decode_signal_failed.load(std::memory_order_acquire)) {
-    result.status = VK_ERROR_DEVICE_LOST;
-    return result;
-  }
-  if (work.empty()) {
-    // Copies behind a running decode queue after it, so the GPU waits
-    // instead of this thread.
-    const std::uint64_t ticket = state_->TicketTouching(block_copies);
-    if (!allow_async || batch_dev == nullptr ||
-        batch_dev->timeline == VK_NULL_HANDLE ||
-        batch_dev->signal_semaphore == nullptr ||
-        ticket <= state_->CompletedTicket()) {
-      state_->WaitForTicket(ticket);
-      state_->FillBlockCopies(block_copies);
-      return result;
-    }
-  }
-  // A submit carries one device, but a batch that somehow spans two cannot be
-  // signalled by a single timeline, so it decodes on this thread instead.
-  bool single_device = true;
-  for (const Work& item : work) {
-    if (item.upload.device != batch_device) {
-      single_device = false;
-      break;
-    }
-  }
-  const bool async = allow_async && single_device && batch_dev != nullptr &&
-                     batch_dev->timeline != VK_NULL_HANDLE &&
-                     batch_dev->signal_semaphore != nullptr;
-  // Copies that touch no mip this batch keeps blocks of run now, as they do
-  // in a submit without uploads, so small kept blocks never hold the GPU.
-  if (async && !work.empty() && !block_copies.empty() &&
-      std::all_of(work.begin(), work.end(),
-                  [](const Work& item) { return item.upload.keep_only; })) {
-    std::set<std::pair<VkImage, std::uint32_t>> kept;
-    for (const Work& item : work) {
-      kept.emplace(item.upload.image, item.upload.mip_level);
-    }
-    const bool apart = std::none_of(
-        block_copies.begin(), block_copies.end(), [&](const BlockCopy& copy) {
-          return kept.count({copy.image, copy.mip}) != 0 ||
-                 kept.count({copy.keep, copy.keep_mip}) != 0;
-        });
-    // A copy that depends on a batch still running leaves the GPU to wait
-    // instead of blocking this thread.
-    if (apart && state_->TicketTouching(block_copies) <=
-                     state_->CompletedTicket()) {
-      state_->FillBlockCopies(block_copies);
-      block_copies.clear();
-    }
-  }
-  // Kept blocks feed only later copies, which run after them in ticket
-  // order, so a batch that only keeps blocks writes nothing the GPU reads.
-  // Small ones are gathered now, so the GPU need not wait for them. Large
-  // ones are left to the dispatcher, and the GPU waits: once the submit
-  // completes, the application may reuse the memory they are read from.
-  const bool gpu_waits =
-      !block_copies.empty() ||
-      std::any_of(work.begin(), work.end(), [](const Work& item) {
-        return !item.upload.keep_only ||
-               item.upload.compressed > kMaxInlineKeepBytes;
-      });
-  std::vector<VkImage> touched;
-  touched.reserve(work.size() + 2 * block_copies.size());
-  for (const Work& item : work) {
-    touched.push_back(item.upload.image);
-  }
-  for (const BlockCopy& copy : block_copies) {
-    touched.push_back(copy.image);
-    touched.push_back(copy.keep);
-  }
-  std::sort(touched.begin(), touched.end());
-  touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
-  touched.erase(std::remove(touched.begin(), touched.end(), VK_NULL_HANDLE),
-                touched.end());
-
-  TraceScope trace_scope(ActiveProfileTrace(),
-                         async ? "etc2 gather" : "etc2 decode", "texture");
+  TraceScope trace_scope(ActiveProfileTrace(), "etc2 decode", "texture");
   // Mapped Vulkan memory is uncached or write-combined, which makes the
   // decoder's scattered byte reads and writes tens of times slower than on
   // heap memory. Compressed bytes are streamed into a heap scratch buffer,
@@ -7443,108 +6972,36 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
                   static_cast<std::int64_t>(compressed_total));
   trace_scope.Arg("decoded_bytes", static_cast<std::int64_t>(decoded_total));
 
-  std::unique_ptr<DecodeBatch> batch;
-  if (async) {
-    batch = state_->AcquireBatch();
-    batch->device = batch_device;
-  }
-  // Reading the application's staging means reading write-combined memory,
-  // which is slow enough to show in a frame. When nothing had to be mapped
-  // for this batch, the application's own mapping stays valid until the copy
-  // completes, so the gather moves to the dispatcher with the decode and the
-  // submitting thread keeps only the bookkeeping.
-  const bool defer_gather = async && temporary.empty() && gpu_waits;
-  // Keep streaming copies for write-combined/unknown mappings, padded
-  // images, and non-deferred async work. Only cached, tightly packed memory
-  // can avoid the intermediate copy without changing its lifetime.
+  // Only one tightly packed, already mapped HOST_CACHED source may bypass
+  // the gather; mapping_mutex protects that source until all workers finish.
   const bool direct_cached_source = all_cached && temporary.empty() &&
       uploads.size() == 1 &&
       uploads.front().source_span == uploads.front().compressed;
-
-  if (!async) {
-    std::lock_guard<std::mutex> scratch_lock(state_->scratch_mutex);
-    const std::uint8_t* compressed = nullptr;
-    if (direct_cached_source) {
-      compressed = sources.front();
-      trace_scope.Arg("direct_cached_source", 1);
-    } else {
-      state_->scratch_source.EnsureSize(compressed_total);
-      GatherCompressed(uploads, sources, state_->scratch_source.data());
-      compressed = state_->scratch_source.data();
-    }
-    if (state_->scratch_decoded.size() < decoded_total) {
-      state_->scratch_decoded.resize(decoded_total);
-    }
-    for (const auto& [memory, mapping] : temporary) {
-      if (mapping.dev->unmap_memory != nullptr) {
-        mapping.dev->unmap_memory(mapping.dev->device, memory);
-      }
-    }
-    state_->WaitForTicket(state_->IssuedTicket());
-    state_->DecodeAndEmit(uploads, compressed,
-                          state_->scratch_decoded.data(), block_copies);
+  std::lock_guard<std::mutex> scratch_lock(state_->scratch_mutex);
+  state_->RefreshWorkerPressure();
+  if (uploads.empty()) {
+    state_->FillBlockCopies(block_copies);
     return result;
   }
-
-  batch->source_bytes = compressed_total;
-  batch->decoded_bytes = decoded_total;
-  batch->direct_cached_source = defer_gather && direct_cached_source;
-  if (defer_gather) {
-    batch->deferred_sources = std::move(sources);
+  const std::uint8_t* compressed = nullptr;
+  if (direct_cached_source) {
+    compressed = sources.front();
+    trace_scope.Arg("direct_cached_source", 1);
   } else {
-    batch->source.EnsureSize(compressed_total);
-    GatherCompressed(uploads, sources, batch->source.data());
-    for (const auto& [memory, mapping] : temporary) {
-      if (mapping.dev->unmap_memory != nullptr) {
-        mapping.dev->unmap_memory(mapping.dev->device, memory);
-      }
+    state_->scratch_source.EnsureSize(compressed_total);
+    GatherCompressed(uploads, sources, state_->scratch_source.data());
+    compressed = state_->scratch_source.data();
+  }
+  if (state_->scratch_decoded.size() < decoded_total) {
+    state_->scratch_decoded.resize(decoded_total);
+  }
+  for (const auto& [memory, mapping] : temporary) {
+    if (mapping.dev->unmap_memory != nullptr) {
+      mapping.dev->unmap_memory(mapping.dev->device, memory);
     }
   }
-
-  batch->uploads = std::move(uploads);
-  batch->block_copies = std::move(block_copies);
-  // The staging these uploads write into must outlive the decode, so the
-  // command buffers that own it remember the ticket. The batch is queued
-  // while the state lock is held, so a concurrent ReleaseCommandBuffer cannot
-  // read a stale ticket and recycle staging the dispatcher is still writing.
-  // Tickets only ever go up, so a record keeps the highest one it has seen.
-  std::uint64_t ticket = 0;
-  {
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    ticket = state_->Enqueue(std::move(batch));
-    state_->RememberTickets(touched, ticket);
-    if (!gpu_waits) {
-      return result;
-    }
-    batch_dev->present_ticket.store(ticket, std::memory_order_release);
-    if (defer_gather) {
-      result.source_read_ticket = ticket;
-      for (const Work& item : work) {
-        state_->deferred_reads[item.source_memory] = ticket;
-      }
-    }
-    const auto remember = [this, ticket](VkCommandBuffer command_buffer) {
-      const auto record = state_->commands.find(command_buffer);
-      if (record != state_->commands.end()) {
-        record->second.last_ticket =
-            std::max(record->second.last_ticket, ticket);
-      }
-    };
-    for (std::uint32_t index = 0; index < count; ++index) {
-      const auto record = state_->commands.find(command_buffers[index]);
-      if (record == state_->commands.end()) {
-        continue;
-      }
-      record->second.last_ticket =
-          std::max(record->second.last_ticket, ticket);
-      for (VkCommandBuffer secondary : record->second.secondaries) {
-        remember(secondary);
-      }
-    }
-  }
-  trace_scope.Arg("ticket", static_cast<std::int64_t>(ticket));
-  result.semaphore = batch_dev->timeline;
-  result.value = ticket;
+  state_->DecodeAndEmit(uploads, compressed,
+                        state_->scratch_decoded.data(), block_copies);
   return result;
 }
 
@@ -7658,25 +7115,6 @@ void VulkanEtc2Emulation::CompleteGpuReadFence(VkDevice device, VkFence fence) {
   ReleaseCommandBuffer(VK_NULL_HANDLE);
 }
 
-void VulkanEtc2Emulation::WaitForSubmitSourceReads(std::uint64_t ticket) {
-  state_->WaitUntil(state_->gathered_ticket, ticket);
-}
-
-VkResult VulkanEtc2Emulation::WaitForPresentPrerequisites(VkDevice device) {
-  const HostDevice* dev = state_->Find(device);
-  if (dev == nullptr) {
-    return VK_SUCCESS;
-  }
-  const auto ticket = dev->present_ticket.load(std::memory_order_acquire);
-  // RunDispatcher publishes completion only after vkSignalSemaphore returns.
-  // Gathering source bytes alone is insufficient: the decode and signal may
-  // still be pending. Do not hold the state, mapping or driver queue locks.
-  state_->WaitForTicket(ticket);
-  return dev->decode_signal_failed.load(std::memory_order_acquire)
-             ? VK_ERROR_DEVICE_LOST
-             : VK_SUCCESS;
-}
-
 bool VulkanEtc2Emulation::HasCommands() const {
   return state_->has_commands.load(std::memory_order_acquire) ||
          state_->has_parked_releases.load(std::memory_order_acquire);
@@ -7687,14 +7125,13 @@ void VulkanEtc2Emulation::ReleaseCommandBuffer(VkCommandBuffer command_buffer) {
       !state_->has_parked_releases.load(std::memory_order_acquire)) {
     return;
   }
-  // A pending CPU decode or GPU read keeps its staging and decode commands
-  // parked rather than making every reset block on a fence.
+  // A pending GPU read keeps its staging and decode commands parked rather
+  // than making every reset block on a fence.
   std::vector<Staging> doomed;
   std::vector<DecodeCommands> decode_commands;
   bool released = false;
   {
     std::lock_guard<std::mutex> lock(state_->mutex);
-    const std::uint64_t completed = state_->CompletedTicket();
     const auto take = [&](std::vector<Staging>* staging,
                           std::vector<DecodeCommands>* decode) {
       doomed.insert(doomed.end(), staging->begin(), staging->end());
@@ -7704,9 +7141,8 @@ void VulkanEtc2Emulation::ReleaseCommandBuffer(VkCommandBuffer command_buffer) {
     };
     auto& parked = state_->parked_releases;
     for (auto it = parked.begin(); it != parked.end();) {
-      if (it->ticket > completed ||
-          (it->gpu_read &&
-           !it->gpu_read->complete.load(std::memory_order_acquire))) {
+      if (it->gpu_read &&
+          !it->gpu_read->complete.load(std::memory_order_acquire)) {
         ++it;
         continue;
       }
@@ -7716,10 +7152,9 @@ void VulkanEtc2Emulation::ReleaseCommandBuffer(VkCommandBuffer command_buffer) {
     const auto record = state_->commands.find(command_buffer);
     if (record != state_->commands.end()) {
       CommandRecord& command = record->second;
-      if (command.last_ticket > completed ||
-          (command.gpu_read &&
-           !command.gpu_read->complete.load(std::memory_order_acquire))) {
-        parked.push_back({command.last_ticket, std::move(command.staging),
+      if (command.gpu_read &&
+          !command.gpu_read->complete.load(std::memory_order_acquire)) {
+        parked.push_back({std::move(command.staging),
                           std::move(command.decode_commands),
                           std::move(command.gpu_read)});
       } else {

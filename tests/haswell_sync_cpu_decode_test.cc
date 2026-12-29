@@ -17,7 +17,7 @@ std::vector<HostGpu> Multiple() {
   return {{0x8086, "i915", 0x0402}, {0x8086, "i915", 0x1612}};
 }
 
-TEST(HaswellSyncCpuDecodeTest, ForcesSyncOnlyOnSingleDesktopHaswell) {
+TEST(HaswellSyncCpuDecodeTest, LegacyAsyncEnvironmentIsNotRewritten) {
   struct Case {
     HostGpuDetector detector;
     const char* backend;
@@ -26,8 +26,8 @@ TEST(HaswellSyncCpuDecodeTest, ForcesSyncOnlyOnSingleDesktopHaswell) {
     const char* expected;
   };
   for (const auto& c : {
-           Case{Haswell, "direct-vulkan", "0", "1", "0"},
-           Case{Haswell, "direct-vulkan", "0", nullptr, "0"},
+           Case{Haswell, "direct-vulkan", "0", "1", "1"},
+           Case{Haswell, "direct-vulkan", "0", nullptr, nullptr},
            Case{Haswell, "direct-vulkan", "0", "0", "0"},
            Case{Haswell, "direct-vulkan", "1", "1", "1"},
            Case{Haswell, "opengl", "0", "1", "1"},

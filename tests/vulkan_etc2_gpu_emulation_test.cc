@@ -5251,8 +5251,9 @@ TEST(VulkanEtc2GpuEmulationTest, DecodesOnTheGpuWhileTheEncoderBuilds) {
                 kSize);
     const Etc2SubmitWait wait = submit(upload.buffer);
     EXPECT_FALSE(wait.decode_commands.empty()) << "decoded on the CPU";
-    // The GPU waits until the blocks to keep have been read.
-    EXPECT_NE(wait.semaphore, VK_NULL_HANDLE);
+    // CPU block retention completes before the GPU submit.
+    EXPECT_EQ(wait.status, VK_SUCCESS);
+    EXPECT_EQ(wait.semaphore, VK_NULL_HANDLE);
 
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(60);

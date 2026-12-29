@@ -69,10 +69,6 @@ bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties);
 // Independent of the GPU decoder override.
 bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties);
 
-// CPU upload preparation uses the asynchronous path when supported by the
-// device timeline feature. Exact "0" disables it on every GPU.
-bool Etc2AsyncDecodeSupported(const char* value);
-
 // Same-surface Vulkan text compositing defaults on for every GPU.
 // "0" disables it for diagnostic isolation.
 bool VulkanTextOverlaySupported(const char* value);
@@ -136,15 +132,15 @@ inline constexpr VkDeviceSize kEtc2StagingBlockBytes = 16 * 1024 * 1024;
 // so a loading burst reuses the last burst's blocks.
 inline constexpr std::uint64_t kEtc2StagingIdleNs = 30'000'000'000;
 
-// A timeline semaphore and the value an asynchronous decode will signal.
-// `semaphore` is VK_NULL_HANDLE when the decode already finished on the
-// calling thread and the submit needs no extra wait.
+// CPU uploads are complete when PrepareSubmit returns. The semaphore/value
+// fields remain temporarily for source compatibility with the old tests;
+// production never returns an emulation-owned timeline wait.
 struct Etc2SubmitWait {
   VkSemaphore semaphore = VK_NULL_HANDLE;
   std::uint64_t value = 0;
   std::vector<VkCommandBuffer> decode_commands;
   VkResult status = VK_SUCCESS;
-  // Highest ticket still allowed to read guest-owned source memory.
+  // Legacy test compatibility; synchronous preparation never publishes a ticket.
   std::uint64_t source_read_ticket = 0;
   // Recorded staging slices that the forwarded GPU submission will read.
   std::vector<VkCommandBuffer> staging_commands;
@@ -178,9 +174,7 @@ class VulkanEtc2Emulation final {
   bool PhysicalDeviceNeedsEmulation(VkPhysicalDevice physical_device,
                                     PFN_vkGetPhysicalDeviceFeatures host);
 
-  // `timeline_semaphore` states whether the device was created with the
-  // timelineSemaphore feature enabled. Without it every decode runs on the
-  // calling thread.
+  // The legacy_timeline argument is ignored; CPU decoding is synchronous.
   // `bc_textures`: the device has textureCompressionBC enabled, so once the
   // transcode self-test passes, images become BC7/BC4/BC5. Upscaled images,
   // texture overrides, and usages or flags BC lacks stay decoded.
@@ -190,7 +184,7 @@ class VulkanEtc2Emulation final {
                       bool emulated,
                       const VkPhysicalDeviceMemoryProperties& memory,
                       PFN_vkGetDeviceProcAddr get_device_proc_addr,
-                      bool timeline_semaphore = false,
+                      bool legacy_timeline = false,
                       bool bc_textures = false, bool bc_fallback = false,
                       bool decode_wave32 = false,
                       bool track_gpu_reads = false);
@@ -347,29 +341,11 @@ class VulkanEtc2Emulation final {
   // Decodes every upload recorded into these command buffers and the
   // secondary command buffers they execute.
   //
-  // With `allow_async` on a device that has a timeline semaphore, the decode
-  // runs on worker threads, and so does the gather of the compressed bytes
-  // whenever the application already has them mapped. The returned semaphore
-  // and value must then be added to the submit's waits, so the GPU copy
-  // cannot execute before the decode finishes. Values are signalled in the
-  // order they are handed out.
-  //
-  // Those threads read the application's source bytes after this returns,
-  // which Vulkan allows: the application may not write them between the
-  // submit and the copy's completion. Unmapping or freeing that memory waits
-  // for the decodes still reading it.
-  //
-  // Returns `{VK_NULL_HANDLE, 0}` when there was nothing to decode, when
-  // `allow_async` is false, or when the device has no timeline semaphore. In
-  // those cases every upload is already decoded when this returns. It also
-  // returns no semaphore when the uploads only keep ETC2 blocks for later
-  // copies, which the GPU never reads.
+  // All CPU source reads and writes complete before returning. The legacy
+  // async argument is ignored. GPU decode commands may still be prepended.
   Etc2SubmitWait PrepareSubmit(const VkCommandBuffer* command_buffers,
-                               std::uint32_t count, bool allow_async = false,
+                               std::uint32_t count, bool legacy_allow_async = false,
                                VkQueue queue = VK_NULL_HANDLE);
-  // Before returning a failed submit, finish its deferred guest source reads.
-  // No GPU completion wait is required.
-  void WaitForSubmitSourceReads(std::uint64_t ticket);
   // Serialize preparation, forwarding and fence retirement on tracked devices.
   bool HasTrackedGpuReadCommands(VkDevice device,
       const VkCommandBuffer* commands, std::uint32_t count) const;
@@ -379,12 +355,7 @@ class VulkanEtc2Emulation final {
       const std::vector<VkCommandBuffer>& commands, VkFence guest,
       VkFence host, VkResult result);
   void CompleteGpuReadFence(VkDevice device, VkFence fence);
-  // Before WSI presentation, finish this device's injected host-timeline
-  // signals. CPU decode stays asynchronous until this boundary; no GPU idle
-  // wait is performed. A failed signal makes the device unusable.
-  VkResult WaitForPresentPrerequisites(VkDevice device);
-  // Retires staging owned by a command buffer; defer reuse while CPU decode
-  // or a tracked GPU read is still pending.
+  // Retire staging only after its tracked GPU reads complete.
   void ReleaseCommandBuffer(VkCommandBuffer command_buffer);
   bool HasCommands() const;
   // Waits for the staging blocks being made or freed in the background.

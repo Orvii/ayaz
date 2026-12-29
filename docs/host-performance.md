@@ -24,7 +24,16 @@ The old `nightcap-perf` launcher and its commands are gone. [native-launcher-mig
 
 Use the same Ayaz binary, game build, scene, display session and frame cap for both runs. Select CPU ETC2 decode, synchronous preparation and 1x textures; leave GPU ETC2 decode, GPU BC transcode, Vulkan text overlay and device/swapchain reuse off. Request Mailbox and record the **applied** mode: a guest request alone does not establish what the surface used. Keep GPU completion fences and the Vulkan watchdog enabled. This is a test profile, not a new settings preset.
 
-On a single desktop i915 Haswell direct-Vulkan launch, synchronous CPU ETC2 preparation is forced even if an inherited environment sets `MOCKTAIL_ETC2_ASYNC_DECODE=1`. GPU ETC2 decode defaults to off; exact `MOCKTAIL_ETC2_GPU_DECODE=1` remains a diagnostic opt-in. The settings menu omits FIFO; Default and saved FIFO prefer Mailbox. Immediate is used only if supported, otherwise use the other supported non-FIFO mode. Do not override the actual WSI support list or silently retry FIFO. Other GPU configurations and effective VR retain their existing policies.
+CPU ETC2 upload preparation is synchronous on all Vulkan devices. The former
+`MOCKTAIL_ETC2_ASYNC_DECODE` override no longer selects a decode path, and the
+emulation does not create a CPU decode timeline. Parallel CPU workers, GPU
+decode policy, guest timeline features and GPU completion fences remain.
+On desktop Haswell, GPU ETC2 decode defaults to off; exact
+`MOCKTAIL_ETC2_GPU_DECODE=1` remains a diagnostic opt-in. The settings menu
+omits FIFO; Default and saved FIFO prefer Mailbox. Immediate is used only if
+supported, otherwise use the other supported non-FIFO mode. Do not override
+the actual WSI support list or silently retry FIFO. Other GPU configurations
+and effective VR retain their existing presentation policies.
 
 The Vulkan progress watchdog runs independently of the SDL event pump. Its bounded restart path is recovery, not a first-hang fix. The [ORV-6 investigation](https://linear.app/orvii/issue/ORV-6) records previous physical tests and distinguishes the successful CPU/Mailbox trials from later hangs. A rebuilt and passing synthetic adapter suite does not establish gameplay stability.
 
@@ -41,7 +50,7 @@ Alternate the two driver versions. Repeat scene loading, the same movement seque
 `AYAZ_HOST_PROFILE=1 mocktail --play --profile FILE` adds `ayaz.host.v1` slices to the trace. They hold exclusive thread CPU time and elapsed time per area; elapsed includes CPU. `summarize_profile_trace.py` lists the slices but not their per-area values; read those in ui.perfetto.dev. The difference is not proof of a GPU stall or lock contention. Lock areas measure acquisition (including clock overhead), not time spent holding the lock. Per-thread windows close at the first present after 200 ms; the initial boundary and incomplete tail are not samples. A missing host breakdown does not mean zero cost.
 
 - Host submit, present, acquire and fence areas cover the host API calls, not GPU execution. Preparation includes encoder work and ETC2 submit rewrites. Overlay includes composition and its internal bridge/recovery calls; overlay lock timing covers selected queue and compositor acquisitions.
-- Texture decode covers synchronous decode and emit on the presenting thread, not asynchronous workers. JNI state covers sections protected by the global JNI state mutex, not every JNI call. Nested operations are charged to the innermost measured area.
+- Texture decode covers CPU decode and emit within the synchronous submit preparation, including work joined from CPU workers. JNI state covers sections protected by the global JNI state mutex, not every JNI call. Nested operations are charged to the innermost measured area.
 - Unattributed time includes client work, uninstrumented host and driver calls, and measurement overhead. Do not assign it to the engine alone. Leave `AYAZ_HOST_PROFILE` unset for FPS comparisons.
 
 ## Direct Vulkan hang diagnostics

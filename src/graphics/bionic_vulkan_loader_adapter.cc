@@ -2844,10 +2844,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                          std::getenv("MOCKTAIL_ETC2_BC_TRANSCODE"));
   State().etc2.RegisterDevice(*device, physical_device, etc2_emulated,
                               memory_properties, host_get_device_proc_addr,
-                              enabled.vulkan12.timelineSemaphore == VK_TRUE &&
-                                  mocktail::graphics::Etc2AsyncDecodeSupported(
-                                      std::getenv("MOCKTAIL_ETC2_ASYNC_DECODE")) &&
-                                  !(desktop_haswell && !vr_handled),
+                              false,  // No emulation-owned CPU decode timeline.
                               bc_preferred, bc_textures && !bc_preferred,
                               decode_wave32, desktop_haswell && !vr_handled);
   if (wave32_requested && !decode_wave32)
@@ -3742,19 +3739,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
       State().etc2, device, submit_count, submits);
   SubmitScratchLease<VkSubmitInfo> scratch;
   VkResult prepare_status = VK_SUCCESS;
-  std::uint64_t source_read_ticket = 0;
   std::vector<VkCommandBuffer> staging_commands;
   const VkSubmitInfo* prepared = PrepareEtc2Submit(
       State().etc2, queue, submit_count, submits, scratch,
-      mocktail::graphics::Etc2AsyncDecodeSupported(
-          std::getenv("MOCKTAIL_ETC2_ASYNC_DECODE")),
-      &prepare_status, &source_read_ticket, &staging_commands);
+      false, &prepare_status, nullptr, &staging_commands);
   VkFence host_fence = fence;
   if (prepare_status == VK_SUCCESS && !staging_commands.empty())
     prepare_status = State().etc2.CreateGpuReadFence(device, fence, &host_fence);
   preparation.Finish();
   if (prepare_status != VK_SUCCESS) {
-    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
     observation.SetResult(prepare_status, device);
     return prepare_status;
   }
@@ -3765,8 +3758,6 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
       });
   State().etc2.NoteGpuReadSubmission(device, staging_commands, fence,
                                      host_fence, result);
-  if (result != VK_SUCCESS)
-    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
   ObserveDeviceLoss(device, result);
   if (result == VK_SUCCESS)
     NoteVrSubmitted(queue, submit_count, prepared);
@@ -3797,19 +3788,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
       State().etc2, device, submit_count, submits);
   SubmitScratchLease<VkSubmitInfo2> scratch;
   VkResult prepare_status = VK_SUCCESS;
-  std::uint64_t source_read_ticket = 0;
   std::vector<VkCommandBuffer> staging_commands;
   const VkSubmitInfo2* prepared = PrepareEtc2Submit(
       State().etc2, queue, submit_count, submits, scratch,
-      mocktail::graphics::Etc2AsyncDecodeSupported(
-          std::getenv("MOCKTAIL_ETC2_ASYNC_DECODE")),
-      &prepare_status, &source_read_ticket, &staging_commands);
+      false, &prepare_status, nullptr, &staging_commands);
   VkFence host_fence = fence;
   if (prepare_status == VK_SUCCESS && !staging_commands.empty())
     prepare_status = State().etc2.CreateGpuReadFence(device, fence, &host_fence);
   preparation.Finish();
   if (prepare_status != VK_SUCCESS) {
-    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
     observation.SetResult(prepare_status, device);
     return prepare_status;
   }
@@ -3820,8 +3807,6 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
       });
   State().etc2.NoteGpuReadSubmission(device, staging_commands, fence,
                                      host_fence, result);
-  if (result != VK_SUCCESS)
-    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
   if (result == VK_SUCCESS)
     NoteVrSubmitted2(queue, submit_count, prepared);
   observation.SetResult(result, device);
@@ -3851,19 +3836,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
       State().etc2, device, submit_count, submits);
   SubmitScratchLease<VkSubmitInfo2> scratch;
   VkResult prepare_status = VK_SUCCESS;
-  std::uint64_t source_read_ticket = 0;
   std::vector<VkCommandBuffer> staging_commands;
   const VkSubmitInfo2* prepared = PrepareEtc2Submit(
       State().etc2, queue, submit_count, submits, scratch,
-      mocktail::graphics::Etc2AsyncDecodeSupported(
-          std::getenv("MOCKTAIL_ETC2_ASYNC_DECODE")),
-      &prepare_status, &source_read_ticket, &staging_commands);
+      false, &prepare_status, nullptr, &staging_commands);
   VkFence host_fence = fence;
   if (prepare_status == VK_SUCCESS && !staging_commands.empty())
     prepare_status = State().etc2.CreateGpuReadFence(device, fence, &host_fence);
   preparation.Finish();
   if (prepare_status != VK_SUCCESS) {
-    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
     observation.SetResult(prepare_status, device);
     return prepare_status;
   }
@@ -3874,8 +3855,6 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
       });
   State().etc2.NoteGpuReadSubmission(device, staging_commands, fence,
                                      host_fence, result);
-  if (result != VK_SUCCESS)
-    State().etc2.WaitForSubmitSourceReads(source_read_ticket);
   if (result == VK_SUCCESS)
     NoteVrSubmitted2(queue, submit_count, prepared);
   observation.SetResult(result, device);
@@ -4097,12 +4076,6 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
       telemetry && telemetry->active.load(std::memory_order_relaxed) &&
           present_info && present_info->swapchainCount > 0
           ? mocktail::telemetry::Clock() : 0;
-  const VkResult prerequisite = state.etc2.WaitForPresentPrerequisites(
-      HostDispatchForQueue(queue).device);
-  if (prerequisite != VK_SUCCESS) {
-    observation.SetResult(prerequisite, HostDispatchForQueue(queue).device);
-    return prerequisite;
-  }
   const VkResult result = state.text_overlay.QueuePresent(
       queue, present_info, ObservedHostQueuePresent);
   if (telemetry_start)

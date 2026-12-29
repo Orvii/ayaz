@@ -158,12 +158,6 @@ bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties
   return !IsHaswellIntelGpu(properties);
 }
 
-bool Etc2AsyncDecodeSupported(const char* value) {
-  // Parse the generic override; the desktop Haswell launch and device policy
-  // separately force synchronous CPU preparation.
-  return OnUnlessZero(value);
-}
-
 bool VulkanTextOverlaySupported(const char* value) {
   // Parse the generic override. Desktop Haswell disables the Vulkan overlay
   // separately and retains guest text rendering instead.

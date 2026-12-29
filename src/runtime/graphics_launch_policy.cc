@@ -950,10 +950,6 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
     return false;
   }
   if (single_haswell &&
-      !SetValue("MOCKTAIL_ETC2_ASYNC_DECODE", "0", error)) {
-    return false;
-  }
-  if (single_haswell &&
       !SetDefault("MOCKTAIL_VULKAN_REUSE_WINDOW_SURFACE", "0", error)) {
     return false;
   }
