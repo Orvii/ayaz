@@ -1168,7 +1168,15 @@ mocktail_apply_compile_options(host_surface_commit_gate_test)
 
 add_executable(vulkan_present_progress_gate_test
   vulkan_present_progress_gate_test.cc
+  vulkan_progress_watchdog_thread_test.cc
 )
+add_executable(vulkan_hang_restart_test vulkan_hang_restart_test.cc)
+target_link_libraries(vulkan_hang_restart_test PRIVATE
+  Mocktail::Runtime GTest::gtest_main Threads::Threads)
+target_include_directories(vulkan_hang_restart_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src)
+mocktail_apply_compile_options(vulkan_hang_restart_test)
+gtest_discover_tests(vulkan_hang_restart_test)
 target_link_libraries(vulkan_present_progress_gate_test PRIVATE
   mocktail_window
   GTest::gtest_main

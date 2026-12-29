@@ -72,6 +72,18 @@ bool RestartRunningInstance(const std::filesystem::path& lock_file,
                             std::chrono::milliseconds timeout,
                             std::string* error);
 
+// One-shot recovery for a persistently blocked host present. The helper waits
+// for the old process to exit before starting a new one. No Vulkan calls.
+inline constexpr char kVulkanHangRestartedVariable[] =
+    "MOCKTAIL_VULKAN_HANG_RESTARTED";
+bool ArmVulkanHangRestart(const std::filesystem::path& program,
+                          LaunchCommand command,
+                          const std::vector<std::filesystem::path>& locks = {});
+bool VulkanHangRestartArmed();
+void DisarmVulkanHangRestart();
+// Exits this process only if the pre-armed helper accepts the restart.
+void RequestVulkanHangRestart();
+
 bool ReplaceProcess(const std::filesystem::path& program,
                     const LaunchCommand& command, std::string* error);
 
