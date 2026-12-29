@@ -1283,6 +1283,24 @@ target_link_libraries(vulkan_object_reuse_test PRIVATE GTest::gtest_main
   Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_object_reuse_test)
 
+add_library(haswell_adapter_host_fixture SHARED haswell_adapter_host_fixture.cc)
+target_link_libraries(haswell_adapter_host_fixture PRIVATE Vulkan::Headers)
+mocktail_apply_compile_options(haswell_adapter_host_fixture)
+
+add_executable(haswell_adapter_integration_test
+  haswell_adapter_integration_test.cc
+)
+target_link_libraries(haswell_adapter_integration_test PRIVATE
+  GTest::gtest_main Vulkan::Headers SDL3::SDL3 ${CMAKE_DL_LIBS})
+target_compile_definitions(haswell_adapter_integration_test PRIVATE
+  MOCKTAIL_HASWELL_HOST_FIXTURE="$<TARGET_FILE:haswell_adapter_host_fixture>"
+  MOCKTAIL_VULKAN_ADAPTER="$<TARGET_FILE:stub_vulkan>"
+)
+set_target_properties(haswell_adapter_integration_test PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(haswell_adapter_integration_test stub_vulkan haswell_adapter_host_fixture)
+mocktail_apply_compile_options(haswell_adapter_integration_test)
+gtest_discover_tests(haswell_adapter_integration_test)
+
 add_executable(minimal_present_lifetime_test
   minimal_present_lifetime_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
