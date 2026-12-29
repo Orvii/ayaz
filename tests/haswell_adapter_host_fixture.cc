@@ -18,6 +18,8 @@ std::thread::id caller_thread;
 unsigned present_calls = 0;
 unsigned submit_calls = 0, acquire_calls = 0, sparse_calls = 0, idle_calls = 0;
 uint32_t advertised_queue_count = 1;
+unsigned barrier2_calls = 0, barrier2_transfer_writes = 0, barrier2_extensions = 0;
+unsigned atlas_preludes = 0;
 VkResult next_submit_result = VK_SUCCESS;
 unsigned create_calls = 0, compute_pipelines = 0, timeline_semaphores = 0;
 bool fifo_only = false, fail_create = false;
@@ -48,6 +50,10 @@ unsigned haswell_fixture_counter(unsigned which) {
     case 13: return acquire_calls;
     case 14: return sparse_calls;
     case 15: return idle_calls;
+    case 16: return barrier2_calls;
+    case 17: return barrier2_transfer_writes;
+    case 18: return barrier2_extensions;
+    case 19: return atlas_preludes;
     default: return ~0u;
   }
 }
@@ -98,11 +104,26 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindBufferMemory(VkDevice, VkBuffer, VkDeviceMe
 VKAPI_ATTR void VKAPI_CALL vkGetBufferMemoryRequirements(VkDevice, VkBuffer, VkMemoryRequirements* out) { *out = {}; out->size = 4096; out->alignment = 16; out->memoryTypeBits = 1; }
 VKAPI_ATTR VkResult VKAPI_CALL vkMapMemory(VkDevice, VkDeviceMemory memory, VkDeviceSize offset, VkDeviceSize, VkMemoryMapFlags, void** out) { *out = static_cast<char*>(allocations[memory]) + offset; return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkUnmapMemory(VkDevice, VkDeviceMemory) {}
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateCommandPool(VkDevice, const VkCommandPoolCreateInfo*, const VkAllocationCallbacks*, VkCommandPool* out) { *out = Handle<VkCommandPool>(++next_handle); return VK_SUCCESS; }
+VKAPI_ATTR void VKAPI_CALL vkDestroyCommandPool(VkDevice, VkCommandPool, const VkAllocationCallbacks*) {}
+VKAPI_ATTR void VKAPI_CALL vkFreeCommandBuffers(VkDevice, VkCommandPool, uint32_t, const VkCommandBuffer*) {}
 VKAPI_ATTR VkResult VKAPI_CALL vkAllocateCommandBuffers(VkDevice, const VkCommandBufferAllocateInfo* info, VkCommandBuffer* out) { for (uint32_t i = 0; i < info->commandBufferCount; ++i) out[i] = Handle<VkCommandBuffer>(++next_handle); return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer, const VkCommandBufferBeginInfo*) { return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(VkCommandBuffer, VkBuffer, VkImage, VkImageLayout, uint32_t, const VkBufferImageCopy*) { ++recorded_copies; }
-VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t, const VkBufferMemoryBarrier*, uint32_t, const VkImageMemoryBarrier*) {}
+VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t, const VkBufferMemoryBarrier*, uint32_t count, const VkImageMemoryBarrier* barriers) {
+  for (uint32_t i = 0; i < count; ++i)
+    if (barriers[i].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
+        barriers[i].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+      ++atlas_preludes;
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo* info) {
+  ++barrier2_calls;
+  if (info->pNext) ++barrier2_extensions;
+  for (uint32_t i = 0; i < info->imageMemoryBarrierCount; ++i)
+    if (info->pImageMemoryBarriers[i].dstAccessMask & VK_ACCESS_2_TRANSFER_WRITE_BIT)
+      ++barrier2_transfer_writes;
+}
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateFence(VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence* out) { *out = Handle<VkFence>(++next_handle); return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice, VkPipelineCache, uint32_t, const VkComputePipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline*) { ++compute_pipelines; return VK_ERROR_FEATURE_NOT_PRESENT; }
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice, const char* name);
@@ -116,7 +137,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice, const cha
 #define PROC(fn) if (std::strcmp(name, #fn) == 0) return reinterpret_cast<PFN_vkVoidFunction>(fn)
   if (std::strcmp(name, "vkQueueSubmit2KHR") == 0)
     return reinterpret_cast<PFN_vkVoidFunction>(vkQueueSubmit2);
-  PROC(vkCreateBuffer); PROC(vkDestroyBuffer); PROC(vkAllocateMemory); PROC(vkFreeMemory); PROC(vkBindBufferMemory); PROC(vkGetBufferMemoryRequirements); PROC(vkMapMemory); PROC(vkUnmapMemory); PROC(vkAllocateCommandBuffers); PROC(vkBeginCommandBuffer); PROC(vkEndCommandBuffer); PROC(vkCmdCopyBufferToImage); PROC(vkCmdPipelineBarrier); PROC(vkCreateFence); PROC(vkSignalSemaphore);
+  PROC(vkCreateBuffer); PROC(vkDestroyBuffer); PROC(vkAllocateMemory); PROC(vkFreeMemory); PROC(vkBindBufferMemory); PROC(vkGetBufferMemoryRequirements); PROC(vkMapMemory); PROC(vkUnmapMemory); PROC(vkCreateCommandPool); PROC(vkDestroyCommandPool); PROC(vkFreeCommandBuffers); PROC(vkAllocateCommandBuffers); PROC(vkBeginCommandBuffer); PROC(vkEndCommandBuffer); PROC(vkCmdCopyBufferToImage); PROC(vkCmdPipelineBarrier); PROC(vkCmdPipelineBarrier2); PROC(vkCreateFence); PROC(vkSignalSemaphore);
   PROC(vkDestroyDevice); PROC(vkGetDeviceQueue); PROC(vkDeviceWaitIdle); PROC(vkQueueWaitIdle); PROC(vkCreateSwapchainKHR); PROC(vkDestroySwapchainKHR); PROC(vkGetSwapchainImagesKHR); PROC(vkAcquireNextImageKHR); PROC(vkAcquireNextImage2KHR); PROC(vkCreateSemaphore); PROC(vkDestroySemaphore); PROC(vkQueueSubmit); PROC(vkQueueSubmit2); PROC(vkQueueBindSparse); PROC(vkQueuePresentKHR); PROC(vkGetFenceStatus); PROC(vkWaitForFences); PROC(vkResetFences); PROC(vkDestroyFence); PROC(vkCreateImage); PROC(vkDestroyImage); PROC(vkCreateComputePipelines);
 #undef PROC
   return nullptr;

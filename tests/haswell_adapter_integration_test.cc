@@ -195,6 +195,65 @@ TEST(HaswellAdapterIntegration, FailedMailboxNeverRetriesGuestFifo) {
     EXPECT_EQ(a.counter(1), unsigned(VK_PRESENT_MODE_MAILBOX_KHR));
   });
 }
+TEST(HaswellAdapterIntegration, ExtendedDependencyKeepsGuestBarrierAndNoPrelude) {
+  Isolated([](Adapter& a) {
+    VkCommandPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    VkCommandPool pool = VK_NULL_HANDLE;
+    ASSERT_EQ(a.Get<PFN_vkCreateCommandPool>("vkCreateCommandPool")(a.device, &pool_info, nullptr, &pool), VK_SUCCESS);
+    VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocation.commandPool = pool;
+    allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocation.commandBufferCount = 1;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    ASSERT_EQ(a.Get<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(a.device, &allocation, &command), VK_SUCCESS);
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    ASSERT_EQ(a.Get<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(command, &begin), VK_SUCCESS);
+    VkImageCreateInfo image_info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    image_info.imageType = VK_IMAGE_TYPE_3D;
+    image_info.format = VK_FORMAT_R8G8_UNORM;
+    image_info.extent = {256, 256, 64};
+    image_info.mipLevels = image_info.arrayLayers = 1;
+    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    VkImage image = VK_NULL_HANDLE;
+    ASSERT_EQ(a.Get<PFN_vkCreateImage>("vkCreateImage")(a.device, &image_info, nullptr, &image), VK_SUCCESS);
+    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    // Synthetic boundary test: the fixture records an opaque, non-null chain.
+    // It does not claim support for this extension on physical Haswell.
+    VkMemoryRangeBarriersInfoKHR extension{VK_STRUCTURE_TYPE_MEMORY_RANGE_BARRIERS_INFO_KHR};
+    VkDependencyInfo info{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    info.pNext = &extension;
+    info.imageMemoryBarrierCount = 1;
+    info.pImageMemoryBarriers = &barrier;
+    auto pipeline_barrier = a.Get<PFN_vkCmdPipelineBarrier2>("vkCmdPipelineBarrier2");
+    ASSERT_NE(pipeline_barrier, nullptr);
+    pipeline_barrier(command, &info);
+    EXPECT_EQ(a.counter(16), 1u);
+    EXPECT_EQ(a.counter(18), 1u);
+    EXPECT_EQ(a.counter(17), 0u);
+    // An ordinary dependency still receives the compatibility repair.
+    info.pNext = nullptr;
+    pipeline_barrier(command, &info);
+    EXPECT_EQ(a.counter(16), 2u);
+    EXPECT_EQ(a.counter(17), 1u);
+    EXPECT_EQ(barrier.dstAccessMask, 0u);
+    ASSERT_EQ(a.Get<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(command), VK_SUCCESS);
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &command;
+    EXPECT_EQ(a.Get<PFN_vkQueueSubmit>("vkQueueSubmit")(a.queue, 1, &submit, VK_NULL_HANDLE), VK_SUCCESS);
+    // First use carried an extension; do not synthesize its initial layout.
+    EXPECT_EQ(a.counter(19), 0u);
+  });
+}
 TEST(HaswellAdapterIntegration, Etc2ImageReachesHostAsDecodedFormat) {
   Isolated([](Adapter& a) {
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};

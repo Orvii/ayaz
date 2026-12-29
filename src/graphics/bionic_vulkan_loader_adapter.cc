@@ -4712,15 +4712,20 @@ static void ForwardVrBarrier2(VkCommandBuffer command,
   std::vector<VkImageMemoryBarrier2> repaired;
   VkDependencyInfo repaired_info{};
   if (info) {
-    const auto* images = State().native_layouts.RepairBarrierScopes2(
-        device, info->imageMemoryBarrierCount, info->pImageMemoryBarriers, &repaired);
+    const auto* images = info->pImageMemoryBarriers;
+    // Extension chains can change dependency semantics; the compatibility
+    // repair only understands the core dependency form.
+    if (!info->pNext) {
+      images = State().native_layouts.RepairBarrierScopes2(
+          device, info->imageMemoryBarrierCount, images, &repaired);
+    }
     if (images != info->pImageMemoryBarriers) {
       repaired_info = *info;
       repaired_info.pImageMemoryBarriers = images;
       info = &repaired_info;
     }
     State().native_layouts.Record(device, command, info->imageMemoryBarrierCount,
-                                  info->pImageMemoryBarriers);
+                                  info->pImageMemoryBarriers, !info->pNext);
   }
   State().etc2.CmdPipelineBarrier2(device, command, info);
 }
