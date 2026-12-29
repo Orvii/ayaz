@@ -1217,7 +1217,7 @@ target_include_directories(etc2_gpu_decoder_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(etc2_gpu_decoder_test PRIVATE GTest::gtest_main
-  Threads::Threads dl)
+  Threads::Threads Vulkan::Headers dl)
 mocktail_apply_compile_options(etc2_gpu_decoder_test)
 
 add_executable(etc2_gpu_transcode_test
@@ -1231,7 +1231,7 @@ target_include_directories(etc2_gpu_transcode_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(etc2_gpu_transcode_test PRIVATE GTest::gtest_main
-  Threads::Threads dl)
+  Threads::Threads Vulkan::Headers dl)
 mocktail_apply_compile_options(etc2_gpu_transcode_test)
 
 pkg_check_modules(LIBPNG REQUIRED IMPORTED_TARGET libpng)
