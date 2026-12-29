@@ -802,6 +802,7 @@ add_executable(supported_launch_policy_test
   supported_launch_policy_test.cc
   haswell_no_fifo_test.cc
   haswell_sync_cpu_decode_test.cc
+  roblox_text_render_fallback_test.cc
 )
 target_link_libraries(supported_launch_policy_test PRIVATE
   Mocktail::Runtime

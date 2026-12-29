@@ -324,6 +324,7 @@ add_library(mocktail_runtime STATIC
   src/runtime/game_mode.cc
   src/runtime/game_session_coordinator.cc
   src/runtime/graphics_launch_policy.cc
+  src/runtime/roblox_text_render_fallback.cc
   src/runtime/http_client_policy.cc
   src/runtime/memory_limit.cc
   src/runtime/owned_pthread.cc

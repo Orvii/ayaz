@@ -84,6 +84,7 @@
 #include "runtime/roblox_cookie_store.h"
 #include "runtime/roblox_cursor_hook.h"
 #include "runtime/roblox_http_failure_body_hook.h"
+#include "runtime/roblox_text_render_fallback.h"
 #include "runtime/roblox_app_lifecycle.h"
 #include "runtime/roblox_capability_resolver.h"
 #include "runtime/roblox_platform_web_symbols.h"
@@ -2016,6 +2017,24 @@ extern "C" void mocktail_before_soinfo_constructors(const char* realpath,
   }
 
   g_libroblox_base = base;
+  if (mocktail::window::UsesDirectVulkan()) {
+    std::string error;
+    const auto result = mocktail::runtime::InstallRobloxTextRenderFallback(
+        base, "direct-vulkan", std::getenv("MOCKTAIL_VULKAN_TEXT_OVERLAY"),
+        &error);
+    if (result == mocktail::runtime::TextRenderFallbackResult::kUnsafe) {
+      std::fprintf(stderr,
+                   "[FATAL] Text rendering compatibility could not restore "
+                   "executable pages: %s\n", error.c_str());
+      std::fflush(stderr);
+      std::_Exit(EXIT_FAILURE);
+    }
+    if (result == mocktail::runtime::TextRenderFallbackResult::kRejected) {
+      std::fprintf(stderr,
+                   "  [text-input] guest text rendering unchanged: %s\n",
+                   error.c_str());
+    }
+  }
   InstallCursorHooks(base);
   InstallHttpFailureBodyHook(base);
   DisableOverlaidAssetMappings(base);
