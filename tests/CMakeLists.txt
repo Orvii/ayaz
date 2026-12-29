@@ -1274,6 +1274,12 @@ target_link_libraries(minimal_present_lifetime_test PRIVATE GTest::gtest_main Vu
 mocktail_apply_compile_options(minimal_present_lifetime_test)
 gtest_discover_tests(minimal_present_lifetime_test)
 
+add_executable(native_atlas_layout_test native_atlas_layout_test.cc)
+target_include_directories(native_atlas_layout_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(native_atlas_layout_test PRIVATE GTest::gtest_main Vulkan::Headers)
+mocktail_apply_compile_options(native_atlas_layout_test)
+gtest_discover_tests(native_atlas_layout_test)
+
 add_executable(haswell_resource_guards_test haswell_resource_guards_test.cc)
 target_include_directories(haswell_resource_guards_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(haswell_resource_guards_test PRIVATE GTest::gtest_main Vulkan::Headers Threads::Threads)
