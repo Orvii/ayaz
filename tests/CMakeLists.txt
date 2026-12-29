@@ -800,11 +800,17 @@ mocktail_apply_compile_options(engine_pump_rest_test)
 
 add_executable(supported_launch_policy_test
   supported_launch_policy_test.cc
+  haswell_no_fifo_test.cc
   haswell_sync_cpu_decode_test.cc
 )
 target_link_libraries(supported_launch_policy_test PRIVATE
   Mocktail::Runtime
+  Mocktail::SettingsModel
   GTest::gtest_main
+  Vulkan::Headers
+)
+target_sources(supported_launch_policy_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src/graphics/present_mode_policy.cc
 )
 # A driver whose dependency sits outside every linker search path, like a
 # host libvulkan_radeon.so needing Gentoo's /usr/lib/llvm/<N>/lib64 under

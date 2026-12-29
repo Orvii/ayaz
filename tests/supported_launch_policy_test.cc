@@ -318,7 +318,7 @@ TEST(GraphicsLaunchPolicyTest, KeepsMesaPresentDefaultsUnlessModeIsExplicit) {
         unsetenv("MESA_VK_WSI_PRESENT_MODE");
       }
       RuntimeConfig config = RuntimeConfig::FromEnvironment(environment);
-      if (!ApplyGraphicsLaunchPolicy(&config, nullptr, HardwareVulkan))
+      if (!ApplyGraphicsLaunchPolicy(&config, nullptr, HardwareVulkan, NoGpus))
         std::_Exit(40);
       const char* actual = getenv("MESA_VK_WSI_PRESENT_MODE");
       if (test.expected == nullptr ? actual != nullptr

@@ -927,7 +927,7 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
   }
 
   if (!direct_vulkan) {
-    return true;
+    return SetValue("MOCKTAIL_VULKAN_HASWELL_NO_FIFO", "0", error);
   }
   const std::vector<HostGpu> gpus = detect_gpus();
   const char* overlay_pin = std::getenv("VK_DRIVER_FILES");
@@ -976,6 +976,15 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
                                        detect_gpus, load_icds, overlay_policy);
     }
   }
+  if (!SetValue("MOCKTAIL_VULKAN_HASWELL_FIFO", "0", error) ||
+      !SetValue("MOCKTAIL_VULKAN_HASWELL_NO_FIFO",
+                single_haswell ? "1" : "0", error)) {
+    return false;
+  }
+  if (single_haswell && unsetenv("MESA_VK_WSI_PRESENT_MODE") != 0) {
+    if (error != nullptr) *error = "cannot clear Haswell Mesa present mode override";
+    return false;
+  }
   const bool intel =
       icd.vendor == kPciVendorIntel ||
       (icd.vendor == 0 &&
@@ -991,7 +1000,7 @@ bool ApplyGraphicsLaunchPolicy(RuntimeConfig* runtime_config,
                  kVulkanClientSettingsOverrides, error) &&
       (!intel ||
        SetDefault("ANV_SYS_MEM_LIMIT", AnvSysMemLimitPercent(), error)) &&
-      (config.present_mode() != "auto" ||
+      (single_haswell || config.present_mode() != "auto" ||
        SetDefault("MESA_VK_WSI_PRESENT_MODE",
                   UnthrottledPresentation(config) ? "immediate" : "mailbox",
                   error)) &&
