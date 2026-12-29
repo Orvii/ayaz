@@ -1265,6 +1265,15 @@ target_link_libraries(vulkan_object_reuse_test PRIVATE GTest::gtest_main
   Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_object_reuse_test)
 
+add_executable(minimal_present_lifetime_test
+  minimal_present_lifetime_test.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
+)
+target_include_directories(minimal_present_lifetime_test PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/graphics)
+target_link_libraries(minimal_present_lifetime_test PRIVATE GTest::gtest_main Vulkan::Headers Threads::Threads Mocktail::SdlVulkanWsi Mocktail::Libplacebo ${CMAKE_DL_LIBS})
+mocktail_apply_compile_options(minimal_present_lifetime_test)
+gtest_discover_tests(minimal_present_lifetime_test)
+
 add_executable(haswell_resource_guards_test haswell_resource_guards_test.cc)
 target_include_directories(haswell_resource_guards_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(haswell_resource_guards_test PRIVATE GTest::gtest_main Vulkan::Headers Threads::Threads)

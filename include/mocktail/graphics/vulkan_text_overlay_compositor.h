@@ -20,6 +20,12 @@ class VulkanTextOverlayCompositor final {
   VulkanTextOverlayCompositor& operator=(const VulkanTextOverlayCompositor&) =
       delete;
 
+  // Register synchronization without importing libplacebo or drawing text.
+  bool RegisterPresentationDevice(
+      VkDevice device, std::uint32_t graphics_queue_family,
+      PFN_vkGetDeviceProcAddr get_device_proc_addr,
+      bool defer_plain_retirement = false);
+
   // enabled_features must match vkCreateDevice. Proc callbacks resolve host
   // functions directly, bypassing the Android adapter.
   bool RegisterDevice(VkInstance instance, VkPhysicalDevice physical_device,
@@ -31,7 +37,7 @@ class VulkanTextOverlayCompositor final {
                       const VkPhysicalDeviceFeatures2* enabled_features,
                       PFN_vkGetInstanceProcAddr get_instance_proc_addr,
                       PFN_vkGetDeviceProcAddr get_device_proc_addr);
-  void DestroyDevice(VkDevice device);
+  VkResult DestroyDevice(VkDevice device);
 
   bool RegisterQueue(VkDevice device, VkQueue queue, std::uint32_t queue_family,
                      std::uint32_t queue_index);
@@ -39,15 +45,23 @@ class VulkanTextOverlayCompositor final {
   bool RegisterSwapchain(VkDevice device, VkSwapchainKHR swapchain,
                          const VkSwapchainCreateInfoKHR& create_info,
                          const VkImage* images, std::uint32_t image_count);
-  void DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain);
+  VkResult DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain,
+                            std::function<void()> host_destroy = {},
+                            bool allow_defer = true);
+  void NoteAcquire(VkDevice device, VkSwapchainKHR swapchain, std::uint32_t index,
+                   VkSemaphore semaphore, VkFence fence);
+  void NoteAcquireFence(VkDevice device, VkFence fence, bool completed);
+  void NoteSemaphoreDestroyed(VkDevice device, VkSemaphore semaphore);
 
   // Adapter operations serialize only queues imported by libplacebo.
   VkResult QueueSubmit(VkQueue queue, std::uint32_t submit_count,
                        const VkSubmitInfo* submits, VkFence fence,
-                       PFN_vkQueueSubmit fallback);
+                       PFN_vkQueueSubmit fallback,
+                       VkFence guest_fence = VK_NULL_HANDLE);
   VkResult QueueSubmit2(VkQueue queue, std::uint32_t submit_count,
                         const VkSubmitInfo2* submits, VkFence fence,
-                        PFN_vkQueueSubmit2 fallback);
+                        PFN_vkQueueSubmit2 fallback,
+                        VkFence guest_fence = VK_NULL_HANDLE);
   VkResult QueueBindSparse(VkQueue queue, std::uint32_t bind_info_count,
                            const VkBindSparseInfo* bind_info, VkFence fence,
                            PFN_vkQueueBindSparse fallback);
