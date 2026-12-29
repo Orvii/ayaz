@@ -1265,6 +1265,12 @@ target_link_libraries(vulkan_object_reuse_test PRIVATE GTest::gtest_main
   Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_object_reuse_test)
 
+add_executable(haswell_resource_guards_test haswell_resource_guards_test.cc)
+target_include_directories(haswell_resource_guards_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(haswell_resource_guards_test PRIVATE GTest::gtest_main Vulkan::Headers Threads::Threads)
+mocktail_apply_compile_options(haswell_resource_guards_test)
+gtest_discover_tests(haswell_resource_guards_test)
+
 add_executable(swapchain_retirement_test
   swapchain_retirement_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/swapchain_retirement.cc

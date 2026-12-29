@@ -64,6 +64,18 @@ bool Etc2BcTranscodeEnabled(const char* value);
 // driver, are skipped with it, matched by PCI ID.
 bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties);
 
+// Haswell needs fresh host devices and swapchains across guest recreation.
+// Independent of the GPU decoder override.
+bool VulkanHostObjectReuseSupported(const VkPhysicalDeviceProperties& properties);
+
+// CPU upload preparation uses the asynchronous path when supported by the
+// device timeline feature. Exact "0" disables it on every GPU.
+bool Etc2AsyncDecodeSupported(const char* value);
+
+// Same-surface Vulkan text compositing defaults on for every GPU.
+// "0" disables it for diagnostic isolation.
+bool VulkanTextOverlaySupported(const char* value);
+
 // Independent of the BC encoder policy: only Haswell defaults to CPU ETC2
 // decode (#28). "0" disables GPU decode everywhere; exact "1" explicitly
 // opts into the existing GPU decoder on Haswell for diagnostic use.
