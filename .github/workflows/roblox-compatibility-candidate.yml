@@ -1,0 +1,50 @@
+name: Roblox compatibility candidate
+
+on:
+  schedule:
+    - cron: '47 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: roblox-compatibility-candidate
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'Orvii/ayaz'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out Ayaz
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare a candidate for the newest Roblox build
+        id: prepare
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --only-binary=:all: capstone==5.0.9
+          status=0
+          "$RUNNER_TEMP/venv/bin/python3" scripts/prepare_compatibility_candidate.py \
+            --work-dir "$RUNNER_TEMP/roblox" \
+            --output "$RUNNER_TEMP/candidate/roblox_compatibility_candidate.json" \
+            2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status="${PIPESTATUS[0]}"
+          case "$status" in
+            0) echo "found=true" >>"$GITHUB_OUTPUT" ;;
+            3) ;;
+            *) exit "$status" ;;
+          esac
+      # Only the derived JSON is kept. The Roblox client is never uploaded.
+      - name: Keep the candidate profile
+        if: steps.prepare.outputs.found == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: roblox-compatibility-candidate
+          path: ${{ runner.temp }}/candidate/roblox_compatibility_candidate.json
+          if-no-files-found: error

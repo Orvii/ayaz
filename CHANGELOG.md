@@ -5,8 +5,16 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
+### Added
+
+- Maintainers can prepare a compatibility profile for a new `x86_64` Roblox build without waiting for
+  Nightcap. A daily workflow does the same. Profiles stay experimental and off until tested in a real game.
+
 ### Changed
 
+- The independent solver that checks Roblox addresses for maintainers finishes much sooner, with the same results.
+- Reject duplicate JSON keys in offline frame-trial manifests and traces.
+- Include the bounded host allocator regression suite in CI without requiring jemalloc.
 - Contributor and agent guidance is centralized, and every pull request must include a changelog entry.
 
 ### Added
@@ -22,6 +30,15 @@ Release notes on GitHub are taken from the matching section here.
   copy.
 - With a proxy on your own PC, the game now starts with the proxy already set, which stops a false
   "Roblox closed unexpectedly" message at launch.
+- Apply the libplacebo legacy Vulkan barrier fix so empty source and destination stage
+  masks use valid fallback stages when synchronization2 is unavailable.
+
+### Changed
+
+- Native and Nix builds use a pinned, privately built libplacebo v7.387.0; Flatpak builds
+  the same patched release in its application prefix. Align Vulkan-Headers at v1.4.372
+  and update native build instructions and Arch build and runtime requirements.
+- Exercise both direct and batched ETC2 decoder self-tests and reject corrupt batch output.
 
 ## [0.7.3] - 2026-12-24
 
