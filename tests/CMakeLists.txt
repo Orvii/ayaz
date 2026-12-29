@@ -1280,6 +1280,20 @@ target_link_libraries(native_atlas_layout_test PRIVATE GTest::gtest_main Vulkan:
 mocktail_apply_compile_options(native_atlas_layout_test)
 gtest_discover_tests(native_atlas_layout_test)
 
+add_executable(storage_image_write_features_test storage_image_write_features_test.cc)
+target_include_directories(storage_image_write_features_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(storage_image_write_features_test PRIVATE GTest::gtest_main Vulkan::Headers)
+mocktail_apply_compile_options(storage_image_write_features_test)
+gtest_discover_tests(storage_image_write_features_test)
+
+add_executable(roblox_storage_image_qualifier_test
+  roblox_storage_image_qualifier_test.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/roblox_storage_image_qualifier.cc)
+target_include_directories(roblox_storage_image_qualifier_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(roblox_storage_image_qualifier_test PRIVATE GTest::gtest_main Vulkan::Headers OpenSSL::Crypto)
+mocktail_apply_compile_options(roblox_storage_image_qualifier_test)
+gtest_discover_tests(roblox_storage_image_qualifier_test)
+
 add_executable(haswell_resource_guards_test haswell_resource_guards_test.cc)
 target_include_directories(haswell_resource_guards_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(haswell_resource_guards_test PRIVATE GTest::gtest_main Vulkan::Headers Threads::Threads)
