@@ -219,4 +219,84 @@ TEST(NativeAtlasLayout, Synchronization2AddsTransferVisibility) {
   EXPECT_TRUE(p->dstStageMask & VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT);
   EXPECT_TRUE(p->dstAccessMask & VK_ACCESS_2_TRANSFER_WRITE_BIT);
 }
+TEST(NativeAtlasLayout, FastHintsFollowRecordResetAndDeviceLifetime) {
+  NativeAtlasLayouts layouts;
+  EXPECT_FALSE(layouts.Enabled());
+  EXPECT_FALSE(layouts.HasCommands());
+  layouts.Enable(Device(), 0, Get);
+  EXPECT_TRUE(layouts.Enabled());
+  EXPECT_FALSE(layouts.HasCommands());
+  const auto other = reinterpret_cast<VkDevice>(uintptr_t{11});
+  const auto other_command = reinterpret_cast<VkCommandBuffer>(uintptr_t{12});
+  const auto other_image = reinterpret_cast<VkImage>(uintptr_t{13});
+  layouts.Enable(other, 0, Get);
+  layouts.Created(Device(), Image(), Atlas());
+  layouts.Created(other, other_image, Atlas());
+  auto first = Transition();
+  auto second = first;
+  second.image = other_image;
+  layouts.Record(Device(), Command(), 1, &first);
+  layouts.Record(other, other_command, 1, &second);
+  EXPECT_TRUE(layouts.HasCommands());
+  layouts.Reset(Command());
+  EXPECT_TRUE(layouts.HasCommands());
+  layouts.DestroyDevice(Device());
+  EXPECT_TRUE(layouts.Enabled());
+  EXPECT_TRUE(layouts.HasCommands());
+  VkSubmitInfo info{};
+  info.commandBufferCount = 1;
+  info.pCommandBuffers = &other_command;
+  initialized = 0;
+  EXPECT_EQ(layouts.Forward(other, 1, &info, [](const VkSubmitInfo *p) {
+    EXPECT_EQ(p->commandBufferCount, 2u);
+    return VK_SUCCESS;
+  }), VK_SUCCESS);
+  EXPECT_EQ(initialized, 1u);
+  layouts.Reset(other_command);
+  EXPECT_FALSE(layouts.HasCommands());
+  layouts.DestroyDevice(other);
+  EXPECT_FALSE(layouts.Enabled());
+}
+
+TEST(NativeAtlasLayout, PendingHintsSurviveUncertainLossOnAnotherDevice) {
+  NativeAtlasLayouts layouts;
+  const auto other = reinterpret_cast<VkDevice>(uintptr_t{11});
+  const auto other_image = reinterpret_cast<VkImage>(uintptr_t{13});
+  const auto other_command = reinterpret_cast<VkCommandBuffer>(uintptr_t{12});
+  layouts.Enable(Device(), 0, Get);
+  layouts.Enable(other, 0, Get);
+  layouts.Created(Device(), Image(), Atlas());
+  layouts.Created(other, other_image, Atlas());
+  auto first = Transition();
+  auto second = first;
+  second.image = other_image;
+  layouts.Record(Device(), Command(), 1, &first);
+  layouts.Record(other, other_command, 1, &second);
+  VkCommandBuffer command = Command();
+  VkSubmitInfo info{};
+  info.commandBufferCount = 1;
+  info.pCommandBuffers = &command;
+  initialized = 0;
+  EXPECT_EQ(layouts.Forward(Device(), 1, &info, [](const VkSubmitInfo *) {
+    return VK_ERROR_DEVICE_LOST;
+  }), VK_ERROR_DEVICE_LOST);
+  layouts.DestroyDevice(Device());
+  info.pCommandBuffers = &other_command;
+  EXPECT_EQ(layouts.Forward(other, 1, &info, [](const VkSubmitInfo *p) {
+    EXPECT_EQ(p->commandBufferCount, 2u);
+    return VK_SUCCESS;
+  }), VK_SUCCESS);
+  EXPECT_EQ(initialized, 2u);
+  // An empty pending set must become active again on a later valid image.
+  layouts.Destroyed(other, other_image);
+  layouts.Created(other, other_image, Atlas());
+  layouts.Reset(other_command);
+  layouts.Record(other, other_command, 1, &second);
+  EXPECT_EQ(layouts.Forward(other, 1, &info, [](const VkSubmitInfo *p) {
+    EXPECT_EQ(p->commandBufferCount, 2u);
+    return VK_SUCCESS;
+  }), VK_SUCCESS);
+  EXPECT_EQ(initialized, 3u);
+  layouts.DestroyDevice(other);
+}
 } // namespace

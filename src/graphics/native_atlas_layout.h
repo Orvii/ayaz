@@ -1,5 +1,7 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
+#include <cstddef>
 #include <mutex>
 #include <type_traits>
 #include <unordered_map>
@@ -29,6 +31,7 @@ public:
       return;
     std::lock_guard<std::mutex> lock(mutex_);
     devices_.try_emplace(device, entry);
+    enabled_.store(true, std::memory_order_release);
   }
   static bool Candidate(const VkImageCreateInfo &i) {
     return !i.pNext && !i.flags && i.imageType == VK_IMAGE_TYPE_3D &&
@@ -45,37 +48,41 @@ public:
            i.initialLayout == VK_IMAGE_LAYOUT_UNDEFINED;
   }
   void Created(VkDevice device, VkImage image, const VkImageCreateInfo &info) {
-    if (!Candidate(info))
+    if (!Enabled() || !Candidate(info))
       return;
     std::lock_guard<std::mutex> lock(mutex_);
     auto d = devices_.find(device);
     if (d == devices_.end() || d->second.created == 16)
       return;
-    if (d->second.fresh.emplace(image, ++generation_).second)
+    if (d->second.fresh.emplace(image, ++generation_).second) {
       ++d->second.created;
+      pending_.fetch_add(1, std::memory_order_release);
+    }
   }
   void Destroyed(VkDevice device, VkImage image) {
+    if (!Enabled()) return;
     std::lock_guard<std::mutex> lock(mutex_);
     auto d = devices_.find(device);
-    if (d != devices_.end())
-      d->second.fresh.erase(image);
+    if (d != devices_.end() && d->second.fresh.erase(image))
+      pending_.fetch_sub(1, std::memory_order_release);
   }
-  bool HasCommands() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return !commands_.empty();
+  // The hints only reject empty work. All real map access remains locked.
+  bool HasCommands() const {
+    return has_commands_.load(std::memory_order_acquire);
   }
-  bool Enabled() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return !devices_.empty();
+  bool Enabled() const {
+    return enabled_.load(std::memory_order_acquire);
   }
   void Reset(VkCommandBuffer command) {
+    if (!HasCommands()) return;
     std::lock_guard<std::mutex> lock(mutex_);
     commands_.erase(command);
+    has_commands_.store(!commands_.empty(), std::memory_order_release);
   }
   template <class Barrier>
   void Record(VkDevice device, VkCommandBuffer command, uint32_t count,
               const Barrier *barriers, bool may_repair = true) {
-    if (!barriers)
+    if (!pending_.load(std::memory_order_acquire) || !barriers || !count)
       return;
     std::lock_guard<std::mutex> lock(mutex_);
     auto d = devices_.find(device);
@@ -102,7 +109,7 @@ public:
   }
   void Execute(VkDevice device, VkCommandBuffer primary, uint32_t count,
                const VkCommandBuffer *secondary) {
-    if (!secondary)
+    if (!pending_.load(std::memory_order_acquire) || !secondary || !count)
       return;
     std::lock_guard<std::mutex> lock(mutex_);
     for (uint32_t n = 0; n < count; ++n) {
@@ -120,7 +127,7 @@ public:
                       const VkImageMemoryBarrier *barriers,
                       VkPipelineStageFlags *src, VkPipelineStageFlags *dst,
                       std::vector<VkImageMemoryBarrier> *output) {
-    if (!barriers || !src || !dst || !output)
+    if (!Enabled() || !barriers || !count || !src || !dst || !output)
       return barriers;
     std::lock_guard<std::mutex> lock(mutex_);
     auto d = devices_.find(device);
@@ -149,7 +156,7 @@ public:
   RepairBarrierScopes2(VkDevice device, uint32_t count,
                        const VkImageMemoryBarrier2 *barriers,
                        std::vector<VkImageMemoryBarrier2> *output) {
-    if (!barriers || !output)
+    if (!Enabled() || !barriers || !count || !output)
       return barriers;
     std::lock_guard<std::mutex> lock(mutex_);
     auto d = devices_.find(device);
@@ -184,7 +191,7 @@ public:
   template <class Info, class Host>
   VkResult Forward(VkDevice device, uint32_t count, const Info *infos,
                    Host &&host) {
-    if (!infos || !count)
+    if (!pending_.load(std::memory_order_acquire) || !infos || !count)
       return host(infos);
     std::unique_lock<std::mutex> lock(mutex_);
     auto d = devices_.find(device);
@@ -246,23 +253,29 @@ public:
       if (result == VK_SUCCESS) {
         for (const auto &use : seen) {
           auto fresh = d->second.fresh.find(use.image);
-          if (fresh != d->second.fresh.end() && fresh->second == use.generation)
+          if (fresh != d->second.fresh.end() && fresh->second == use.generation) {
             d->second.fresh.erase(fresh);
+            pending_.fetch_sub(1, std::memory_order_release);
+          }
         }
       } else if (result == VK_ERROR_OUT_OF_HOST_MEMORY ||
                  result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
         Free(device, d->second, allocated);
-      } else
-        d->second.fresh
-            .clear(); // Execution uncertain: retain preludes, never retry.
+      } else {
+        // Execution uncertain: retain preludes, never retry.
+        pending_.fetch_sub(d->second.fresh.size(), std::memory_order_release);
+        d->second.fresh.clear();
+      }
     }
     return result;
   }
   void DestroyDevice(VkDevice device) {
+    if (!Enabled()) return;
     std::lock_guard<std::mutex> lock(mutex_);
     auto d = devices_.find(device);
     if (d == devices_.end())
       return;
+    pending_.fetch_sub(d->second.fresh.size(), std::memory_order_release);
     if (d->second.pool)
       d->second.destroy_pool(device, d->second.pool, nullptr);
     devices_.erase(d);
@@ -272,6 +285,8 @@ public:
       else
         ++c;
     }
+    enabled_.store(!devices_.empty(), std::memory_order_release);
+    has_commands_.store(!commands_.empty(), std::memory_order_release);
   }
 
 private:
@@ -317,8 +332,10 @@ private:
   }
   void Add(VkCommandBuffer cb, VkDevice device, const Use &use) {
     auto &c = commands_.try_emplace(cb, Recording{device, {}}).first->second;
-    if (c.device == device && !Contains(c.uses, use))
+    if (c.device == device && !Contains(c.uses, use)) {
       c.uses.push_back(use);
+      has_commands_.store(true, std::memory_order_release);
+    }
   }
   static bool Supported(const VkSubmitInfo &i) {
     for (auto *p = static_cast<const VkBaseInStructure *>(i.pNext); p;
@@ -405,6 +422,9 @@ private:
     return result;
   }
   std::mutex mutex_;
+  std::atomic<bool> enabled_{false};
+  std::atomic<bool> has_commands_{false};
+  std::atomic<std::size_t> pending_{0};
   uint64_t generation_ = 0;
   std::unordered_map<VkDevice, Device> devices_;
   std::unordered_map<VkCommandBuffer, Recording> commands_;
