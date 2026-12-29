@@ -20,6 +20,16 @@ The independent **Texture quality preset** uses the selected profile's defaults 
 
 The old `nightcap-perf` launcher and its commands are gone. [native-launcher-migration.md](native-launcher-migration.md) lists what was ported and what was not.
 
+## Desktop Haswell: comparing HASVK drivers
+
+Use the same Ayaz binary, game build, scene, display session and frame cap for both runs. Select CPU ETC2 decode, synchronous preparation and 1x textures; leave GPU ETC2 decode, GPU BC transcode, Vulkan text overlay and device/swapchain reuse off. Request Mailbox and record the **applied** mode: a guest request alone does not establish what the surface used. Keep GPU completion fences and the Vulkan watchdog enabled. This is a test profile, not a new settings preset.
+
+On a single desktop i915 Haswell direct-Vulkan launch, synchronous CPU ETC2 preparation is forced even if an inherited environment sets `MOCKTAIL_ETC2_ASYNC_DECODE=1`. GPU ETC2 decode defaults to off; exact `MOCKTAIL_ETC2_GPU_DECODE=1` remains a diagnostic opt-in. The settings menu omits FIFO; Default and saved FIFO prefer Mailbox. Immediate is used only if supported, otherwise use the other supported non-FIFO mode. Do not override the actual WSI support list or silently retry FIFO. Other GPU configurations and effective VR retain their existing policies.
+
+The Vulkan progress watchdog runs independently of the SDL event pump. Its bounded restart path is recovery, not a first-hang fix. The [ORV-6 investigation](https://linear.app/orvii/issue/ORV-6) records previous physical tests and distinguishes the successful CPU/Mailbox trials from later hangs. A rebuilt and passing synthetic adapter suite does not establish gameplay stability.
+
+Alternate the two driver versions. Repeat scene loading, the same movement sequence and the same window transitions. Record texture corruption, the first GPU hang, and the outcome of recovery separately. A clean exit on one run does not establish a driver regression; a successful restart after device loss does not mean the first hang was prevented.
+
 ## Evidence
 
 1. For steady-state A/B runs keep the game build, scene, camera, graphics quality, FPS limit and background load constant. Warm up first. Alternate baseline and candidate for at least three pairs. Compare median results for average FPS, slowest 1% FPS and P99 frame time. Separately measure a traversal that loads new content. Do not mix image-quality changes with equal-quality comparisons.

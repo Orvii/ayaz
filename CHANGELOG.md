@@ -12,6 +12,7 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Changed
 
+- The host performance guide now explains how to compare two HASVK drivers on desktop Haswell with the same Mailbox, CPU decode and 1x texture profile. It records texture corruption, the first GPU hang and recovery as separate outcomes so a successful restart is not mistaken for a stability fix.
 - The independent solver that checks Roblox addresses for maintainers finishes much sooner, with the same results.
 - Reject duplicate JSON keys in offline frame-trial manifests and traces.
 - Include the bounded host allocator regression suite in CI without requiring jemalloc.
@@ -19,6 +20,10 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Fixed
 
+- Haswell ETC2 uploads now keep guest mappings and staging slices alive until the GPU has finished reading them. Completed fences retire those slices, partial mip writes are ordered with the required transfer visibility, and checked upload spans reject overflow instead of creating an invalid copy. These are Vulkan resource-lifetime and synchronization fixes; they are not presented as proof that the first GPU hang is prevented.
+- Desktop Haswell Vulkan now uses the conservative launch path: synchronous CPU ETC2 preparation, no GPU BC transcode, no Vulkan text overlay, disabled device/swapchain reuse, and Mailbox by default. FIFO is excluded on desktop Haswell; an unsupported Immediate request uses a supported non-FIFO mode, and the adapter fails rather than silently falling back to FIFO. Guest chat text and the caret remain available through the fallback path, while VR and non-Haswell launches retain their existing policy.
+- Native 3D atlas initialization and transfer barriers are scoped to the actual image and mip ranges, and write-only Haswell storage-image compatibility is qualified by the real device identity and feature chain rather than by a broad driver/version assumption.
+- Presentation handoff now keeps acquire and present semaphores until completion evidence exists, and deferred swapchain destruction does not release linked resources merely because a private submit or device-idle call returned. The adapter forwards actual acquire results and guest fence generations into this tracking; reset and destruction invalidate old associations instead of proving completion. The independent Vulkan progress watchdog keeps polling when the SDL event pump is blocked; the bounded device-loss/restart path remains separate from these first-hang prevention measures.
 - The game no longer freezes for about 1.7 seconds, 45 seconds after launch, in some sessions.
 - The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
   `-- ms`, and the real one comes back with the connection.
