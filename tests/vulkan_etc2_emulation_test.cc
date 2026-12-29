@@ -1222,6 +1222,44 @@ TEST(VulkanEtc2EmulationTest, HaswellUpscaleUsesLiveHeadroom) {
   EXPECT_EQ(g_created_extent.width, 32u);
 }
 
+TEST(VulkanEtc2EmulationTest, HaswellRefreshesUpscaleHeadroomAfterHostMemoryFree) {
+  const VkDevice device = FakeHandle<VkDevice>(0x93);
+  ASSERT_EQ(setenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE", "4", 1), 0);
+  VulkanEtc2Emulation emulation;
+  ASSERT_EQ(unsetenv("MOCKTAIL_SMALL_TEXTURE_UPSCALE"), 0);
+  auto memory = CoherentMemory();
+  memory.memoryHeapCount = 1;
+  memory.memoryHeaps[0].size = VkDeviceSize{512} << 20;
+  memory.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+  emulation.RegisterDevice(device, FakeHandle<VkPhysicalDevice>(0x29), true,
+      memory, FakeGetDeviceProcAddr, false, false, false, false, false, true);
+  VkDeviceSize free_bytes = VkDeviceSize{96} << 20;
+  unsigned queries = 0;
+  emulation.SetMemoryBudgetQuery(device,
+      [&](VkPhysicalDeviceMemoryBudgetPropertiesEXT* budget) {
+        ++queries;
+        budget->heapBudget[0] = VkDeviceSize{512} << 20;
+        budget->heapUsage[0] = budget->heapBudget[0] - free_bytes;
+        return true;
+      });
+  const auto first = CreateEtc2Image(emulation, device, 32, 1);
+  EXPECT_EQ(g_created_extent.width, 32u);
+  emulation.DestroyImage(device, first, nullptr);
+  CreateEtc2Image(emulation, device, 32, 1);
+  EXPECT_EQ(g_created_extent.width, 32u);
+  EXPECT_EQ(queries, 1u);
+  // Image destruction does not itself free the guest-owned backing memory.
+  const auto allocation = FakeHandle<VkDeviceMemory>(0x949);
+  VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  info.allocationSize = VkDeviceSize{128} << 20;
+  emulation.TrackAllocation(device, &info, allocation);
+  free_bytes = VkDeviceSize{224} << 20;
+  emulation.FreeMemory(device, allocation, nullptr);
+  CreateEtc2Image(emulation, device, 32, 1);
+  EXPECT_EQ(g_created_extent.width, 128u);
+  EXPECT_EQ(queries, 2u);
+}
+
 // Upscaled textures take at most an eighth of video memory, 128 KiB on a
 // 1 MiB card. A 32 px texture costs 84 KiB at 4x and 20 KiB at 2x, so past
 // the budget the next ones step down to 2x, then 1x, and destroying one

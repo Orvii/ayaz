@@ -42,6 +42,9 @@ struct FakeDriver {
   unsigned fence_creates = 0;
   unsigned fence_destroys = 0;
   bool destroyed_pending_fence = false;
+  unsigned staging_frees = 0;
+  unsigned staging_destroys = 0;
+  bool destroyed_pending_staging = false;
 
   // A CPU-write detector, not an implementation of GPU memory protection.
   // The fake GPU retains the recorded staging slice until Complete().
@@ -92,10 +95,20 @@ VKAPI_ATTR VkResult VKAPI_CALL Map(VkDevice, VkDeviceMemory memory,
   return VK_SUCCESS;
 }
 VKAPI_ATTR void VKAPI_CALL Unmap(VkDevice, VkDeviceMemory) {}
-VKAPI_ATTR void VKAPI_CALL Free(VkDevice, VkDeviceMemory,
-    const VkAllocationCallbacks*) {}
-VKAPI_ATTR void VKAPI_CALL DestroyBuffer(VkDevice, VkBuffer,
-    const VkAllocationCallbacks*) {}
+VKAPI_ATTR void VKAPI_CALL Free(VkDevice, VkDeviceMemory memory,
+    const VkAllocationCallbacks*) {
+  if (memory == kStagingMemory) {
+    ++driver->staging_frees;
+    driver->destroyed_pending_staging |= driver->gpu_read_pending;
+  }
+}
+VKAPI_ATTR void VKAPI_CALL DestroyBuffer(VkDevice, VkBuffer buffer,
+    const VkAllocationCallbacks*) {
+  if (buffer == kStaging) {
+    ++driver->staging_destroys;
+    driver->destroyed_pending_staging |= driver->gpu_read_pending;
+  }
+}
 VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice, VkImage,
     const VkAllocationCallbacks*) {}
 VKAPI_ATTR void VKAPI_CALL Copy(VkCommandBuffer command, VkBuffer buffer,
@@ -443,6 +456,72 @@ TEST(Etc2PendingStagingTest, CompletedReadStillOwnsRecordedSliceUntilRelease) {
 
 TEST(Etc2PendingStagingTest, ReleasedPendingSliceReclaimedOnlyOnCompletion) {
   VerifyOwnership(true);
+}
+
+TEST(Etc2PendingStagingTest, HaswellFreesEmptyBlockImmediatelyAfterBothOwnersRelease) {
+  for (bool retire_first : {false, true}) {
+    SCOPED_TRACE(retire_first);
+    FakeDriver fake;
+    std::array<unsigned char, 4096> page{};
+    fake.staging = page.data();
+    driver = &fake;
+    VulkanEtc2Emulation emulation(4096, kEtc2StagingIdleNs, true);
+    VkPhysicalDeviceMemoryProperties properties{};
+    properties.memoryTypeCount = 1;
+    properties.memoryTypes[0].propertyFlags =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    emulation.RegisterDevice(kDevice, kPhysical, true, properties, Get,
+                             false, false, false, false, true, true);
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = fake.source.size();
+    emulation.TrackAllocation(kDevice, &allocation, kSourceMemory);
+    ASSERT_EQ(emulation.BindBufferMemory(kDevice, kSource, kSourceMemory, 0),
+              VK_SUCCESS);
+    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    image.imageType = VK_IMAGE_TYPE_2D;
+    image.format = VK_FORMAT_EAC_R11_UNORM_BLOCK;
+    image.extent = {4, 4, 1};
+    image.mipLevels = image.arrayLayers = 1;
+    image.samples = VK_SAMPLE_COUNT_1_BIT;
+    image.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    VkImage target = VK_NULL_HANDLE;
+    ASSERT_EQ(emulation.CreateImage(kDevice, &image, nullptr, &target), VK_SUCCESS);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {4, 4, 1};
+    emulation.CmdCopyBufferToImage(kDevice, kCommand, kSource, target,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    const auto prepared = emulation.PrepareSubmit(&kCommand, 1);
+    ASSERT_EQ(prepared.status, VK_SUCCESS);
+    ASSERT_EQ(prepared.staging_commands.size(), 1u);
+    VkFence host = VK_NULL_HANDLE;
+    ASSERT_EQ(emulation.CreateGpuReadFence(kDevice, kFence, &host), VK_SUCCESS);
+    fake.gpu_read_pending = true;
+    emulation.NoteGpuReadSubmission(kDevice, prepared.staging_commands,
+                                    kFence, host, VK_SUCCESS);
+    if (retire_first) {
+      emulation.ReleaseCommandBuffer(kCommand);
+    } else {
+      fake.gpu_read_pending = false;
+      emulation.CompleteGpuReadFence(kDevice, kFence);
+    }
+    EXPECT_EQ(fake.staging_frees, 0u);
+    EXPECT_EQ(fake.staging_destroys, 0u);
+    if (retire_first) {
+      fake.gpu_read_pending = false;
+      emulation.CompleteGpuReadFence(kDevice, kFence);
+    } else {
+      emulation.ReleaseCommandBuffer(kCommand);
+    }
+    // No subsequent submit, sleep, or worker drain is required.
+    EXPECT_EQ(fake.staging_frees, 1u);
+    EXPECT_EQ(fake.staging_destroys, 1u);
+    EXPECT_FALSE(fake.destroyed_pending_staging);
+    emulation.DestroyDevice(kDevice);
+    EXPECT_EQ(fake.staging_frees, 1u);
+    driver = nullptr;
+  }
 }
 
 }  // namespace

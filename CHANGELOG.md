@@ -12,6 +12,7 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Changed
 
+- Desktop Haswell releases fully empty ETC2 staging blocks inline after both recorded command ownership and GPU reads end. Actual backing-memory frees invalidate the cached free-memory estimate for the next upscale decision; destroying an image alone does not credit driver memory.
 - Desktop Haswell uses adaptive automatic ETC2 enlargement: 4x while the first half of a conservative budget fits, 2x within the remaining budget, and 1x when neither fits. Limit the budget to one sixteenth of the reported local heap or 64 MiB, whichever is smaller, with a 32 MiB fallback for unknown heap size. Existing texture images retain their original sizes.
 - Remove asynchronous CPU ETC2 upload preparation on all Vulkan devices. CPU gathering, decoding and emission now finish before submission; the emulation no longer creates or signals a CPU decode timeline. Parallel CPU workers, GPU decoding where enabled, guest timeline support and GPU-completion staging guards remain. This simplifies synchronization; it is not a proven GPU-hang fix and may affect frame time.
 - The host performance guide now explains how to compare two HASVK drivers on desktop Haswell with the same Mailbox, CPU decode and 1x texture profile. It records texture corruption, the first GPU hang and recovery as separate outcomes so a successful restart is not mistaken for a stability fix.

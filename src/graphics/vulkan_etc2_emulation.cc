@@ -520,6 +520,7 @@ struct StagingBlock {
   }
   bool device_local = false;
   bool compact_cache = false;
+  bool release_when_empty = false;
   Etc2GpuBinding binding;
 };
 
@@ -1453,6 +1454,7 @@ struct VulkanEtc2Emulation::State {
   VkDeviceSize video_free = 0;
   VkDeviceSize reserved_since_free = 0;
   std::uint64_t video_free_ns = 0;
+  bool video_free_query_active = false;
   unsigned stepped_down_logged = 0;
   // Top level counts of upscaled images, read by every barrier the
   // application records, so it has a lock of its own. `top_images` lets a
@@ -1994,19 +1996,29 @@ struct VulkanEtc2Emulation::State {
            budget + "; " + FormatBytes(kept) + " of blocks kept on the CPU\n";
   }
 
+  // The next enlargement decision should see real freed backing memory,
+  // not a guessed credit for destroying a guest-owned image object.
+  void InvalidateVideoFreeAfterRelease(VkDevice device) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (budget_device == device) video_free_ns = 0;
+  }
+
   void RefreshVideoFree() {
     VulkanEtc2Emulation::MemoryBudgetQuery query;
     std::uint32_t heap = VK_MAX_MEMORY_HEAPS;
+    VkDevice queried_device = VK_NULL_HANDLE;
     VkDeviceSize reserved_before = 0;
     const std::uint64_t now = TraceClockNanos();
     {
       std::lock_guard<std::mutex> lock(mutex);
-      if (!budget_query || video_memory_overridden ||
+      if (!budget_query || video_memory_overridden || video_free_query_active ||
           (video_free_ns != 0 && now - video_free_ns < kVideoFreeRefreshNs)) {
         return;
       }
       video_free_ns = now;
+      video_free_query_active = true;
       query = budget_query;
+      queried_device = budget_device;
       heap = video_heap;
       reserved_before = reserved_since_free;
     }
@@ -2015,6 +2027,8 @@ struct VulkanEtc2Emulation::State {
     const bool known = heap < VK_MAX_MEMORY_HEAPS && query(&budget) &&
                        budget.heapBudget[heap] != 0;
     std::lock_guard<std::mutex> lock(mutex);
+    video_free_query_active = false;
+    if (queried_device != budget_device) return;
     video_free_known = known;
     video_free = known && budget.heapBudget[heap] > budget.heapUsage[heap]
                      ? budget.heapBudget[heap] - budget.heapUsage[heap]
@@ -2670,6 +2684,8 @@ struct VulkanEtc2Emulation::State {
       }
     }
     block->compact_cache = dev.track_gpu_reads;
+    block->release_when_empty =
+        dev.haswell_adaptive_upscale && dev.track_gpu_reads;
     block->head = aligned;
     block->live = 1;
     *staging = {block.get(), 0, aligned};
@@ -2875,9 +2891,10 @@ struct VulkanEtc2Emulation::State {
     TrimIdleStaging(now);
   }
 
-  // Compact devices queue all excess empty blocks immediately. Other devices
-  // retain the existing delayed, one-block-per-call trimming policy.
+  // Haswell returns every safe empty block inline. Other compact devices
+  // queue excess empty blocks; ordinary devices retain delayed trimming.
   void TrimIdleStaging(std::uint64_t now) {
+    std::vector<std::unique_ptr<StagingBlock>> immediate;
     std::vector<std::unique_ptr<StagingBlock>> doomed;
     bool normal_trimmed = false;
     {
@@ -2892,6 +2909,11 @@ struct VulkanEtc2Emulation::State {
         StagingBlock& block = **it;
         if (block.live != 0) {
           ++it;
+          continue;
+        }
+        if (block.release_when_empty) {
+          immediate.push_back(std::move(*it));
+          it = staging_blocks.erase(it);
           continue;
         }
         auto& kept = block.compact_cache ? compact_idle_bytes : idle_bytes;
@@ -2913,6 +2935,14 @@ struct VulkanEtc2Emulation::State {
         ++it;
       }
       staging_trim_due.store(waiting, std::memory_order_release);
+    }
+    for (const auto& block : immediate) {
+      TraceScope trace_scope(ActiveProfileTrace(), "etc2 staging destroy",
+                             "texture");
+      if (const HostDevice* dev = Find(block->device); dev != nullptr) {
+        DestroyStagingBlock(*dev, *block);
+        InvalidateVideoFreeAfterRelease(block->device);
+      }
     }
     if (doomed.empty()) {
       return;
@@ -5379,6 +5409,9 @@ void VulkanEtc2Emulation::FreeMemory(VkDevice device, VkDeviceMemory memory,
     state_->allocation_flags.erase(memory);
   }
   dev->free_memory(device, memory, allocator);
+  if (dev->haswell_adaptive_upscale && memory != VK_NULL_HANDLE) {
+    state_->InvalidateVideoFreeAfterRelease(device);
+  }
 }
 
 void VulkanEtc2Emulation::DestroyBuffer(VkDevice device, VkBuffer buffer,
