@@ -17,11 +17,19 @@ Release notes on GitHub are taken from the matching section here.
 - Include the bounded host allocator regression suite in CI without requiring jemalloc.
 - Contributor and agent guidance is centralized, and every pull request must include a changelog entry.
 
+### Added
+
+- The tray menu can show the server location, and its items are regrouped and renamed.
+
 ### Fixed
 
 - The game no longer freezes for about 1.7 seconds, 45 seconds after launch, in some sessions.
 - The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
   `-- ms`, and the real one comes back with the connection.
+- A stuck download of Roblox's settings is dropped after 25 seconds, and the game starts with the last saved
+  copy.
+- With a proxy on your own PC, the game now starts with the proxy already set, which stops a false
+  "Roblox closed unexpectedly" message at launch.
 - Apply the libplacebo legacy Vulkan barrier fix so empty source and destination stage
   masks use valid fallback stages when synchronization2 is unavailable.
 
