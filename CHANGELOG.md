@@ -5,6 +5,10 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
+### Performance
+
+- Reduced JNI Allocations
+
 ### Build
 
 - Builds now uses ThinLTO

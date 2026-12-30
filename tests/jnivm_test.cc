@@ -1705,6 +1705,25 @@ TEST_F(JniVmTest, JniStringsPreserveUtf16SurrogatePairsAndModifiedUtf8) {
             std::vector<jchar>(unicode, unicode + 3));
 }
 
+TEST_F(JniVmTest, SharedUtf8StoragePreservesBothConstructionPaths) {
+  JNIEnv *env = vm_->GetJNIEnv();
+  const std::string text = "menu/graphics/texture-\xc3\xa9-\xe2\x98\x83";
+  const jstring original = env->NewStringUTF(text.c_str());
+  ASSERT_NE(original, nullptr);
+  const jchar *wide = env->GetStringChars(original, nullptr);
+  ASSERT_NE(wide, nullptr);
+  const jstring copy = env->NewString(wide, env->GetStringLength(original));
+  env->ReleaseStringChars(original, wide);
+  ASSERT_NE(copy, nullptr);
+  env->DeleteLocalRef(original);
+  const char *bytes = env->GetStringUTFChars(copy, nullptr);
+  ASSERT_NE(bytes, nullptr);
+  EXPECT_EQ(env->GetStringUTFLength(copy), static_cast<jsize>(text.size()));
+  EXPECT_EQ(text, bytes);
+  env->ReleaseStringUTFChars(copy, bytes);
+  env->DeleteLocalRef(copy);
+}
+
 TEST_F(JniVmTest, NewStringUtfAcceptsUnicodeAndUsesJniModifiedUtf8) {
   JNIEnv *env = vm_->GetJNIEnv();
   const char standard_utf8[] = "\xf0\x9f\x99\x82\xc3\xa9";
