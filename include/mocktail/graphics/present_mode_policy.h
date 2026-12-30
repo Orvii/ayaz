@@ -18,10 +18,12 @@ std::optional<VkPresentModeKHR> ExplicitPresentMode(PresentModePolicy policy);
 int ResolveSwapInterval(PresentModePolicy policy, int requested);
 
 PresentModePolicy CachedPresentModePolicy();
+bool HaswellFifoDisabled();
 
 std::vector<VkPresentModeKHR>
 FilterPresentModes(PresentModePolicy policy,
-                   const std::vector<VkPresentModeKHR> &host_modes);
+                   const std::vector<VkPresentModeKHR> &host_modes,
+                   bool disable_fifo = false);
 const char *PresentModePolicyName(PresentModePolicy policy);
 const char *PresentModeKhrName(VkPresentModeKHR mode);
 

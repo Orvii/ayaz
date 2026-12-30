@@ -18,24 +18,49 @@ std::string_view EnvironmentOr(const char *name, const char *fallback) {
 
 } // namespace
 
+bool HaswellFifoDisabled() {
+  const auto vr = EnvironmentOr("MOCKTAIL_VR_ENABLED", "0");
+  return vr != "1" && vr != "true" && vr != "on" &&
+         EnvironmentOr("MOCKTAIL_VULKAN_HASWELL_NO_FIFO", "0") == "1";
+}
+
 PresentModePolicy CachedPresentModePolicy() {
   static const PresentModePolicy policy = [] {
     // main() clears MOCKTAIL_VR_ENABLED when VR cannot start for this build,
     // so the VR limit only applies while VR is actually active.
     const std::string_view vr = EnvironmentOr("MOCKTAIL_VR_ENABLED", "0");
     const bool vr_enabled = vr == "1" || vr == "true" || vr == "on";
+    const auto mode = EnvironmentOr("MOCKTAIL_PRESENT_MODE", "auto");
+    if (!vr_enabled && HaswellFifoDisabled()) {
+      return mode == "immediate" ? PresentModePolicy::kImmediate
+                                 : PresentModePolicy::kMailbox;
+    }
     return ResolvePresentModePolicy(
         EnvironmentOr("MOCKTAIL_VSYNC", "auto"),
         vr_enabled ? EnvironmentOr("MOCKTAIL_VR_FRAME_RATE_LIMIT", "unlimited")
                    : EnvironmentOr("MOCKTAIL_FRAME_RATE_LIMIT", "-1"),
-        EnvironmentOr("MOCKTAIL_PRESENT_MODE", "auto"));
+        mode);
   }();
   return policy;
 }
 
 std::vector<VkPresentModeKHR>
 FilterPresentModes(PresentModePolicy policy,
-                   const std::vector<VkPresentModeKHR> &host_modes) {
+                   const std::vector<VkPresentModeKHR> &host_modes,
+                   bool disable_fifo) {
+  if (disable_fifo) {
+    const bool immediate = policy == PresentModePolicy::kImmediate ||
+                           policy == PresentModePolicy::kUnthrottled;
+    const VkPresentModeKHR preferred = immediate ? VK_PRESENT_MODE_IMMEDIATE_KHR
+                                                : VK_PRESENT_MODE_MAILBOX_KHR;
+    const VkPresentModeKHR alternative = immediate ? VK_PRESENT_MODE_MAILBOX_KHR
+                                                  : VK_PRESENT_MODE_IMMEDIATE_KHR;
+    for (VkPresentModeKHR mode : {preferred, alternative}) {
+      if (std::find(host_modes.begin(), host_modes.end(), mode) != host_modes.end())
+        return {mode};
+    }
+    return {};  // Never fabricate support or silently fall back to FIFO.
+  }
   if (policy == PresentModePolicy::kHostDefault || host_modes.empty()) {
     return host_modes;
   }

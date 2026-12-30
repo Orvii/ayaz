@@ -100,6 +100,7 @@ add_library(stub_vulkan SHARED
   ${CMAKE_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
   ${CMAKE_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${CMAKE_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc
+  ${CMAKE_SOURCE_DIR}/src/graphics/roblox_storage_image_qualifier.cc
   ${CMAKE_SOURCE_DIR}/src/graphics/vulkan_driver_pin.cc
   ${CMAKE_SOURCE_DIR}/src/graphics/etc2_decoder.cc
   ${CMAKE_SOURCE_DIR}/src/graphics/etc2_gpu_decoder.cc
@@ -116,6 +117,7 @@ target_link_libraries(stub_vulkan PRIVATE
   Mocktail::SdlVulkanWsi
   Mocktail::Libplacebo
   PkgConfig::LIBPNG
+  OpenSSL::Crypto
   Threads::Threads
   dl
 )

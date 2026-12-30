@@ -2,6 +2,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -27,21 +28,14 @@ struct SubmitArrays;
 template <>
 struct SubmitArrays<VkSubmitInfo> {
   std::vector<VkCommandBuffer> commands;
-  std::vector<VkSemaphore> waits;
-  std::vector<VkPipelineStageFlags> stages;
-  std::vector<std::uint64_t> wait_values;
-  std::vector<std::uint64_t> signal_values;
-  VkTimelineSemaphoreSubmitInfo timeline{};
 };
 
 template <>
 struct SubmitArrays<VkSubmitInfo2> {
   std::vector<VkCommandBufferSubmitInfo> commands;
-  std::vector<VkSemaphoreSubmitInfo> waits;
 };
 
-// One owner per host call. Allocate only on the first rewrite and never grow
-// again: even the addresses of timeline structures in earlier slots must hold.
+// One owner per host call. Allocate only on the first GPU command rewrite.
 template <class Submit>
 struct SubmitScratch {
   std::vector<Submit> rewritten;
@@ -62,13 +56,7 @@ class SubmitScratchLease {
       bool oversized = scratch.rewritten.capacity() > 64 ||
                        scratch.arrays.capacity() > 64;
       for (const auto& data : scratch.arrays) {
-        oversized = oversized || data.commands.capacity() > 1024 ||
-                    data.waits.capacity() > 1024;
-        if constexpr (std::is_same_v<Submit, VkSubmitInfo>) {
-          oversized = oversized || data.stages.capacity() > 1024 ||
-                      data.wait_values.capacity() > 1024 ||
-                      data.signal_values.capacity() > 1024;
-        }
+        oversized = oversized || data.commands.capacity() > 1024;
       }
       if (oversized) scratch = {};
     }
@@ -124,40 +112,7 @@ inline void AddDecode(const VkSubmitInfo& original, VkSubmitInfo& target,
       target.pCommandBuffers = data.commands.data();
     }
   }
-  if (wait.semaphore == VK_NULL_HANDLE) return;
 
-  const auto count = original.waitSemaphoreCount;
-  data.waits.clear();
-  data.stages.clear();
-  data.waits.reserve(count + 1);
-  data.stages.reserve(count + 1);
-  if (count != 0) {
-    data.waits.assign(original.pWaitSemaphores,
-                      original.pWaitSemaphores + count);
-    data.stages.assign(original.pWaitDstStageMask,
-                       original.pWaitDstStageMask + count);
-  }
-  data.waits.push_back(wait.semaphore);
-  // The earliest consumer of the decoded staging bytes is a transfer.
-  data.stages.push_back(VK_PIPELINE_STAGE_TRANSFER_BIT);
-  data.wait_values.assign(data.waits.size(), 0);
-  data.wait_values.back() = wait.value;
-  auto& timeline = data.timeline;
-  timeline = {};
-  timeline.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-  timeline.pNext = original.pNext;
-  timeline.waitSemaphoreValueCount =
-      static_cast<std::uint32_t>(data.waits.size());
-  timeline.pWaitSemaphoreValues = data.wait_values.data();
-  if (original.signalSemaphoreCount != 0) {
-    data.signal_values.assign(original.signalSemaphoreCount, 0);
-    timeline.signalSemaphoreValueCount = original.signalSemaphoreCount;
-    timeline.pSignalSemaphoreValues = data.signal_values.data();
-  }
-  target.pNext = &timeline;
-  target.waitSemaphoreCount = timeline.waitSemaphoreValueCount;
-  target.pWaitSemaphores = data.waits.data();
-  target.pWaitDstStageMask = data.stages.data();
 }
 
 inline void AddDecode(const VkSubmitInfo2& original, VkSubmitInfo2& target,
@@ -180,35 +135,15 @@ inline void AddDecode(const VkSubmitInfo2& original, VkSubmitInfo2& target,
         static_cast<std::uint32_t>(data.commands.size());
     target.pCommandBufferInfos = data.commands.data();
   }
-  if (wait.semaphore == VK_NULL_HANDLE) return;
-  const auto count = original.waitSemaphoreInfoCount;
-  data.waits.clear();
-  data.waits.reserve(count + 1);
-  if (count != 0) {
-    data.waits.assign(original.pWaitSemaphoreInfos,
-                      original.pWaitSemaphoreInfos + count);
-  }
-  VkSemaphoreSubmitInfo decoded{};
-  decoded.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-  decoded.semaphore = wait.semaphore;
-  decoded.value = wait.value;
-  decoded.stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-  data.waits.push_back(decoded);
-  target.waitSemaphoreInfoCount = static_cast<std::uint32_t>(data.waits.size());
-  target.pWaitSemaphoreInfos = data.waits.data();
+
 }
 
 template <class Emulation>
 Etc2SubmitWait DecodeWait(Emulation& etc2, VkQueue queue,
                           const VkSubmitInfo& submit) {
   if (submit.commandBufferCount == 0) return {};
-  // A wait cannot be appended without growing the extension's parallel arrays.
-  const bool fixed =
-      FindFeature(submit.pNext,
-                  VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) ||
-      FindFeature(submit.pNext, VK_STRUCTURE_TYPE_DEVICE_GROUP_SUBMIT_INFO);
   return etc2.PrepareSubmit(submit.pCommandBuffers, submit.commandBufferCount,
-                            !fixed, queue);
+                            false, queue);
 }
 
 template <class Emulation>
@@ -227,18 +162,55 @@ Etc2SubmitWait DecodeWait(Emulation& etc2, VkQueue queue,
   for (std::uint32_t i = 0; i < count; ++i) {
     handles[i] = submit.pCommandBufferInfos[i].commandBuffer;
   }
-  return etc2.PrepareSubmit(handles, count, true, queue);
+  return etc2.PrepareSubmit(handles, count, false, queue);
+}
+
+// Do not hold the staging transaction lock for unrelated queue work: it
+// may signal a dependency of an earlier tracked submission.
+template <class Submit>
+std::unique_lock<std::mutex> LockStagingSubmit(
+    VulkanEtc2Emulation& etc2, VkDevice device,
+    std::uint32_t count, const Submit* submits) {
+  if (!submits || !etc2.HasCommands()) return {};
+  for (std::uint32_t i = 0; i < count; ++i) {
+    if constexpr (std::is_same_v<Submit, VkSubmitInfo>) {
+      if (etc2.HasTrackedGpuReadCommands(device, submits[i].pCommandBuffers,
+                                         submits[i].commandBufferCount))
+        return etc2.LockGpuReadSubmissions(device);
+    } else {
+      for (std::uint32_t j = 0; j < submits[i].commandBufferInfoCount; ++j)
+        if (etc2.HasTrackedGpuReadCommands(
+                device, &submits[i].pCommandBufferInfos[j].commandBuffer, 1))
+          return etc2.LockGpuReadSubmissions(device);
+    }
+  }
+  return {};
 }
 
 template <class Emulation, class Submit, class GetScratch>
 const Submit* PrepareEtc2SubmitImpl(Emulation& etc2, VkQueue queue,
                                     std::uint32_t count, const Submit* submits,
-                                    GetScratch get_scratch) {
+                                    GetScratch get_scratch, bool /*legacy_allow_async*/,
+                                    VkResult* status,
+                                    std::uint64_t* source_read_ticket,
+                                    std::vector<VkCommandBuffer>* staging_commands) {
+  if (status) *status = VK_SUCCESS;
+  if (source_read_ticket) *source_read_ticket = 0;
+  if (staging_commands) staging_commands->clear();
   if (submits == nullptr || count == 0 || !etc2.HasCommands()) return submits;
   SubmitScratch<Submit>* scratch = nullptr;
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto wait = DecodeWait(etc2, queue, submits[i]);
-    if (wait.semaphore == VK_NULL_HANDLE && wait.decode_commands.empty())
+    if (staging_commands) {
+      for (auto command : wait.staging_commands)
+        if (std::find(staging_commands->begin(), staging_commands->end(), command) ==
+            staging_commands->end()) staging_commands->push_back(command);
+    }
+    if (wait.status != VK_SUCCESS) {
+      if (status) *status = wait.status;
+      return nullptr;
+    }
+    if (wait.decode_commands.empty())
       continue;
     if (!scratch) {
       // Ordinary submits never even access thread-local scratch storage.
@@ -254,18 +226,26 @@ const Submit* PrepareEtc2SubmitImpl(Emulation& etc2, VkQueue queue,
 template <class Emulation, class Submit>
 const Submit* PrepareEtc2Submit(Emulation& etc2, VkQueue queue,
                                 std::uint32_t count, const Submit* submits,
-                                SubmitScratch<Submit>& scratch) {
+                                SubmitScratch<Submit>& scratch,
+                                bool allow_async = false,
+                                VkResult* status = nullptr,
+                                std::uint64_t* source_read_ticket = nullptr,
+                                std::vector<VkCommandBuffer>* staging_commands = nullptr) {
   scratch.rewritten.clear();
   return PrepareEtc2SubmitImpl(etc2, queue, count, submits,
-                              [&]() -> auto& { return scratch; });
+                              [&]() -> auto& { return scratch; }, allow_async, status, source_read_ticket, staging_commands);
 }
 
 template <class Emulation, class Submit>
 const Submit* PrepareEtc2Submit(Emulation& etc2, VkQueue queue,
                                 std::uint32_t count, const Submit* submits,
-                                SubmitScratchLease<Submit>& scratch) {
+                                SubmitScratchLease<Submit>& scratch,
+                                bool allow_async = false,
+                                VkResult* status = nullptr,
+                                std::uint64_t* source_read_ticket = nullptr,
+                                std::vector<VkCommandBuffer>* staging_commands = nullptr) {
   return PrepareEtc2SubmitImpl(etc2, queue, count, submits,
-                              [&]() -> auto& { return scratch.Get(); });
+                              [&]() -> auto& { return scratch.Get(); }, allow_async, status, source_read_ticket, staging_commands);
 }
 
 }  // namespace mocktail::graphics::detail

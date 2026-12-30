@@ -798,10 +798,20 @@ target_link_libraries(engine_pump_rest_test PRIVATE
 )
 mocktail_apply_compile_options(engine_pump_rest_test)
 
-add_executable(supported_launch_policy_test supported_launch_policy_test.cc)
+add_executable(supported_launch_policy_test
+  supported_launch_policy_test.cc
+  haswell_no_fifo_test.cc
+  haswell_sync_cpu_decode_test.cc
+  roblox_text_render_fallback_test.cc
+)
 target_link_libraries(supported_launch_policy_test PRIVATE
   Mocktail::Runtime
+  Mocktail::SettingsModel
   GTest::gtest_main
+  Vulkan::Headers
+)
+target_sources(supported_launch_policy_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src/graphics/present_mode_policy.cc
 )
 # A driver whose dependency sits outside every linker search path, like a
 # host libvulkan_radeon.so needing Gentoo's /usr/lib/llvm/<N>/lib64 under
@@ -1158,7 +1168,15 @@ mocktail_apply_compile_options(host_surface_commit_gate_test)
 
 add_executable(vulkan_present_progress_gate_test
   vulkan_present_progress_gate_test.cc
+  vulkan_progress_watchdog_thread_test.cc
 )
+add_executable(vulkan_hang_restart_test vulkan_hang_restart_test.cc)
+target_link_libraries(vulkan_hang_restart_test PRIVATE
+  Mocktail::Runtime GTest::gtest_main Threads::Threads)
+target_include_directories(vulkan_hang_restart_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src)
+mocktail_apply_compile_options(vulkan_hang_restart_test)
+gtest_discover_tests(vulkan_hang_restart_test)
 target_link_libraries(vulkan_present_progress_gate_test PRIVATE
   mocktail_window
   GTest::gtest_main
@@ -1199,7 +1217,7 @@ target_include_directories(etc2_gpu_decoder_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(etc2_gpu_decoder_test PRIVATE GTest::gtest_main
-  Threads::Threads dl)
+  Threads::Threads Vulkan::Headers dl)
 mocktail_apply_compile_options(etc2_gpu_decoder_test)
 
 add_executable(etc2_gpu_transcode_test
@@ -1213,7 +1231,7 @@ target_include_directories(etc2_gpu_transcode_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(etc2_gpu_transcode_test PRIVATE GTest::gtest_main
-  Threads::Threads dl)
+  Threads::Threads Vulkan::Headers dl)
 mocktail_apply_compile_options(etc2_gpu_transcode_test)
 
 pkg_check_modules(LIBPNG REQUIRED IMPORTED_TARGET libpng)
@@ -1264,6 +1282,59 @@ target_include_directories(vulkan_object_reuse_test PRIVATE
 target_link_libraries(vulkan_object_reuse_test PRIVATE GTest::gtest_main
   Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_object_reuse_test)
+
+add_library(haswell_adapter_host_fixture SHARED haswell_adapter_host_fixture.cc)
+target_link_libraries(haswell_adapter_host_fixture PRIVATE Vulkan::Headers)
+mocktail_apply_compile_options(haswell_adapter_host_fixture)
+
+add_executable(haswell_adapter_integration_test
+  haswell_adapter_integration_test.cc
+)
+target_link_libraries(haswell_adapter_integration_test PRIVATE
+  GTest::gtest_main Vulkan::Headers SDL3::SDL3 ${CMAKE_DL_LIBS})
+target_compile_definitions(haswell_adapter_integration_test PRIVATE
+  MOCKTAIL_HASWELL_HOST_FIXTURE="$<TARGET_FILE:haswell_adapter_host_fixture>"
+  MOCKTAIL_VULKAN_ADAPTER="$<TARGET_FILE:stub_vulkan>"
+)
+set_target_properties(haswell_adapter_integration_test PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(haswell_adapter_integration_test stub_vulkan haswell_adapter_host_fixture)
+mocktail_apply_compile_options(haswell_adapter_integration_test)
+gtest_discover_tests(haswell_adapter_integration_test)
+
+add_executable(minimal_present_lifetime_test
+  minimal_present_lifetime_test.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
+)
+target_include_directories(minimal_present_lifetime_test PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/graphics)
+target_link_libraries(minimal_present_lifetime_test PRIVATE GTest::gtest_main Vulkan::Headers Threads::Threads Mocktail::SdlVulkanWsi Mocktail::Libplacebo ${CMAKE_DL_LIBS})
+mocktail_apply_compile_options(minimal_present_lifetime_test)
+gtest_discover_tests(minimal_present_lifetime_test)
+
+add_executable(native_atlas_layout_test native_atlas_layout_test.cc)
+target_include_directories(native_atlas_layout_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(native_atlas_layout_test PRIVATE GTest::gtest_main Vulkan::Headers)
+mocktail_apply_compile_options(native_atlas_layout_test)
+gtest_discover_tests(native_atlas_layout_test)
+
+add_executable(storage_image_write_features_test storage_image_write_features_test.cc)
+target_include_directories(storage_image_write_features_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(storage_image_write_features_test PRIVATE GTest::gtest_main Vulkan::Headers)
+mocktail_apply_compile_options(storage_image_write_features_test)
+gtest_discover_tests(storage_image_write_features_test)
+
+add_executable(roblox_storage_image_qualifier_test
+  roblox_storage_image_qualifier_test.cc
+  ${PROJECT_SOURCE_DIR}/src/graphics/roblox_storage_image_qualifier.cc)
+target_include_directories(roblox_storage_image_qualifier_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(roblox_storage_image_qualifier_test PRIVATE GTest::gtest_main Vulkan::Headers OpenSSL::Crypto)
+mocktail_apply_compile_options(roblox_storage_image_qualifier_test)
+gtest_discover_tests(roblox_storage_image_qualifier_test)
+
+add_executable(haswell_resource_guards_test haswell_resource_guards_test.cc)
+target_include_directories(haswell_resource_guards_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(haswell_resource_guards_test PRIVATE GTest::gtest_main Vulkan::Headers Threads::Threads)
+mocktail_apply_compile_options(haswell_resource_guards_test)
+gtest_discover_tests(haswell_resource_guards_test)
 
 add_executable(swapchain_retirement_test
   swapchain_retirement_test.cc
@@ -1316,6 +1387,8 @@ mocktail_apply_compile_options(vulkan_driver_pin_test)
 
 add_executable(vulkan_etc2_emulation_test
   etc2-submit-test.cc
+  etc2_pending_staging_test.cc
+  etc2_sync_only_test.cc
   vulkan_etc2_emulation_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_emulation.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_etc2_policy.cc
@@ -1329,7 +1402,7 @@ target_include_directories(vulkan_etc2_emulation_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(vulkan_etc2_emulation_test PRIVATE GTest::gtest_main
-  Threads::Threads PkgConfig::LIBPNG)
+  Threads::Threads PkgConfig::LIBPNG Vulkan::Headers)
 mocktail_apply_compile_options(vulkan_etc2_emulation_test)
 
 add_executable(vulkan_etc2_gpu_emulation_test
@@ -1346,7 +1419,7 @@ target_include_directories(vulkan_etc2_gpu_emulation_test PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(vulkan_etc2_gpu_emulation_test PRIVATE
-  GTest::gtest_main Threads::Threads PkgConfig::LIBPNG dl)
+  GTest::gtest_main Threads::Threads PkgConfig::LIBPNG Vulkan::Headers dl)
 mocktail_apply_compile_options(vulkan_etc2_gpu_emulation_test)
 
 add_executable(video_driver_policy_test

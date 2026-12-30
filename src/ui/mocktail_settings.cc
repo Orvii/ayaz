@@ -31,6 +31,7 @@
 #include "mocktail/vr/runtime_manifests.h"
 #include "runtime/custom_font.h"
 #include "runtime/external_launch_broker.h"
+#include "runtime/graphics_launch_policy.h"
 #include "runtime/launcher.h"
 #include "runtime/place_cache.h"
 #include "runtime/server_history.h"
@@ -274,6 +275,10 @@ struct SettingsWindow;
 struct Row {
   SettingsWindow* window = nullptr;
   const Setting* setting = nullptr;
+  std::optional<Setting> restricted_choice;
+  const Setting& ChoiceSetting() const {
+    return restricted_choice ? *restricted_choice : *setting;
+  }
   GtkWidget* widget = nullptr;
   // The custom frames-per-second row. Only a kFrameRate row has one.
   GtkWidget* custom = nullptr;
@@ -306,6 +311,8 @@ struct SettingsWindow {
 
   SettingsDocument document;
   FFlagsDocument fflags;
+  bool single_haswell = mocktail::runtime::IsSingleHaswellI915(
+      mocktail::runtime::DetectHostGpus());
   GtkWidget* widget = nullptr;
   std::deque<Row> rows;
   AdwNavigationSplitView* split = nullptr;
@@ -452,7 +459,7 @@ std::string EnvText(const char* name) {
 void SetChoices(Row* row) {
   GtkStringList* labels = gtk_string_list_new(nullptr);
   const bool runtimes = row->setting->key == "vr.runtime";
-  for (const auto& choice : row->setting->choices) {
+  for (const auto& choice : row->ChoiceSetting().choices) {
     const bool relabel = choice.value.empty() && !row->default_label.empty();
     std::string label = relabel ? row->default_label : Text(choice.label);
     if (runtimes &&
@@ -642,10 +649,29 @@ void RefreshRow(Row* row, bool keep_edit) {
       }
       break;
     case SettingKind::kChoice: {
-      const std::size_t index = ChoiceIndex(setting, value);
+      if (setting.key == "graphics.present_mode") {
+        const std::string backend = row->window->document.Value("graphics.backend");
+        const std::string vr = row->window->document.Value("vr.enabled");
+        const bool restrict = row->window->single_haswell &&
+            vr != "true" && vr != "1" && vr != "on" &&
+            (backend.empty() ||
+             mocktail::runtime::RuntimeConfig::ParseGraphicsBackend(backend) ==
+                 mocktail::runtime::GraphicsBackend::kVulkan);
+        if (restrict != row->restricted_choice.has_value()) {
+          if (restrict)
+            row->restricted_choice = mocktail::ui::HaswellPresentModeSetting(setting);
+          else
+            row->restricted_choice.reset();
+          row->choices_set = false;
+          SetRowText(row->widget, setting.title, row->ChoiceSetting().subtitle);
+        }
+      }
+      const Setting& choices = row->ChoiceSetting();
+      const std::size_t index = ChoiceIndex(choices, value);
       std::string unlisted = index == kNoChoice ? value : std::string();
-      std::string default_label =
-          row->window->document.DefaultChoiceLabel(setting);
+      std::string default_label = row->restricted_choice
+          ? "Default (Mailbox)"
+          : row->window->document.DefaultChoiceLabel(setting);
       if (!row->choices_set || unlisted != row->unlisted ||
           default_label != row->default_label) {
         row->unlisted = std::move(unlisted);
@@ -655,7 +681,7 @@ void RefreshRow(Row* row, bool keep_edit) {
       }
       adw_combo_row_set_selected(
           ADW_COMBO_ROW(row->widget),
-          static_cast<guint>(index == kNoChoice ? setting.choices.size()
+          static_cast<guint>(index == kNoChoice ? choices.choices.size()
                                                 : index));
       break;
     }
@@ -1253,11 +1279,12 @@ void OnPickFile(GtkButton*, gpointer user_data) {
 void OnChoiceChanged(GObject* object, GParamSpec*, gpointer user_data) {
   Row* row = static_cast<Row*>(user_data);
   const guint selected = adw_combo_row_get_selected(ADW_COMBO_ROW(object));
-  if (selected >= row->setting->choices.size()) {
+  const auto& choices = row->ChoiceSetting().choices;
+  if (selected >= choices.size()) {
     // The unlisted value is already what the file holds.
     return;
   }
-  Apply(row, Text(row->setting->choices[selected].value));
+  Apply(row, Text(choices[selected].value));
 }
 
 void OnDeviceChanged(GObject* object, GParamSpec*, gpointer user_data) {

@@ -1610,6 +1610,19 @@ std::size_t ChoiceIndex(const Setting& setting, std::string_view value) {
   return kNoChoice;
 }
 
+Setting HaswellPresentModeSetting(const Setting& setting) {
+  Setting restricted = setting;
+  if (setting.key != "graphics.present_mode") return restricted;
+  restricted.choices.erase(
+      std::remove_if(restricted.choices.begin(), restricted.choices.end(),
+                     [](const SettingChoice& choice) { return choice.value == "fifo"; }),
+      restricted.choices.end());
+  restricted.aliases.emplace_back("fifo", "mailbox");
+  restricted.subtitle =
+      "FIFO is disabled on Haswell Vulkan. Default and saved FIFO prefer Mailbox. Requires a restart.";
+  return restricted;
+}
+
 std::vector<DeviceChoice> DeviceChoices(const Setting& setting,
                                         const std::vector<std::string>& devices,
                                         std::string_view value) {

@@ -26,6 +26,10 @@
 #include <vector>
 
 #include "etc2-submit.h"
+#include "native_atlas_layout.h"
+#include "storage_image_write_features.h"
+#include "haswell_robust_buffers.h"
+#include "mocktail/graphics/roblox_storage_image_qualifier.h"
 #include "present-profile.h"
 #include "developer-telemetry.h"
 #include "mocktail/graphics/android_vulkan_wsi_adapter.h"
@@ -34,6 +38,8 @@
 #include "mocktail/graphics/deferred_teardown.h"
 #include "mocktail/graphics/swapchain_retirement.h"
 #include "mocktail/graphics/vulkan_object_reuse.h"
+#include "mocktail/graphics/haswell_pci.h"
+#include "haswell_device_loss_budget.h"
 #include "mocktail/graphics/texture_wave32.h"
 #include "mocktail/graphics/vulkan_driver_pin.h"
 #include "mocktail/graphics/present_mode_policy.h"
@@ -310,11 +316,16 @@ struct AdapterState {
   struct DeviceRecord {
     VkDevice device = VK_NULL_HANDLE;
     std::string key;
+    bool desktop_haswell = false;
+    bool storage_image_write_repair = false;
+    bool loss_guard = false;
+    bool lost = false;
     VkInstance instance = VK_NULL_HANDLE;
     bool has_allocator = false;
     VkAllocationCallbacks allocator{};
   };
   std::vector<DeviceRecord> device_records;
+  mocktail::graphics::detail::HaswellDeviceLossBudget loss_budget;
   // Re-entrant creates by in-process libraries; never adopted into the
   // app-facing state above. An instance's physical devices tell the library's
   // device creates apart.
@@ -323,6 +334,7 @@ struct AdapterState {
   std::unordered_set<VkDevice> nested_devices;
   mocktail::graphics::VulkanTextOverlayCompositor text_overlay;
   mocktail::graphics::VulkanEtc2Emulation etc2;
+  mocktail::graphics::detail::NativeAtlasLayouts native_layouts;
   std::atomic<NotePresentFn> note_present{nullptr};
   std::atomic<NoteHostPresentBeginFn> note_host_present_begin{nullptr};
   std::atomic<NoteHostPresentEndFn> note_host_present_end{nullptr};
@@ -1157,6 +1169,9 @@ PFN_vkVoidFunction AdapterProc(const char* name) {
   MOCKTAIL_VK_PROC(vkAcquireNextImageKHR)
   MOCKTAIL_VK_PROC(vkAcquireNextImage2KHR)
   MOCKTAIL_VK_PROC(vkWaitForFences)
+  MOCKTAIL_VK_PROC(vkGetFenceStatus)
+  MOCKTAIL_VK_PROC(vkDestroyFence)
+  MOCKTAIL_VK_PROC(vkDestroySemaphore)
   MOCKTAIL_VK_PROC(vkResetFences)
   MOCKTAIL_VK_PROC(vkCreateCommandPool)
   MOCKTAIL_VK_PROC(vkCmdPipelineBarrier)
@@ -1194,6 +1209,7 @@ PFN_vkVoidFunction AdapterProc(const char* name) {
   MOCKTAIL_VK_PROC(vkDestroyRenderPass)
   MOCKTAIL_VK_PROC(vkCmdBeginRenderPass)
   MOCKTAIL_VK_PROC(vkCreateSampler)
+  MOCKTAIL_VK_PROC(vkCreateBuffer)
   MOCKTAIL_VK_PROC(vkBindBufferMemory)
   MOCKTAIL_VK_PROC(vkBindBufferMemory2)
   MOCKTAIL_VK_PROC(vkMapMemory)
@@ -1378,6 +1394,29 @@ bool ShouldLogNegativeVulkanResult(VkResult result, std::uint64_t* occurrence) {
   return count <= 4 || (count & (count - 1)) == 0;
 }
 
+void ObserveDeviceLoss(VkDevice device, VkResult result) {
+  if (result != VK_ERROR_DEVICE_LOST || device == VK_NULL_HANDLE) return;
+  auto& state = State();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  for (auto& record : state.device_records) {
+    if (record.device == device) {
+      if (state.loss_budget.Observe(record.loss_guard, record.lost, result)) {
+        Retirement().MarkDeviceLost(device);
+        std::fprintf(stderr, "  [vulkan] lost host VkDevice; disabling reuse\n");
+      }
+      return;
+    }
+  }
+}
+
+bool MayReuseSwapchain(VkDevice device) {
+  auto& state = State();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  for (const auto& record : state.device_records)
+    if (record.device == device) return !record.desktop_haswell && !record.lost;
+  return true;
+}
+
 class VulkanCallObservation final {
  public:
   explicit VulkanCallObservation(const char* call_name)
@@ -1403,8 +1442,17 @@ class VulkanCallObservation final {
   VulkanCallObservation(const VulkanCallObservation&) = delete;
   VulkanCallObservation& operator=(const VulkanCallObservation&) = delete;
 
-  void SetResult(VkResult result) {
+  // Only an observed device loss is sticky. Keep wait and destruction
+  // entrypoints available for cleanup, and do not treat a timeout as loss.
+  bool RejectLostDevice(VkDevice device) {
+    if (!Retirement().DeviceLost(device)) return false;
+    SetResult(VK_ERROR_DEVICE_LOST, device);
+    return true;
+  }
+
+  void SetResult(VkResult result, VkDevice device = VK_NULL_HANDLE) {
     result_ = result;
+    ObserveDeviceLoss(device, result);
     if (__builtin_expect(
             result < VK_SUCCESS && result != VK_ERROR_OUT_OF_DATE_KHR, 0)) {
       std::uint64_t occurrence = 0;
@@ -1446,7 +1494,7 @@ VkResult WaitForSemaphoresObserved(const char* call_name,
                                        call_name, "wait");
   const VkResult result = host_wait(device, wait_info, timeout);
   if (observation != nullptr) {
-    observation->SetResult(result);
+    observation->SetResult(result, device);
   }
   return result;
 }
@@ -1633,8 +1681,8 @@ void RecordProfiledFrame(mocktail::graphics::ChromeTraceWriter* trace,
   }
 }
 
-// Pipeline and shader creation is wrapped only while profiling, so a normal
-// session calls the host driver directly.
+// Pipeline creation is profiled on demand; shader creation also applies the
+// narrowly identified Haswell storage-image compatibility repair.
 VkResult VKAPI_CALL ProfiledCreateGraphicsPipelines(
     VkDevice device, VkPipelineCache cache, std::uint32_t count,
     const VkGraphicsPipelineCreateInfo* infos,
@@ -1691,7 +1739,27 @@ VkResult VKAPI_CALL ProfiledCreateShaderModule(
   }
   mocktail::graphics::TraceScope scope(mocktail::graphics::ActiveProfileTrace(),
                                        "vkCreateShaderModule", "pipeline");
-  const VkResult result = host(device, create_info, allocator, shader_module);
+  bool write_repair = false;
+  {
+    auto& state = State();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    for (const auto& record : state.device_records)
+      if (record.device == device) {
+        write_repair = record.storage_image_write_repair;
+        break;
+      }
+  }
+  std::vector<uint32_t> code;
+  VkShaderModuleCreateInfo rewritten{};
+  const auto* host_info = create_info;
+  if (create_info && mocktail::graphics::QualifyRobloxStorageImageWrites(
+                         *create_info, write_repair, &code)) {
+    rewritten = *create_info;
+    rewritten.pCode = code.data();
+    rewritten.codeSize = code.size() * sizeof(uint32_t);
+    host_info = &rewritten;
+  }
+  const VkResult result = host(device, host_info, allocator, shader_module);
   scope.Arg("bytes", create_info != nullptr
                          ? static_cast<std::int64_t>(create_info->codeSize)
                          : 0);
@@ -1751,6 +1819,8 @@ VkResult VKAPI_CALL ProfiledAllocateMemory(
 // timed inside its adapter function instead.
 PFN_vkVoidFunction ProfileAdapterProc(const char* name) {
   if (name == nullptr) return nullptr;
+  if (std::strcmp(name, "vkCreateShaderModule") == 0)
+    return reinterpret_cast<PFN_vkVoidFunction>(ProfiledCreateShaderModule);
   const bool detailed = mocktail::graphics::ActiveProfileTrace() != nullptr;
   const auto* telemetry = mocktail::telemetry::AdapterCounters();
   if (!detailed && !(telemetry && telemetry->active.load(std::memory_order_relaxed)))
@@ -1762,9 +1832,6 @@ PFN_vkVoidFunction ProfileAdapterProc(const char* name) {
   if (std::strcmp(name, "vkCreateComputePipelines") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(
         ProfiledCreateComputePipelines);
-  }
-  if (std::strcmp(name, "vkCreateShaderModule") == 0) {
-    return reinterpret_cast<PFN_vkVoidFunction>(ProfiledCreateShaderModule);
   }
   if (std::strcmp(name, "vkCreatePipelineCache") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(ProfiledCreatePipelineCache);
@@ -1799,7 +1866,7 @@ bool Etc2EmulatedPhysicalDevice(VkPhysicalDevice physical_device) {
 void ReleaseEtc2PoolCommandBuffers(VkDevice device,
                                    VkCommandPool command_pool) {
   // Runs on every pool reset, which the game does each frame per thread.
-  if (!State().etc2.HasCommands()) {
+  if (!State().etc2.HasCommands() && !State().native_layouts.HasCommands()) {
     return;
   }
   std::vector<VkCommandBuffer> command_buffers;
@@ -1815,6 +1882,7 @@ void ReleaseEtc2PoolCommandBuffers(VkDevice device,
   }
   for (VkCommandBuffer command_buffer : command_buffers) {
     State().etc2.ReleaseCommandBuffer(command_buffer);
+    State().native_layouts.Reset(command_buffer);
   }
 }
 
@@ -1839,27 +1907,34 @@ AdapterState::DeviceRecord TakeDeviceRecord(VkDevice device) {
   return record;
 }
 
-// Keeps an idle host device for the next identical vkCreateDevice instead of
-// destroying it. Returns false when one is already kept.
-bool KeepHostDevice(VkDevice device, AdapterState::DeviceRecord record,
-                    PFN_vkDestroyDevice host_destroy) {
-  if (record.key.empty()) {
+// Probe before parking decoder objects: an unwrapped call can lose the
+// device even when no previous observation recorded it.
+bool CanKeepHostDevice(VkDevice device, AdapterState::DeviceRecord& record) {
+  if (record.key.empty() || record.lost || record.desktop_haswell) return false;
+  {
+    auto& state = State();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.kept_device.Held() != VK_NULL_HANDLE) return false;
+  }
+  const auto wait_idle = reinterpret_cast<PFN_vkDeviceWaitIdle>(
+      HostDeviceProc(device, "vkDeviceWaitIdle"));
+  if (!wait_idle) return false;
+  const VkResult idle = wait_idle(device);
+  if (idle != VK_SUCCESS) {
+    auto& state = State();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.loss_budget.Observe(record.loss_guard, record.lost, idle))
+      Retirement().MarkDeviceLost(device);
     return false;
   }
-  {
-    AdapterState& state = State();
-    std::lock_guard<std::mutex> lock(state.mutex);
-    if (state.kept_device.Held() != VK_NULL_HANDLE) {
-      return false;
-    }
-  }
-  if (const auto wait_idle = reinterpret_cast<PFN_vkDeviceWaitIdle>(
-          HostDeviceProc(device, "vkDeviceWaitIdle"));
-      wait_idle != nullptr) {
-    (void)wait_idle(device);
-  }
-  AdapterState& state = State();
+  return true;
+}
+
+bool KeepHostDevice(VkDevice device, AdapterState::DeviceRecord record,
+                    PFN_vkDestroyDevice host_destroy) {
+  auto& state = State();
   std::lock_guard<std::mutex> lock(state.mutex);
+  if (state.kept_device.Held() != VK_NULL_HANDLE) return false;
   state.kept_device.Keep(device, std::move(record.key));
   state.kept_device_destroy = host_destroy;
   state.kept_device_instance = record.instance;
@@ -1868,7 +1943,8 @@ bool KeepHostDevice(VkDevice device, AdapterState::DeviceRecord record,
   return true;
 }
 
-void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held);
+void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held,
+                          bool inline_destroy = false);
 
 // Destroys a kept device that a create with a different key could not reuse,
 // in the background, so the slot is free for the device replacing it.
@@ -1973,7 +2049,8 @@ VkResult CreateNestedDevice(VkInstance owner, VkPhysicalDevice physical_device,
   return result;
 }
 
-void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held) {
+void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held,
+                          bool inline_destroy) {
   if (!held) {
     return;
   }
@@ -1984,21 +2061,25 @@ void PostSwapchainDestroy(const mocktail::graphics::HeldSwapchain& held) {
   }
   void* const library =
       HoldLibraryOf(reinterpret_cast<const void*>(host_destroy));
-  // Concurrent: a slow destroy must not delay the next one, or a new swapchain
-  // on the same window waits for every queued destroy in turn.
-  Teardown().PostConcurrent([held, host_destroy, library] {
+  // No-reuse devices retire the host object inline once WSI proof allows
+  // it. Keep the concurrent slow-driver path for other devices.
+  auto destroy = [held, host_destroy, library, inline_destroy] {
     const std::uint64_t start_ns = MonotonicNanos();
     host_destroy(held.device, held.swapchain, held.Allocator());
     const std::uint64_t elapsed_ms = (MonotonicNanos() - start_ns) / 1000000;
     if (elapsed_ms >= 100) {
-      Retirement().Enable();
+      if (!inline_destroy) Retirement().Enable();
       std::fprintf(stderr,
-                   "  [vulkan] old swapchain destroyed in the background "
-                   "after %llu ms\n",
+                   "  [vulkan] old swapchain destroyed %s after %llu ms\n",
+                   inline_destroy ? "inline" : "in the background",
                    static_cast<unsigned long long>(elapsed_ms));
     }
     ReleaseLibrary(library);
-  });
+  };
+  if (inline_destroy)
+    destroy();
+  else
+    Teardown().PostConcurrent(std::move(destroy));
   const mocktail::graphics::KeptSurface kept =
       Retirement().SwapchainGone(held.surface);
   if (!kept) {
@@ -2510,6 +2591,19 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     host_get_properties(physical_device, &properties);
   }
 
+  const bool desktop_haswell = !QueueSharingActive() &&
+      mocktail::graphics::IsHaswellIntelPciId(properties.vendorID, properties.deviceID);
+  const char* loss_setting = std::getenv("MOCKTAIL_VULKAN_HASWELL_LOSS_GUARD");
+  const bool loss_guard = desktop_haswell && loss_setting && std::strcmp(loss_setting, "1") == 0;
+  if (loss_guard) {
+    auto& state = State();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (!state.loss_budget.AllowsCreation(true)) {
+      *device = VK_NULL_HANDLE;
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+  }
+
   VkDeviceCreateInfo host_info = *create_info;
   EnabledDeviceFeatures enabled = InspectEnabledFeatures(*create_info);
   const bool etc2_emulated = State().etc2.PhysicalDeviceNeedsEmulation(
@@ -2619,14 +2713,65 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                                   device, &result);
   }
 
+  mocktail::graphics::detail::StorageImageWriteFeatureRequest write_request;
+  bool storage_image_write_repair = false;
+  if (!vr_handled && mocktail::graphics::IsHaswellIntelPciId(
+                         properties.vendorID, properties.deviceID)) {
+    VkPhysicalDeviceFeatures supported{};
+    if (const auto get = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
+            HostInstanceProc(instance, "vkGetPhysicalDeviceFeatures")))
+      get(physical_device, &supported);
+    if (mocktail::graphics::detail::StorageImageWriteRepairDevice(
+            properties, supported.shaderStorageImageWriteWithoutFormat, vr_handled)) {
+      const bool owned_prefix = injected_required_features && host_info.pNext == &injected;
+      if (owned_prefix) host_info.pNext = injected.pNext;
+      storage_image_write_repair = write_request.Prepare(host_info, true);
+      if (owned_prefix) {
+        injected.pNext = const_cast<void*>(host_info.pNext);
+        host_info.pNext = &injected;
+      }
+      if (storage_image_write_repair)
+        enabled.root.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+    }
+  }
+
+  mocktail::graphics::detail::HaswellRobustBufferRequest robust_request;
+  bool robust_diagnostic = false;
+  if (!vr_handled && desktop_haswell) {
+    const char* request = std::getenv("MOCKTAIL_HASWELL_ROBUST_BUFFERS");
+    const bool guest_robust = enabled.root.features.robustBufferAccess == VK_TRUE;
+    if ((!request || std::strcmp(request, "1") == 0) && !guest_robust) {
+      VkPhysicalDeviceFeatures supported{};
+      if (const auto get = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
+              HostInstanceProc(instance, "vkGetPhysicalDeviceFeatures")))
+        get(physical_device, &supported);
+      const bool owned_prefix = injected_required_features && host_info.pNext == &injected;
+      if (owned_prefix) host_info.pNext = injected.pNext;
+      robust_diagnostic = robust_request.Prepare(
+          host_info, supported.robustBufferAccess == VK_TRUE);
+      if (owned_prefix) {
+        injected.pNext = const_cast<void*>(host_info.pNext);
+        host_info.pNext = &injected;
+      }
+      if (robust_diagnostic)
+        enabled.root.features.robustBufferAccess = VK_TRUE;
+    }
+    std::fprintf(stderr,
+                 "  [vulkan] Haswell robust buffers: guest=%u diagnostic=%u effective=%u\n",
+                 unsigned(guest_robust), unsigned(robust_diagnostic),
+                 unsigned(enabled.root.features.robustBufferAccess));
+  }
+
   const VkDeviceCreateInfo without_wave32 = host_info;
   mocktail::graphics::TextureWave32Request wave32_request;
-  const char* gpu_decode = std::getenv("MOCKTAIL_ETC2_GPU_DECODE");
-  const bool wave32_requested = etc2_emulated &&
-      !vr_handled &&
+  const auto gpu_decode_policy = mocktail::graphics::SelectEtc2GpuDecodePolicy(
+      properties, std::getenv("MOCKTAIL_ETC2_GPU_DECODE"));
+  const bool gpu_decode_allowed =
+      etc2_emulated && gpu_decode_policy ==
+                           mocktail::graphics::Etc2GpuDecodePolicy::kEnabled;
+  const bool wave32_requested = gpu_decode_allowed && !vr_handled &&
       mocktail::graphics::TextureWave32Requested(
-          std::getenv("AYAZ_ETC2_WAVE_SIZE")) &&
-      !(gpu_decode && std::strcmp(gpu_decode, "0") == 0);
+          std::getenv("AYAZ_ETC2_WAVE_SIZE"));
   bool decode_wave32 = wave32_requested && wave32_request.Prepare(
       host_info, physical_device, instance_api, properties.apiVersion,
       reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
@@ -2640,6 +2785,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   auto make_device_key = [&] {
     auto key = mocktail::graphics::VulkanDeviceKey(physical_device, host_info);
     key.push_back(decode_wave32 ? '\1' : '\0');
+    key.push_back(gpu_decode_allowed ? '\1' : '\0');
     return key;
   };
 
@@ -2658,7 +2804,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     {
       AdapterState& state = State();
       std::lock_guard<std::mutex> lock(state.mutex);
-      kept = state.kept_device.Take(device_key);
+      if (!desktop_haswell) kept = state.kept_device.Take(device_key);
       kept_parent = state.kept_device_instance;
       if (kept == VK_NULL_HANDLE) {
         stale = state.kept_device.Keep(VK_NULL_HANDLE, {});
@@ -2709,6 +2855,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     AdapterState::DeviceRecord record;
     record.device = *device;
     record.key = std::move(device_key);
+    record.desktop_haswell = desktop_haswell && !vr_handled;
+    record.storage_image_write_repair = storage_image_write_repair;
+    record.loss_guard = loss_guard && !vr_handled;
     if (kept != VK_NULL_HANDLE) {
       record.instance = kept_parent;
       record.has_allocator = reused_has_allocator;
@@ -2737,9 +2886,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                          std::getenv("MOCKTAIL_ETC2_BC_TRANSCODE"));
   State().etc2.RegisterDevice(*device, physical_device, etc2_emulated,
                               memory_properties, host_get_device_proc_addr,
-                              enabled.vulkan12.timelineSemaphore == VK_TRUE,
+                              false,  // No emulation-owned CPU decode timeline.
                               bc_preferred, bc_textures && !bc_preferred,
-                              decode_wave32);
+                              decode_wave32, desktop_haswell && !vr_handled,
+                              desktop_haswell && !vr_handled);
   if (wave32_requested && !decode_wave32)
     std::fprintf(stderr, "  [vulkan] ETC2 Wave32 unavailable; using driver default\n");
   // A physical-device query of a supported device extension needs no
@@ -2811,6 +2961,17 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     graphics_queue_flags = queue_info.flags;
     break;
   }
+  // These adapter-owned command buffers and semaphore bridges assume one
+  // unprotected graphics queue and no device-group submission semantics.
+  const bool single_plain_graphics_queue =
+      graphics_family != UINT32_MAX &&
+      create_info->queueCreateInfoCount == 1 &&
+      create_info->pQueueCreateInfos[0].queueCount == 1 &&
+      graphics_queue_flags == 0 &&
+      !FindFeature(create_info->pNext,
+                   VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO);
+  if (desktop_haswell && !vr_handled && single_plain_graphics_queue)
+    State().native_layouts.Enable(*device, graphics_family, host_get_device_proc_addr);
   bool every_family_computes = true;
   for (std::uint32_t index = 0; index < create_info->queueCreateInfoCount;
        ++index) {
@@ -2835,18 +2996,27 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
       host_get_queue(*device, graphics_family, 0, &decode_queue);
     }
     State().etc2.SetEncoderBuildWait(std::chrono::milliseconds(200));
-    State().etc2.EnableGpuDecode(*device, decode_queue, graphics_family);
+    State().etc2.EnableGpuDecode(*device, decode_queue, graphics_family,
+                                 gpu_decode_policy);
   }
 
+  const bool overlay_allowed = !(desktop_haswell && !vr_handled) &&
+      mocktail::graphics::VulkanTextOverlaySupported(
+          std::getenv("MOCKTAIL_VULKAN_TEXT_OVERLAY"));
   const bool registered =
-      enabled.placebo_required && graphics_family != UINT32_MAX &&
+      overlay_allowed && enabled.placebo_required && graphics_family != UINT32_MAX &&
       State().text_overlay.RegisterDevice(
           instance, physical_device, *device, VK_API_VERSION_1_2,
           create_info->ppEnabledExtensionNames,
           create_info->enabledExtensionCount, graphics_family, graphics_count,
           &enabled.root, host_get_instance_proc_addr,
           host_get_device_proc_addr);
-  if (!registered) {
+  if (!registered && single_plain_graphics_queue) {
+    State().text_overlay.RegisterPresentationDevice(
+        *device, graphics_family, host_get_device_proc_addr,
+        desktop_haswell && !vr_handled && !overlay_allowed);
+  }
+  if (overlay_allowed && !registered) {
     std::fprintf(stderr,
                  "  [vulkan] same-surface text compositor unavailable for "
                  "this VkDevice\n");
@@ -2882,18 +3052,20 @@ vkDestroyDevice(VkDevice device, const VkAllocationCallbacks* allocator) {
     // its session and swapchain resources first.
     vr_note_device_destroyed(device);
   }
-  State().text_overlay.DestroyDevice(device);
+  ObserveDeviceLoss(device, State().text_overlay.DestroyDevice(device));
+  State().native_layouts.DestroyDevice(device);
+  auto record = TakeDeviceRecord(device);
   if (State().etc2.EncoderBuilding(device)) {
     PostSwapchainDestroy(Retirement().ReleaseIfDevice(device));
+    Retirement().ForgetDevice(device);
     std::fprintf(stderr,
                  "  [vulkan] BC7 encoder still compiling; destroying the old "
                  "device in the background\n");
     RemoveHostDeviceDispatch(device);
-    (void)TakeDeviceRecord(device);
     void* const library =
         HoldLibraryOf(reinterpret_cast<const void*>(host_destroy));
-    Teardown().Post([device, allocator, host_destroy, library] {
-      State().etc2.DestroyDevice(device);
+    Teardown().Post([device, allocator, host_destroy, library, record] {
+      State().etc2.DestroyDevice(device, false, record.lost);
       State().etc2.DropParkedGpuDecoder(device);
       if (host_destroy != nullptr) {
         host_destroy(device, allocator);
@@ -2901,14 +3073,16 @@ vkDestroyDevice(VkDevice device, const VkAllocationCallbacks* allocator) {
       ReleaseLibrary(library);
     });
   } else {
-    State().etc2.DestroyDevice(device, /*park_gpu_decoder=*/true);
-    if (KeepHostDevice(device, TakeDeviceRecord(device), host_destroy)) {
+    const bool keep = CanKeepHostDevice(device, record);
+    State().etc2.DestroyDevice(device, /*park_gpu_decoder=*/keep, record.lost);
+    if (keep && KeepHostDevice(device, record, host_destroy)) {
       std::fprintf(stderr,
                    "  [vulkan] keeping the host VkDevice for the next "
                    "create\n");
     } else {
       // A kept device keeps its held swapchain for the next create.
       PostSwapchainDestroy(Retirement().ReleaseIfDevice(device));
+      Retirement().ForgetDevice(device);
       State().etc2.DropParkedGpuDecoder(device);
       if (host_destroy != nullptr && AppExiting()) {
         std::fprintf(stderr,
@@ -2987,6 +3161,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
     VkDevice device, const VkSwapchainCreateInfoKHR* create_info,
     const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain) {
   VulkanCallObservation observation("vkCreateSwapchainKHR");
+  if (observation.RejectLostDevice(device)) return VK_ERROR_DEVICE_LOST;
   const AdapterCallScope nested_call;
   const auto host_create = reinterpret_cast<PFN_vkCreateSwapchainKHR>(
       HostDeviceProc(device, "vkCreateSwapchainKHR"));
@@ -3025,8 +3200,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
   const mocktail::graphics::PresentModePolicy present_policy =
       mocktail::graphics::CachedPresentModePolicy();
   const auto explicit_mode = mocktail::graphics::ExplicitPresentMode(present_policy);
+  const bool disable_fifo = mocktail::graphics::HaswellFifoDisabled();
   auto image_count_policy = present_policy;
-  if (present_policy != mocktail::graphics::PresentModePolicy::kHostDefault) {
+  if (disable_fifo || present_policy != mocktail::graphics::PresentModePolicy::kHostDefault) {
     bool mode_selected = false;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR host_caps = nullptr;
     PFN_vkGetPhysicalDeviceSurfacePresentModesKHR host_modes_query = nullptr;
@@ -3051,7 +3227,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
           host_modes.resize(host_count);
           const std::vector<VkPresentModeKHR> selected =
               mocktail::graphics::FilterPresentModes(present_policy,
-                                                     host_modes);
+                                                     host_modes, disable_fifo);
           if (!selected.empty()) {
             static std::atomic<bool> mode_logged{false};
             if (!mode_logged.exchange(true, std::memory_order_relaxed)) {
@@ -3063,18 +3239,22 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
                       create_info->presentMode),
                   mocktail::graphics::PresentModeKhrName(selected.front()),
                   explicit_mode && selected.front() != *explicit_mode
-                      ? " (requested mode unsupported; using FIFO)" : "");
+                      ? " (requested mode unsupported; using supported alternative)" : "");
             }
             host_info.presentMode = selected.front();
             mode_selected = true;
             if (explicit_mode && selected.front() != *explicit_mode) {
-              image_count_policy = mocktail::graphics::PresentModePolicy::kFifo;
+              image_count_policy = selected.front() == VK_PRESENT_MODE_MAILBOX_KHR
+                  ? mocktail::graphics::PresentModePolicy::kMailbox
+                  : selected.front() == VK_PRESENT_MODE_IMMEDIATE_KHR
+                      ? mocktail::graphics::PresentModePolicy::kImmediate
+                      : mocktail::graphics::PresentModePolicy::kFifo;
             }
           }
         }
       }
     }
-    if (explicit_mode && !mode_selected) {
+    if ((explicit_mode || disable_fifo) && !mode_selected) {
       std::fprintf(stderr, "  [vulkan] cannot resolve present_mode=%s for surface\n",
                    mocktail::graphics::PresentModePolicyName(present_policy));
       observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
@@ -3105,7 +3285,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
   }
   const std::optional<mocktail::graphics::SwapchainShape> shape =
       mocktail::graphics::SwapchainShape::From(host_info);
-  if (shape) {
+  if (shape && MayReuseSwapchain(device)) {
     const VkSwapchainKHR reused =
         Retirement().Reuse(device, create_info->oldSwapchain, *shape);
     if (reused != VK_NULL_HANDLE) {
@@ -3129,7 +3309,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
   bool first_attempt = true;
   const VkResult result =
       mocktail::graphics::CreateSwapchainWithPresentModeFallback(
-          host_info, create_info->presentMode,
+          host_info, disable_fifo ? host_info.presentMode : create_info->presentMode,
           [&](const VkSwapchainCreateInfoKHR& attempt) {
             VkSwapchainCreateInfoKHR info = attempt;
             if (!first_attempt) {
@@ -3151,14 +3331,18 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
   if (retires_held) {
     PostSwapchainDestroy(held);  // Retired even when the create failed.
   }
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   if (result != VK_SUCCESS) {
     Retirement().Retired(create_info->oldSwapchain);
     return result;
   }
   Retirement().Created(*swapchain, create_info->surface,
                        create_info->oldSwapchain, device, shape);
-  RegisterOverlaySwapchain(device, *swapchain, host_info,
+  // TakeForCreate may replace oldSwapchain for the host; WSI retirement
+  // must retain the predecessor the guest actually linked.
+  auto overlay_info = host_info;
+  overlay_info.oldSwapchain = create_info->oldSwapchain;
+  RegisterOverlaySwapchain(device, *swapchain, overlay_info,
                            converted_to_concurrent);
   return result;
 }
@@ -3176,7 +3360,19 @@ vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
       VkDevice, VkSwapchainKHR, const VkSwapchainCreateInfoKHR*,
       const VkImage*, unsigned)>("mocktail_vr_desktop_swapchain");
   if (record) record(device, swapchain, nullptr, nullptr, 0);
-  State().text_overlay.DestroySwapchain(device, swapchain);
+  if (!MayReuseSwapchain(device)) {
+    // The generic retirement cache must not retain a Haswell swapchain. Mark
+    // it retired so Destroyed returns this object rather than parking it.
+    Retirement().Retired(swapchain);
+    const auto held = Retirement().Destroyed(device, swapchain, allocator);
+    // HeldSwapchain owns a copy of allocation callbacks; never capture the
+    // caller's callback structure across a deferred completion notification.
+    ObserveDeviceLoss(device, State().text_overlay.DestroySwapchain(
+        device, swapchain, [held] { PostSwapchainDestroy(held, true); },
+        allocator == nullptr));
+    return;
+  }
+  ObserveDeviceLoss(device, State().text_overlay.DestroySwapchain(device, swapchain));
   const mocktail::graphics::HeldSwapchain now =
       Retirement().Destroyed(device, swapchain, allocator);
   if (!now) {
@@ -3205,6 +3401,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkAcquireNextImageKHR");
+  if (observation.RejectLostDevice(device)) return VK_ERROR_DEVICE_LOST;
   const AdapterCallScope nested_call;
   const PFN_vkAcquireNextImageKHR host_acquire =
       HostDispatchForDevice(device).acquire_next_image;
@@ -3223,10 +3420,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(
   if (fps_trace) {
     AcquireWaitTrace().Record(acquire_start_ns);
   }
+  if ((host_result == VK_SUCCESS || host_result == VK_SUBOPTIMAL_KHR) && image_index)
+    State().text_overlay.NoteAcquire(device, swapchain, *image_index, semaphore, fence);
   NoteAcquireResult(swapchain, host_result, image_index);
   const VkResult result = NormalizeSwapchainResult(host_result);
   NoteSwapchainResult(result, "vkAcquireNextImageKHR");
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3237,6 +3436,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkAcquireNextImage2KHR");
+  if (observation.RejectLostDevice(device)) return VK_ERROR_DEVICE_LOST;
   const AdapterCallScope nested_call;
   const PFN_vkAcquireNextImage2KHR host_acquire =
       HostDispatchForDevice(device).acquire_next_image2;
@@ -3250,10 +3450,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImage2KHR(
   const VkResult host_result =
       host_acquire(device, acquire_info, image_index);
   driver.Finish();
+  if ((host_result == VK_SUCCESS || host_result == VK_SUBOPTIMAL_KHR) && image_index)
+    State().text_overlay.NoteAcquire(device, acquire_info->swapchain, *image_index,
+                                    acquire_info->semaphore, acquire_info->fence);
   NoteAcquireResult(acquire_info->swapchain, host_result, image_index);
   const VkResult result = NormalizeSwapchainResult(host_result);
   NoteSwapchainResult(result, "vkAcquireNextImage2KHR");
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3281,8 +3484,72 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(
   if (fps_trace) {
     FenceWaitTrace().Record(fence_start_ns);
   }
-  observation.SetResult(result);
+  if (result == VK_SUCCESS && fences != nullptr) {
+    // A successful wait-any establishes completion only for signalled fences.
+    const auto status = reinterpret_cast<PFN_vkGetFenceStatus>(
+        HostDeviceProc(device, "vkGetFenceStatus"));
+    auto guard = State().etc2.LockGpuReadSubmissions(device);
+    if (wait_all || fence_count == 1) {
+      if (guard.owns_lock()) {
+        for (std::uint32_t i = 0; i < fence_count; ++i)
+          State().etc2.CompleteGpuReadFence(device, fences[i]);
+        guard.unlock();
+      }
+      for (std::uint32_t i = 0; i < fence_count; ++i)
+        State().text_overlay.NoteAcquireFence(device, fences[i], true);
+    } else if (status) {
+      std::vector<VkFence> completed;
+      for (std::uint32_t i = 0; i < fence_count; ++i) {
+        if (status(device, fences[i]) != VK_SUCCESS) continue;
+        if (guard.owns_lock()) State().etc2.CompleteGpuReadFence(device, fences[i]);
+        completed.push_back(fences[i]);
+      }
+      if (guard.owns_lock()) guard.unlock();
+      for (VkFence fence : completed)
+        State().text_overlay.NoteAcquireFence(device, fence, true);
+    }
+  }
+  observation.SetResult(result, device);
   return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetFenceStatus(VkDevice device, VkFence fence) {
+  const auto host = reinterpret_cast<PFN_vkGetFenceStatus>(
+      HostDeviceProc(device, "vkGetFenceStatus"));
+  const VkResult result = host ? host(device, fence) : VK_ERROR_INITIALIZATION_FAILED;
+  if (result == VK_SUCCESS) {
+    auto guard = State().etc2.LockGpuReadSubmissions(device);
+    if (guard.owns_lock()) {
+      State().etc2.CompleteGpuReadFence(device, fence);
+      guard.unlock();
+    }
+    State().text_overlay.NoteAcquireFence(device, fence, true);
+  }
+  ObserveDeviceLoss(device, result);
+  return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroySemaphore(
+    VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks* allocator) {
+  const auto host = reinterpret_cast<PFN_vkDestroySemaphore>(
+      HostDeviceProc(device, "vkDestroySemaphore"));
+  if (!host) return;
+  State().text_overlay.NoteSemaphoreDestroyed(device, semaphore);
+  host(device, semaphore, allocator);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroyFence(
+    VkDevice device, VkFence fence, const VkAllocationCallbacks* allocator) {
+  const auto host = reinterpret_cast<PFN_vkDestroyFence>(
+      HostDeviceProc(device, "vkDestroyFence"));
+  if (!host) return;
+  {
+    auto guard = State().etc2.LockGpuReadSubmissions(device);
+    // Vulkan requires pending fence uses to complete before destruction.
+    if (guard.owns_lock()) State().etc2.CompleteGpuReadFence(device, fence);
+  }
+  State().text_overlay.NoteAcquireFence(device, fence, false);
+  host(device, fence, allocator);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkResetFences(
@@ -3294,8 +3561,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetFences(
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  auto guard = State().etc2.LockGpuReadSubmissions(device);
   const VkResult result = host_reset(device, fence_count, fences);
-  observation.SetResult(result);
+  if (result == VK_SUCCESS && guard.owns_lock() && fences)
+    for (std::uint32_t i = 0; i < fence_count; ++i)
+      State().etc2.CompleteGpuReadFence(device, fences[i]);
+  if (guard.owns_lock()) guard.unlock();
+  if (result == VK_SUCCESS && fences)
+    for (std::uint32_t i = 0; i < fence_count; ++i)
+      State().text_overlay.NoteAcquireFence(device, fences[i], false);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3309,13 +3584,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  ReleaseEtc2PoolCommandBuffers(device, command_pool);
   const VkResult result = host_reset(device, command_pool, flags);
+  if (result == VK_SUCCESS) ReleaseEtc2PoolCommandBuffers(device, command_pool);
   static const auto note = ResolveProcessFunction<void (*)(VkCommandPool)>(
       "mocktail_vr_xr_reset_pool");
   if (result == VK_SUCCESS && note)
     note(command_pool);
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3333,7 +3608,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetQueryPoolResults(
   const VkResult result = host_get_results(device, query_pool, first_query,
                                            query_count, data_size, data,
                                            stride, flags);
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3361,7 +3636,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateCommandBuffers(
       note(device, allocate_info->commandPool,
            allocate_info->commandBufferCount, command_buffers);
   }
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3379,6 +3654,7 @@ VKAPI_ATTR void VKAPI_CALL vkFreeCommandBuffers(
   if (command_buffers != nullptr) {
     for (std::uint32_t index = 0; index < command_buffer_count; ++index) {
       State().etc2.ReleaseCommandBuffer(command_buffers[index]);
+      State().native_layouts.Reset(command_buffers[index]);
     }
   }
   static const auto note = ResolveProcessFunction<void (*)(
@@ -3423,13 +3699,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  State().etc2.ReleaseCommandBuffer(command_buffer);
   const VkResult result = host_begin(command_buffer, begin_info);
+  if (result == VK_SUCCESS) {
+    State().etc2.ReleaseCommandBuffer(command_buffer);
+    State().native_layouts.Reset(command_buffer);
+  }
   static const auto note = ResolveProcessFunction<void (*)(VkCommandBuffer)>(
       "mocktail_vr_xr_reset_command");
   if (result == VK_SUCCESS && note)
     note(command_buffer);
-  observation.SetResult(result);
+  observation.SetResult(result, HostDispatchForCommandBuffer(command_buffer).device);
   return result;
 }
 
@@ -3443,7 +3722,7 @@ vkEndCommandBuffer(VkCommandBuffer command_buffer) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   const VkResult result = host_end(command_buffer);
-  observation.SetResult(result);
+  observation.SetResult(result, HostDispatchForCommandBuffer(command_buffer).device);
   return result;
 }
 
@@ -3456,13 +3735,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  State().etc2.ReleaseCommandBuffer(command_buffer);
   const VkResult result = host_reset(command_buffer, flags);
+  if (result == VK_SUCCESS) {
+    State().etc2.ReleaseCommandBuffer(command_buffer);
+    State().native_layouts.Reset(command_buffer);
+  }
   static const auto note = ResolveProcessFunction<void (*)(VkCommandBuffer)>(
       "mocktail_vr_xr_reset_command");
   if (result == VK_SUCCESS && note)
     note(command_buffer);
-  observation.SetResult(result);
+  observation.SetResult(result, HostDispatchForCommandBuffer(command_buffer).device);
   return result;
 }
 
@@ -3494,6 +3776,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit");
+  if (observation.RejectLostDevice(HostDispatchForQueue(queue).device))
+    return VK_ERROR_DEVICE_LOST;
   const PFN_vkQueueSubmit host_submit =
       HostDispatchForQueue(queue).queue_submit;
   if (host_submit == nullptr) {
@@ -3505,15 +3789,34 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
   scope.Arg("submits", submit_count);
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
+  const VkDevice device = HostDispatchForQueue(queue).device;
+  auto staging_guard = mocktail::graphics::detail::LockStagingSubmit(
+      State().etc2, device, submit_count, submits);
   SubmitScratchLease<VkSubmitInfo> scratch;
-  const VkSubmitInfo* prepared =
-      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
+  VkResult prepare_status = VK_SUCCESS;
+  std::vector<VkCommandBuffer> staging_commands;
+  const VkSubmitInfo* prepared = PrepareEtc2Submit(
+      State().etc2, queue, submit_count, submits, scratch,
+      false, &prepare_status, nullptr, &staging_commands);
+  VkFence host_fence = fence;
+  if (prepare_status == VK_SUCCESS && !staging_commands.empty())
+    prepare_status = State().etc2.CreateGpuReadFence(device, fence, &host_fence);
   preparation.Finish();
-  const VkResult result = State().text_overlay.QueueSubmit(
-      queue, submit_count, prepared, fence, LockedHostSubmit);
+  if (prepare_status != VK_SUCCESS) {
+    observation.SetResult(prepare_status, device);
+    return prepare_status;
+  }
+  const VkResult result = State().native_layouts.Forward(
+      device, submit_count, prepared, [&](const VkSubmitInfo* native) {
+        return State().text_overlay.QueueSubmit(
+            queue, submit_count, native, host_fence, LockedHostSubmit, fence);
+      });
+  State().etc2.NoteGpuReadSubmission(device, staging_commands, fence,
+                                     host_fence, result);
+  ObserveDeviceLoss(device, result);
   if (result == VK_SUCCESS)
     NoteVrSubmitted(queue, submit_count, prepared);
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3524,6 +3827,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit2");
+  if (observation.RejectLostDevice(HostDispatchForQueue(queue).device))
+    return VK_ERROR_DEVICE_LOST;
   const PFN_vkQueueSubmit2 host_submit =
       HostDispatchForQueue(queue).queue_submit2;
   if (host_submit == nullptr) {
@@ -3535,15 +3840,33 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
   scope.Arg("submits", submit_count);
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
+  const VkDevice device = HostDispatchForQueue(queue).device;
+  auto staging_guard = mocktail::graphics::detail::LockStagingSubmit(
+      State().etc2, device, submit_count, submits);
   SubmitScratchLease<VkSubmitInfo2> scratch;
-  const VkSubmitInfo2* prepared =
-      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
+  VkResult prepare_status = VK_SUCCESS;
+  std::vector<VkCommandBuffer> staging_commands;
+  const VkSubmitInfo2* prepared = PrepareEtc2Submit(
+      State().etc2, queue, submit_count, submits, scratch,
+      false, &prepare_status, nullptr, &staging_commands);
+  VkFence host_fence = fence;
+  if (prepare_status == VK_SUCCESS && !staging_commands.empty())
+    prepare_status = State().etc2.CreateGpuReadFence(device, fence, &host_fence);
   preparation.Finish();
-  const VkResult result = State().text_overlay.QueueSubmit2(
-      queue, submit_count, prepared, fence, LockedHostSubmit2);
+  if (prepare_status != VK_SUCCESS) {
+    observation.SetResult(prepare_status, device);
+    return prepare_status;
+  }
+  const VkResult result = State().native_layouts.Forward(
+      device, submit_count, prepared, [&](const VkSubmitInfo2* native) {
+        return State().text_overlay.QueueSubmit2(
+            queue, submit_count, native, host_fence, LockedHostSubmit2, fence);
+      });
+  State().etc2.NoteGpuReadSubmission(device, staging_commands, fence,
+                                     host_fence, result);
   if (result == VK_SUCCESS)
     NoteVrSubmitted2(queue, submit_count, prepared);
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3554,6 +3877,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
       telemetry_timer(mocktail::telemetry::AdapterCounters());
   Scope adapter(Area::Adapter);
   VulkanCallObservation observation("vkQueueSubmit2KHR");
+  if (observation.RejectLostDevice(HostDispatchForQueue(queue).device))
+    return VK_ERROR_DEVICE_LOST;
   const PFN_vkQueueSubmit2KHR host_submit =
       HostDispatchForQueue(queue).queue_submit2_khr;
   if (host_submit == nullptr) {
@@ -3565,15 +3890,33 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
   scope.Arg("submits", submit_count);
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
+  const VkDevice device = HostDispatchForQueue(queue).device;
+  auto staging_guard = mocktail::graphics::detail::LockStagingSubmit(
+      State().etc2, device, submit_count, submits);
   SubmitScratchLease<VkSubmitInfo2> scratch;
-  const VkSubmitInfo2* prepared =
-      PrepareEtc2Submit(State().etc2, queue, submit_count, submits, scratch);
+  VkResult prepare_status = VK_SUCCESS;
+  std::vector<VkCommandBuffer> staging_commands;
+  const VkSubmitInfo2* prepared = PrepareEtc2Submit(
+      State().etc2, queue, submit_count, submits, scratch,
+      false, &prepare_status, nullptr, &staging_commands);
+  VkFence host_fence = fence;
+  if (prepare_status == VK_SUCCESS && !staging_commands.empty())
+    prepare_status = State().etc2.CreateGpuReadFence(device, fence, &host_fence);
   preparation.Finish();
-  const VkResult result = State().text_overlay.QueueSubmit2(
-      queue, submit_count, prepared, fence, LockedHostSubmit2KHR);
+  if (prepare_status != VK_SUCCESS) {
+    observation.SetResult(prepare_status, device);
+    return prepare_status;
+  }
+  const VkResult result = State().native_layouts.Forward(
+      device, submit_count, prepared, [&](const VkSubmitInfo2* native) {
+        return State().text_overlay.QueueSubmit2(
+            queue, submit_count, native, host_fence, LockedHostSubmit2KHR, fence);
+      });
+  State().etc2.NoteGpuReadSubmission(device, staging_commands, fence,
+                                     host_fence, result);
   if (result == VK_SUCCESS)
     NoteVrSubmitted2(queue, submit_count, prepared);
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3581,6 +3924,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueBindSparse(
     VkQueue queue, std::uint32_t bind_info_count,
     const VkBindSparseInfo* bind_info, VkFence fence) {
   VulkanCallObservation observation("vkQueueBindSparse");
+  if (observation.RejectLostDevice(HostDispatchForQueue(queue).device))
+    return VK_ERROR_DEVICE_LOST;
   const PFN_vkQueueBindSparse host_bind =
       HostDispatchForQueue(queue).queue_bind_sparse;
   if (host_bind == nullptr) {
@@ -3589,7 +3934,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueBindSparse(
   }
   const VkResult result = State().text_overlay.QueueBindSparse(
       queue, bind_info_count, bind_info, fence, LockedHostBindSparse);
-  observation.SetResult(result);
+  observation.SetResult(result, HostDispatchForQueue(queue).device);
   return result;
 }
 
@@ -3610,7 +3955,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue queue) {
   if (fps_trace) {
     QueueIdleWaitTrace().Record(idle_start_ns);
   }
-  observation.SetResult(result);
+  observation.SetResult(result, HostDispatchForQueue(queue).device);
   return result;
 }
 
@@ -3626,7 +3971,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice device) {
                                        "vkDeviceWaitIdle", "wait");
   const VkResult result =
       State().text_overlay.DeviceWaitIdle(device, LockedHostDeviceWaitIdle);
-  observation.SetResult(result);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3710,8 +4055,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
     host_modes.resize(host_count);
   }
   const mocktail::graphics::PresentModePolicy policy = mocktail::graphics::CachedPresentModePolicy();
+  const bool disable_fifo = mocktail::graphics::HaswellFifoDisabled();
   const std::vector<VkPresentModeKHR> visible =
-      mocktail::graphics::FilterPresentModes(policy, host_modes);
+      mocktail::graphics::FilterPresentModes(policy, host_modes, disable_fifo);
+  if (disable_fifo && visible.empty()) {
+    *present_mode_count = 0;
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
   {
     AdapterState& state = State();
     std::lock_guard<std::mutex> lock(state.mutex);
@@ -3744,8 +4094,15 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
   VulkanCallObservation observation("vkQueuePresentKHR(adapter)");
   const AdapterCallScope nested_call;
   AdapterState& state = State();
-  const PFN_vkQueuePresentKHR host_present =
-      HostDispatchForQueue(queue).queue_present;
+  const auto& dispatch = HostDispatchForQueue(queue);
+  if (observation.RejectLostDevice(dispatch.device)) {
+    if (present_info != nullptr && present_info->pResults != nullptr) {
+      std::fill_n(present_info->pResults, present_info->swapchainCount,
+                  VK_ERROR_DEVICE_LOST);
+    }
+    return VK_ERROR_DEVICE_LOST;
+  }
+  const PFN_vkQueuePresentKHR host_present = dispatch.queue_present;
   const NotePresentFn note_present =
       state.note_present.load(std::memory_order_acquire);
   if (host_present == nullptr) {
@@ -3771,7 +4128,10 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
   VkSemaphore mirror_ready = VK_NULL_HANDLE;
   if (mirror && present_info) {
     const VkResult mirror_result = mirror(queue, present_info, &mirror_ready);
-    if (mirror_result < 0) return mirror_result;
+    if (mirror_result < 0) {
+      observation.SetResult(mirror_result, HostDispatchForQueue(queue).device);
+      return mirror_result;
+    }
     if (mirror_result == VK_SUCCESS) {
       // The blit consumed the guest's waits and signals mirror_ready.
       mirrored = *present_info;
@@ -3796,11 +4156,13 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
     for (std::uint32_t index = 0; index < present_info->swapchainCount;
          ++index) {
       const VkSwapchainKHR presented = present_info->pSwapchains[index];
-      Retirement().NotePresented(presented,
-                                 present_info->pImageIndices[index]);
-      Retirement().NoteResult(presented, present_info->pResults != nullptr
-                                             ? present_info->pResults[index]
-                                             : result);
+      const auto chain_result = present_info->pResults ? present_info->pResults[index] : result;
+      if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
+          (chain_result == VK_SUCCESS || chain_result == VK_SUBOPTIMAL_KHR)) {
+        Retirement().NotePresented(presented, present_info->pImageIndices[index]);
+      }
+      ObserveDeviceLoss(HostDispatchForQueue(queue).device, chain_result);
+      Retirement().NoteResult(presented, chain_result);
     }
   }
   const VkResult normalized_result = NormalizeSwapchainResult(result);
@@ -3815,7 +4177,7 @@ vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info) {
           NormalizeSwapchainResult(present_info->pResults[index]);
     }
   }
-  observation.SetResult(normalized_result);
+  observation.SetResult(normalized_result, HostDispatchForQueue(queue).device);
   return normalized_result;
 }
 
@@ -3970,6 +4332,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(
                                        "vkCreateImage", "memory");
   const VkResult result =
       State().etc2.CreateImage(device, create_info, allocator, image);
+  if (result == VK_SUCCESS && image && create_info)
+    State().native_layouts.Created(device, *image, *create_info);
   const auto record = State().vr_record_image.load(std::memory_order_acquire);
   if (result == VK_SUCCESS && record != nullptr && image != nullptr) {
     record(device, *image, create_info);
@@ -3985,6 +4349,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyImage(
   if (note != nullptr && image != VK_NULL_HANDLE) {
     note(image);
   }
+  State().native_layouts.Destroyed(device, image);
   State().etc2.DestroyImage(device, image, allocator);
 }
 
@@ -4006,6 +4371,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSampler(
     VkDevice device, const VkSamplerCreateInfo* create_info,
     const VkAllocationCallbacks* allocator, VkSampler* sampler) {
   return State().etc2.CreateSampler(device, create_info, allocator, sampler);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(
+    VkDevice device, const VkBufferCreateInfo* info,
+    const VkAllocationCallbacks* allocator, VkBuffer* buffer) {
+  return State().etc2.CreateBuffer(device, info, allocator, buffer);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkBindBufferMemory(VkDevice device,
@@ -4216,9 +4587,9 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPushDescriptorSetWithTemplateKHR(
 VKAPI_ATTR void VKAPI_CALL vkCmdExecuteCommands(
     VkCommandBuffer command_buffer, std::uint32_t count,
     const VkCommandBuffer* secondaries) {
-  State().etc2.CmdExecuteCommands(
-      HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
-      count, secondaries);
+  const auto device = HostDispatchForCommandBuffer(command_buffer).device;
+  State().native_layouts.Execute(device, command_buffer, count, secondaries);
+  State().etc2.CmdExecuteCommands(device, command_buffer, count, secondaries);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
@@ -4334,7 +4705,12 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
           &image.dstQueueFamilyIndex, &image.oldLayout, image.newLayout);
     images = adjusted.data();
   }
-  State().etc2.CmdPipelineBarrier(HostDispatchForCommandBuffer(command).device,
+  const auto device = HostDispatchForCommandBuffer(command).device;
+  std::vector<VkImageMemoryBarrier> repaired;
+  images = State().native_layouts.RepairBarrierScopes(
+      device, image_count, images, &src, &dst, &repaired);
+  State().native_layouts.Record(device, command, image_count, images);
+  State().etc2.CmdPipelineBarrier(device,
                                   command, src, dst, flags, memory_count,
                                   memory, buffer_count, buffers, image_count,
                                   images);
@@ -4361,8 +4737,26 @@ static void ForwardVrBarrier2(VkCommandBuffer command,
     adjusted_info.pImageMemoryBarriers = adjusted.data();
     info = &adjusted_info;
   }
-  State().etc2.CmdPipelineBarrier2(HostDispatchForCommandBuffer(command).device,
-                                   command, info);
+  const auto device = HostDispatchForCommandBuffer(command).device;
+  std::vector<VkImageMemoryBarrier2> repaired;
+  VkDependencyInfo repaired_info{};
+  if (info) {
+    const auto* images = info->pImageMemoryBarriers;
+    // Extension chains can change dependency semantics; the compatibility
+    // repair only understands the core dependency form.
+    if (!info->pNext) {
+      images = State().native_layouts.RepairBarrierScopes2(
+          device, info->imageMemoryBarrierCount, images, &repaired);
+    }
+    if (images != info->pImageMemoryBarriers) {
+      repaired_info = *info;
+      repaired_info.pImageMemoryBarriers = images;
+      info = &repaired_info;
+    }
+    State().native_layouts.Record(device, command, info->imageMemoryBarrierCount,
+                                  info->pImageMemoryBarriers, !info->pNext);
+  }
+  State().etc2.CmdPipelineBarrier2(device, command, info);
 }
 VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(VkCommandBuffer command,
                                                  const VkDependencyInfo *info) {
@@ -4378,8 +4772,16 @@ VKAPI_ATTR VkResult VKAPI_CALL mocktail_vulkan_submit_synchronized(
     const VkSubmitInfo *submits, VkFence fence) {
   if (!raw)
     return VK_ERROR_INITIALIZATION_FAILED;
-  const QueueCallGuard guard(device, queue);
-  return raw(queue, count, submits, fence);
+  const VkResult result = [&] {
+    const QueueCallGuard guard(device, queue);
+    // Preparation or a previous internal submit may have observed loss since
+    // the outer adapter entry point checked the device.
+    if (Retirement().DeviceLost(device))
+      return VK_ERROR_DEVICE_LOST;
+    return raw(queue, count, submits, fence);
+  }();
+  ObserveDeviceLoss(device, result);
+  return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -4397,8 +4799,10 @@ VKAPI_ATTR void VKAPI_CALL vkCmdWaitEvents(
     const VkMemoryBarrier* memory, std::uint32_t buffer_count,
     const VkBufferMemoryBarrier* buffers, std::uint32_t image_count,
     const VkImageMemoryBarrier* images) {
+  const auto device = HostDispatchForCommandBuffer(command_buffer).device;
+  State().native_layouts.Record(device, command_buffer, image_count, images, false);
   State().etc2.CmdWaitEvents(
-      HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
+      device, command_buffer,
       event_count, events, source_stage, destination_stage, memory_count,
       memory, buffer_count, buffers, image_count, images);
 }
@@ -4406,8 +4810,14 @@ VKAPI_ATTR void VKAPI_CALL vkCmdWaitEvents(
 VKAPI_ATTR void VKAPI_CALL vkCmdWaitEvents2(
     VkCommandBuffer command_buffer, std::uint32_t event_count,
     const VkEvent* events, const VkDependencyInfo* dependencies) {
+  const auto device = HostDispatchForCommandBuffer(command_buffer).device;
+  if (dependencies)
+    for (uint32_t i = 0; i < event_count; ++i)
+      State().native_layouts.Record(device, command_buffer,
+          dependencies[i].imageMemoryBarrierCount,
+          dependencies[i].pImageMemoryBarriers, false);
   State().etc2.CmdWaitEvents2(
-      HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
+      device, command_buffer,
       event_count, events, dependencies);
 }
 
@@ -4420,4 +4830,3 @@ VKAPI_ATTR void VKAPI_CALL vkCmdSetEvent2(VkCommandBuffer command_buffer,
 }
 
 } // extern "C"
-

@@ -97,6 +97,9 @@ class SwapchainRetirement final {
   void NoteAcquired(VkSwapchainKHR swapchain, std::uint32_t image_index);
   void NotePresented(VkSwapchainKHR swapchain, std::uint32_t image_index);
   void NoteResult(VkSwapchainKHR swapchain, VkResult result);
+  void MarkDeviceLost(VkDevice device);
+  bool DeviceLost(VkDevice device);
+  void ForgetDevice(VkDevice device);
   // A failed create still retires its oldSwapchain.
   void Retired(VkSwapchainKHR old_swapchain);
   // Returns what to destroy now; the last live swapchain is held instead.
@@ -130,9 +133,11 @@ class SwapchainRetirement final {
   std::mutex mutex_;
   std::unordered_map<VkSwapchainKHR, Live> live_;
   std::unordered_set<VkSwapchainKHR> retired_;
+  std::unordered_set<VkDevice> lost_devices_;
   std::unordered_map<VkSurfaceKHR, SurfaceUse> surfaces_;
   HeldSwapchain held_;
   std::atomic<bool> enabled_{false};
+  std::atomic<bool> has_lost_devices_{false};
 };
 
 }  // namespace mocktail::graphics

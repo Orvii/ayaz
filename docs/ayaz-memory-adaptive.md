@@ -1,5 +1,7 @@
 # Ayaz host memory and texture improvements
 
+> The implementation and measurements below describe the historical PR, before synchronous-only CPU preparation. The async dispatcher and its retained batch cache have since been removed. The opt-in worker-pressure sample now runs at most once per second during synchronous preparation.
+
 > Historical benchmark numbers below refer to the original PR before native upstream integration. They are not measurements of the combined branch. See [integration notes](native-perf-integration.md).
 
 Base: `89567bf` (main after PR #17). Changes are confined to host

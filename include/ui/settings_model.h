@@ -111,6 +111,10 @@ inline constexpr std::size_t kNoChoice = static_cast<std::size_t>(-1);
 // stands for. kNoChoice when the file holds a value the window does not list.
 std::size_t ChoiceIndex(const Setting& setting, std::string_view value);
 
+// The restricted desktop Haswell Vulkan presentation choices. A saved FIFO
+// value is displayed as the mailbox mode used at launch, without editing YAML.
+Setting HaswellPresentModeSetting(const Setting& setting);
+
 struct DeviceChoice {
   std::string value;
   std::string label;

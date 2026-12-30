@@ -16,7 +16,7 @@ const auto kBinary = reinterpret_cast<VkSemaphore>(0x500);
 struct Decoder {
   bool tracked = true;
   bool decode = true;
-  bool signal = true;
+  bool obsolete_wait = true;
   std::vector<bool> async;
   std::vector<VkCommandBuffer> seen;
 
@@ -27,7 +27,8 @@ struct Decoder {
     async.push_back(allow_async);
     seen.insert(seen.end(), buffers, buffers + count);
     Etc2SubmitWait result;
-    if (signal && allow_async) {
+    EXPECT_FALSE(allow_async);
+    if (obsolete_wait) {
       result.semaphore = kWait;
       result.value = async.size();
     }
@@ -55,7 +56,7 @@ TEST(Etc2Submit, SkipsUntrackedWorkAndPreservesEmptyCalls) {
   EXPECT_EQ(scratch.arrays.capacity(), 0u);
 }
 
-TEST(Etc2Submit, PreservesBinaryWaitsSignalsAndEarlierTimelinePointers) {
+TEST(Etc2Submit, PreservesGuestWaitsSignalsAndExtensionPointers) {
   Decoder decoder;
   VkProtectedSubmitInfo extension{};
   extension.sType = VK_STRUCTURE_TYPE_PROTECTED_SUBMIT_INFO;
@@ -80,26 +81,18 @@ TEST(Etc2Submit, PreservesBinaryWaitsSignalsAndEarlierTimelinePointers) {
     ASSERT_EQ(result[i].commandBufferCount, 2u);
     EXPECT_EQ(result[i].pCommandBuffers[0], kDecode);
     EXPECT_EQ(result[i].pCommandBuffers[1], kCommand);
-    ASSERT_EQ(result[i].waitSemaphoreCount, 2u);
-    EXPECT_EQ(result[i].pWaitSemaphores[0], kBinary);
-    EXPECT_EQ(result[i].pWaitSemaphores[1], kWait);
-    EXPECT_EQ(result[i].pWaitDstStageMask[0], stage);
-    EXPECT_EQ(result[i].pWaitDstStageMask[1], VK_PIPELINE_STAGE_TRANSFER_BIT);
-    const auto* timeline =
-        static_cast<const VkTimelineSemaphoreSubmitInfo*>(result[i].pNext);
-    ASSERT_NE(timeline, nullptr);
-    EXPECT_EQ(timeline->pNext, &extension);
-    ASSERT_EQ(timeline->waitSemaphoreValueCount, 2u);
-    EXPECT_EQ(timeline->pWaitSemaphoreValues[0], 0u);
-    EXPECT_EQ(timeline->pWaitSemaphoreValues[1], i == 1 ? 1u : 2u);
-    ASSERT_EQ(timeline->signalSemaphoreValueCount, 1u);
-    EXPECT_EQ(timeline->pSignalSemaphoreValues[0], 0u);
+    ASSERT_EQ(result[i].waitSemaphoreCount, 1u);
+    EXPECT_EQ(result[i].pWaitSemaphores, input[i].pWaitSemaphores);
+    EXPECT_EQ(result[i].pWaitDstStageMask, input[i].pWaitDstStageMask);
+    EXPECT_EQ(result[i].signalSemaphoreCount, 1u);
+    EXPECT_EQ(result[i].pSignalSemaphores, input[i].pSignalSemaphores);
+    EXPECT_EQ(result[i].pNext, &extension);
     EXPECT_EQ(input[i].pNext, &extension);
     EXPECT_EQ(input[i].commandBufferCount, 1u);
   }
 }
 
-TEST(Etc2Submit, FixedExtensionArraysDisableAsyncAndRespectDeviceGroups) {
+TEST(Etc2Submit, PreservesFixedExtensionArraysAndDeviceGroups) {
   Decoder decoder;
   VkTimelineSemaphoreSubmitInfo timeline{};
   timeline.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
@@ -148,34 +141,30 @@ TEST(Etc2Submit, Submit2KeepsOrderOnBothSidesOfInlineLimit) {
                 decoder.seen[i]);
       EXPECT_EQ(result->pCommandBufferInfos[i + 1].deviceMask, 1u);
     }
-    ASSERT_EQ(result->waitSemaphoreInfoCount, 2u);
-    EXPECT_EQ(result->pWaitSemaphoreInfos[0].semaphore, kBinary);
-    EXPECT_EQ(result->pWaitSemaphoreInfos[1].semaphore, kWait);
-    EXPECT_EQ(result->pWaitSemaphoreInfos[1].value, 1u);
-    EXPECT_EQ(result->pWaitSemaphoreInfos[1].stageMask,
-              VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT);
+    ASSERT_EQ(result->waitSemaphoreInfoCount, 1u);
+    EXPECT_EQ(result->pWaitSemaphoreInfos, &binary);
     EXPECT_EQ(input.commandBufferInfoCount, count);
   }
 }
 
-TEST(Etc2Submit, NoMatchReturnsOriginalAndWaitOnlyKeepsCommands) {
+TEST(Etc2Submit, NoGpuDecodeReturnsOriginalEvenWithObsoleteWait) {
   Decoder decoder;
   decoder.decode = false;
   VkSubmitInfo input{};
   input.commandBufferCount = 1;
   input.pCommandBuffers = &kCommand;
   for (bool signal : {false, true}) {
-    decoder.signal = signal;
+    decoder.obsolete_wait = signal;
     SubmitScratch<VkSubmitInfo> scratch;
     const auto* result = PrepareEtc2Submit(decoder, kQueue, 1, &input, scratch);
-    EXPECT_EQ(result == &input, !signal);
+    EXPECT_EQ(result, &input);
     EXPECT_EQ(result->pCommandBuffers, &kCommand);
-    EXPECT_EQ(result->waitSemaphoreCount, signal ? 1u : 0u);
-    EXPECT_EQ(scratch.arrays.empty(), !signal);
+    EXPECT_EQ(result->waitSemaphoreCount, 0u);
+    EXPECT_TRUE(scratch.arrays.empty());
   }
 }
 
-TEST(Etc2Submit, ReuseClearsTimelineAndBinaryWaits) {
+TEST(Etc2Submit, ReusePreservesCurrentGuestWaitArrays) {
   Decoder decoder;
   VkSubmitInfo input{};
   input.commandBufferCount = 1;
@@ -193,15 +182,12 @@ TEST(Etc2Submit, ReuseClearsTimelineAndBinaryWaits) {
   input.pWaitDstStageMask = nullptr;
   const auto* result = PrepareEtc2Submit(decoder, kQueue, 1, &input, scratch);
   ASSERT_NE(result, &input);
-  ASSERT_EQ(result->waitSemaphoreCount, 1u);
-  EXPECT_EQ(result->pWaitSemaphores[0], kWait);
-  const auto* timeline =
-      static_cast<const VkTimelineSemaphoreSubmitInfo*>(result->pNext);
-  ASSERT_NE(timeline, nullptr);
-  EXPECT_EQ(timeline->waitSemaphoreValueCount, 1u);
-  EXPECT_EQ(timeline->pWaitSemaphoreValues[0], 2u);
-  EXPECT_EQ(timeline->signalSemaphoreValueCount, 0u);
-  EXPECT_EQ(timeline->pSignalSemaphoreValues, nullptr);
+  ASSERT_EQ(result->waitSemaphoreCount, 0u);
+  EXPECT_EQ(result->pWaitSemaphores, nullptr);
+  EXPECT_EQ(result->pWaitDstStageMask, nullptr);
+  EXPECT_EQ(result->pNext, nullptr);
+  EXPECT_EQ(result->signalSemaphoreCount, 0u);
+  EXPECT_EQ(result->pSignalSemaphores, nullptr);
   decoder.tracked = false;
   EXPECT_EQ(PrepareEtc2Submit(decoder, kQueue, 1, &input, scratch), &input);
 }
@@ -236,7 +222,7 @@ TEST(Etc2Submit, ScratchLeaseReusesStorageButIsReentrant) {
   const auto* second = PrepareEtc2Submit(decoder, kQueue, 1, &input, next);
   ASSERT_EQ(second->commandBufferInfoCount, 2u);
   EXPECT_EQ(second->pCommandBufferInfos[1].commandBuffer, kCommand);
-  EXPECT_EQ(second->waitSemaphoreInfoCount, 1u);
+  EXPECT_EQ(second->waitSemaphoreInfoCount, 0u);
 }
 
 }  // namespace

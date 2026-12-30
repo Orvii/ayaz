@@ -12,6 +12,12 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Changed
 
+- Clamp block-rounded streamed ETC2 tail copies between decoded 1x Haswell images to the real mip dimensions, including copy-image2. Reject regions beyond a rounded edge instead of submitting them.
+- Bound desktop Haswell CPU ETC2 decode scratch to ordered 16 MiB windows (or one larger indivisible upload) when texture overrides are inactive, while keeping the compressed source snapshot and GPU submission order intact. Release oversized scratch after the workers finish.
+- Desktop Haswell releases fully empty ETC2 staging blocks inline after both recorded command ownership and GPU reads end. Actual backing-memory frees invalidate the cached free-memory estimate for the next upscale decision; destroying an image alone does not credit driver memory.
+- Desktop Haswell uses adaptive automatic ETC2 enlargement: 4x while the first half of a conservative budget fits, 2x within the remaining budget, and 1x when neither fits. Limit the budget to one sixteenth of the reported local heap or 64 MiB, whichever is smaller, with a 32 MiB fallback for unknown heap size. Existing texture images retain their original sizes.
+- Remove asynchronous CPU ETC2 upload preparation on all Vulkan devices. CPU gathering, decoding and emission now finish before submission; the emulation no longer creates or signals a CPU decode timeline. Parallel CPU workers, GPU decoding where enabled, guest timeline support and GPU-completion staging guards remain. This simplifies synchronization; it is not a proven GPU-hang fix and may affect frame time.
+- The host performance guide now explains how to compare two HASVK drivers on desktop Haswell with the same Mailbox, CPU decode and 1x texture profile. It records texture corruption, the first GPU hang and recovery as separate outcomes so a successful restart is not mistaken for a stability fix.
 - The independent solver that checks Roblox addresses for maintainers finishes much sooner, with the same results.
 - Reject duplicate JSON keys in offline frame-trial manifests and traces.
 - Include the bounded host allocator regression suite in CI without requiring jemalloc.
@@ -23,6 +29,16 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Fixed
 
+- Recheck observed Vulkan device loss at the synchronized host submit boundary and record loss returned by that path. This prevents forwarding submissions to a device already known to be lost; it does not prevent the initial GPU hang.
+- Haswell ETC2 uploads now keep guest mappings and staging slices alive until the GPU has finished reading them. Completed fences retire those slices, partial mip writes are ordered with the required transfer visibility, and checked upload spans reject overflow instead of creating an invalid copy. These are Vulkan resource-lifetime and synchronization fixes; they are not presented as proof that the first GPU hang is prevented.
+- Request supported core robust buffer access on desktop Haswell when compatible with the guest feature chain, to limit the effects of out-of-range vertex attributes and shader buffer accesses. Skip incompatible update-after-bind requests and leave other devices and VR unchanged. The host-only guard can be disabled with `MOCKTAIL_HASWELL_ROBUST_BUFFERS=0`; first-hang and geometry prevention remain unproven.
+- Desktop Haswell Vulkan now uses the conservative launch path: synchronous CPU ETC2 preparation, no GPU BC transcode, no Vulkan text overlay, disabled device/swapchain reuse, and Mailbox by default. FIFO is excluded on desktop Haswell; an unsupported Immediate request uses a supported non-FIFO mode, and the adapter fails rather than silently falling back to FIFO. Guest chat text and the caret remain available through the fallback path, while VR and non-Haswell launches retain their existing presentation and device-reuse policy.
+- Skip empty native atlas tracking paths using atomic state hints; keep real layout bookkeeping and transfer barrier repairs under the existing mutex.
+- Native 3D atlas initialization and transfer barriers are scoped to the actual image and mip ranges, and write-only Haswell storage-image compatibility is qualified by the real device identity and feature chain rather than by a broad driver/version assumption.
+- After an observed Vulkan device loss, reject new submit, sparse bind, present, acquire and swapchain creation calls on that device before forwarding them to the host. Keep cleanup available and clear the loss state on device destruction.
+- Preserve extension-bearing synchronization2 dependencies without native atlas barrier repair or a synthesized first-use layout.
+- Restrict the adapter's synchronization-only presentation bridge and Haswell native atlas prelude to a single unprotected graphics queue without device-group semantics. Preserve ordinary host presentation for unsupported queue configurations.
+- Presentation handoff now keeps acquire and present semaphores until completion evidence exists, and deferred swapchain destruction does not release linked resources merely because a private submit or device-idle call returned. The adapter forwards actual acquire results and guest fence generations into this tracking; reset and destruction invalidate old associations instead of proving completion. Haswell retires host swapchains inline after the required WSI evidence, rather than handing destruction to a background thread. The independent Vulkan progress watchdog keeps polling when the SDL event pump is blocked; the bounded device-loss/restart path remains separate from these first-hang prevention measures.
 - The game no longer freezes for about 1.7 seconds, 45 seconds after launch, in some sessions.
 - The FPS and ping overlay stays on screen when your connection drops. A ping it can't measure reads
   `-- ms`, and the real one comes back with the connection.
