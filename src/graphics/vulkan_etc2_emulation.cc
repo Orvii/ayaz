@@ -3740,6 +3740,16 @@ struct VulkanEtc2Emulation::State {
 
   // Collected primary first, then its secondaries, so they run by order.
   void FillBlockCopies(const std::vector<BlockCopy>& block_copies) {
+    // Copies already in command order do not need a temporary sort buffer.
+    if (std::is_sorted(block_copies.begin(), block_copies.end(),
+                       [](const BlockCopy& a, const BlockCopy& b) {
+                         return a.order < b.order;
+                       })) {
+      for (const BlockCopy& copy : block_copies) {
+        FillBlockCopy(copy);
+      }
+      return;
+    }
     std::vector<const BlockCopy*> ordered;
     ordered.reserve(block_copies.size());
     for (const BlockCopy& copy : block_copies) {
@@ -4728,21 +4738,26 @@ void VulkanEtc2Emulation::DestroySampler(
   if (dev == nullptr || dev->destroy_sampler == nullptr) {
     return;
   }
-  std::vector<VkSampler> shifted;
-  if (sampler != VK_NULL_HANDLE) {
+  // Plain samplers have no LOD state to erase. A filter collision still
+  // falls back to the exact lookup; a live sampler's lifetime is externally
+  // synchronized by the application.
+  decltype(state_->clamped_samplers)::node_type clamped;
+  if (sampler != VK_NULL_HANDLE &&
+      state_->clamped_filter[State::ClampedSlot(sampler)].load(
+          std::memory_order_acquire) != 0) {
     std::unique_lock<std::shared_mutex> lock(state_->lod_mutex);
-    const auto it = state_->clamped_samplers.find(sampler);
-    if (it != state_->clamped_samplers.end()) {
-      for (const auto& [top, copy] : it->second.shifted) {
-        shifted.push_back(copy);
-      }
-      state_->clamped_samplers.erase(it);
+    clamped = state_->clamped_samplers.extract(sampler);
+    if (!clamped.empty()) {
       state_->RemoveClampedSampler(sampler);
       state_->UpdatePairsPossible();
     }
   }
-  for (VkSampler copy : shifted) {
-    dev->destroy_sampler(device, copy, nullptr);
+  if (!clamped.empty()) {
+    // The extracted node keeps the shifted handles alive without a copy or
+    // an allocation. As before, call the driver outside the LOD lock.
+    for (const auto& entry : clamped.mapped().shifted) {
+      dev->destroy_sampler(device, entry.second, nullptr);
+    }
   }
   dev->destroy_sampler(device, sampler, allocator);
 }
@@ -6489,20 +6504,6 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
         return !item.upload.keep_only ||
                item.upload.compressed > kMaxInlineKeepBytes;
       });
-  std::vector<VkImage> touched;
-  touched.reserve(work.size() + 2 * block_copies.size());
-  for (const Work& item : work) {
-    touched.push_back(item.upload.image);
-  }
-  for (const BlockCopy& copy : block_copies) {
-    touched.push_back(copy.image);
-    touched.push_back(copy.keep);
-  }
-  std::sort(touched.begin(), touched.end());
-  touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
-  touched.erase(std::remove(touched.begin(), touched.end(), VK_NULL_HANDLE),
-                touched.end());
-
   TraceScope trace_scope(ActiveProfileTrace(),
                          async ? "etc2 gather" : "etc2 decode", "texture");
   // Mapped Vulkan memory is uncached or write-combined, which makes the
@@ -6600,6 +6601,22 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       }
     }
   }
+
+  // Only queued batches publish image tickets; synchronous preparation has
+  // already returned and does not need to collect or sort these handles.
+  std::vector<VkImage> touched;
+  touched.reserve(work.size() + 2 * block_copies.size());
+  for (const Work& item : work) {
+    touched.push_back(item.upload.image);
+  }
+  for (const BlockCopy& copy : block_copies) {
+    touched.push_back(copy.image);
+    touched.push_back(copy.keep);
+  }
+  std::sort(touched.begin(), touched.end());
+  touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+  touched.erase(std::remove(touched.begin(), touched.end(), VK_NULL_HANDLE),
+                touched.end());
 
   batch->block_copies = std::move(block_copies);
   // The staging these uploads write into must outlive the decode, so the
