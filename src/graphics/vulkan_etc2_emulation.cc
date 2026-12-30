@@ -346,7 +346,7 @@ struct ImageRecord {
 
 // The application's levels of an image, planned unscaled and recorded
 // below its top levels.
-ImageRecord NativeRecord(const ImageRecord& record) {
+inline ImageRecord NativeRecord(const ImageRecord& record) {
   ImageRecord native = record;
   native.scale = 1;
   native.top = 0;
@@ -356,7 +356,7 @@ ImageRecord NativeRecord(const ImageRecord& record) {
 
 // Top host level `level`: level 0 planned at the factor that level has.
 // `top` stays, so its uploads are marked as top levels.
-ImageRecord TopRecord(const ImageRecord& record, std::uint32_t level) {
+inline ImageRecord TopRecord(const ImageRecord& record, std::uint32_t level) {
   ImageRecord top = record;
   top.scale = record.scale >> level;
   top.mip_offset = level;
@@ -422,7 +422,7 @@ void TraceTextureBytes(const EmulatedTextureBytes& totals, std::uint64_t now) {
   trace->Counter("compressed texture (MB)", now, totals.compressed / kMegabyte);
 }
 
-bool IsColorFormat(EtcFormat format) {
+inline bool IsColorFormat(EtcFormat format) {
   return format == EtcFormat::kEtc2Rgb8 || format == EtcFormat::kEtc2Rgb8A1 ||
          format == EtcFormat::kEtc2Rgba8;
 }
@@ -660,19 +660,19 @@ void KeepIn(BlockCopy* copy, VkImage destination, const ImageRecord& record,
       (std::max<std::uint32_t>(1, record.height >> mip) + 3) / 4;
 }
 
-bool IsSmallMip(const ImageRecord& record, std::uint32_t mip) {
+inline bool IsSmallMip(const ImageRecord& record, std::uint32_t mip) {
   return std::max<std::uint32_t>(record.width >> mip, record.height >> mip) <=
          kSmallTextureMaxExtent;
 }
 
 // New images become BC: always with Compress Textures on, and while video
 // memory is low with it off.
-bool CompressesTextures(const HostDevice& dev) {
+inline bool CompressesTextures(const HostDevice& dev) {
   return dev.bc_textures ||
          (dev.bc_fallback && dev.bc_low_memory.load(std::memory_order_acquire));
 }
 
-bool DecodesOnCpu(const HostDevice& dev, const ImageRecord& record) {
+inline bool DecodesOnCpu(const HostDevice& dev, const ImageRecord& record) {
   return dev.gpu == nullptr || dev.copy_buffer == nullptr ||
          record.scale != 1 || record.may_override;
 }
@@ -957,7 +957,7 @@ inline void CopyHostVisibleMemory(std::uint8_t* dst, const std::uint8_t* src,
 // Packs each upload's compressed bytes into `destination`, dropping the row
 // and layer padding the application may have asked for. Sources are parallel
 // to `uploads`.
-void GatherCompressed(const std::vector<PendingUpload>& uploads,
+inline void GatherCompressed(const std::vector<PendingUpload>& uploads,
                       const std::vector<const std::uint8_t*>& sources,
                       std::uint8_t* destination) {
   VkDeviceSize offset = 0;
@@ -1037,7 +1037,7 @@ void ScaleRgba(const std::uint8_t* source, std::uint32_t source_width,
 // scaled record. A region reaching the application mip's edge reaches the
 // host mip's edge; block-rounded overhang is dropped rather than scaled.
 // `texels` receives the application texels inside the mip.
-bool ScaledAxis(std::uint32_t base, std::uint32_t scale, std::uint32_t mip,
+inline bool ScaledAxis(std::uint32_t base, std::uint32_t scale, std::uint32_t mip,
                 std::int32_t offset, std::uint32_t extent,
                 std::uint32_t* texels, std::uint32_t* host_start,
                 std::uint32_t* host_end) {
@@ -1063,7 +1063,7 @@ bool ScaledAxis(std::uint32_t base, std::uint32_t scale, std::uint32_t mip,
 
 // Host-side bounds of an application region on one image; unscaled images
 // keep the region as given.
-bool HostRegion(const ImageRecord* record, std::uint32_t mip,
+inline bool HostRegion(const ImageRecord* record, std::uint32_t mip,
                 VkOffset3D offset, VkExtent3D extent, VkOffset3D* start,
                 VkOffset3D* end) {
   if (record == nullptr || record->scale <= 1) {

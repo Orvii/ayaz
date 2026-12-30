@@ -54,14 +54,14 @@ constexpr std::array<EacModifierVector, 16> MakeEacModifierVectors() {
 
 inline constexpr auto kEacModifierVectors = MakeEacModifierVectors();
 
-[[maybe_unused]] std::uint8_t Clamp255(int value) {
+[[maybe_unused]] inline std::uint8_t Clamp255(int value) {
   return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
 }
 
-int Expand4(int value) { return (value << 4) | value; }
-int Expand5(int value) { return (value << 3) | (value >> 2); }
-int Expand6(int value) { return (value << 2) | (value >> 4); }
-int Expand7(int value) { return (value << 1) | (value >> 6); }
+inline int Expand4(int value) { return (value << 4) | value; }
+inline int Expand5(int value) { return (value << 3) | (value >> 2); }
+inline int Expand6(int value) { return (value << 2) | (value >> 4); }
+inline int Expand7(int value) { return (value << 1) | (value >> 6); }
 
 inline std::uint32_t MakeRgba32(int r, int g, int bl, int a) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
@@ -387,7 +387,7 @@ constexpr std::uint64_t kBlocksPerBand = 4096;
 // pooled worker costs microseconds, so the floor only has to cover that.
 constexpr std::uint64_t kParallelMinimumBlocks = 4096;
 
-bool ImageFits(EtcFormat format, const std::uint8_t* source,
+inline bool ImageFits(EtcFormat format, const std::uint8_t* source,
                std::size_t source_bytes, std::uint32_t width,
                std::uint32_t height, const std::uint8_t* destination,
                std::size_t destination_bytes) {
