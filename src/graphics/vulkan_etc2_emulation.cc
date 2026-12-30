@@ -2,6 +2,7 @@
 #include "developer-telemetry.h"
 
 #include "vulkan_etc2_policy.h"
+#include "vulkan_extent_guard.h"
 #include "etc2_checked_sizes.h"
 #include "etc2_staging_write_run.h"
 #include "etc2_gpu_decode_session.h"
@@ -4702,8 +4703,12 @@ VkResult VulkanEtc2Emulation::CreateImage(VkDevice device,
   if (dev == nullptr || dev->create_image == nullptr) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  if (!create_info || !image ||
+      !detail::ValidImageExtent(create_info->extent)) {
+    return VK_ERROR_UNKNOWN;
+  }
   Etc2EmulatedFormat format;
-  if (!dev->emulated || create_info == nullptr ||
+  if (!dev->emulated ||
       !LookupEmulatedEtc2Format(create_info->format, &format)) {
     return dev->create_image(device, create_info, allocator, image);
   }

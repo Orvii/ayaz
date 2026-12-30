@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "etc2-submit.h"
+#include "vulkan_extent_guard.h"
 #include "native_atlas_layout.h"
 #include "storage_image_write_features.h"
 #include "haswell_robust_buffers.h"
@@ -3167,6 +3168,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
       HostDeviceProc(device, "vkCreateSwapchainKHR"));
   if (host_create == nullptr || create_info == nullptr ||
       swapchain == nullptr) {
+    observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  // Zero extent is not a usable swapchain. Leave the existing chain alone
+  // and let the caller retry after the window lifecycle observes a usable size.
+  if (!mocktail::graphics::detail::ValidSwapchainExtent(
+          create_info->imageExtent)) {
     observation.SetResult(VK_ERROR_INITIALIZATION_FAILED);
     return VK_ERROR_INITIALIZATION_FAILED;
   }

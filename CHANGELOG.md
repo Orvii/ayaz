@@ -29,6 +29,8 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Fixed
 
+- Reject zero-sized Vulkan image and swapchain requests before forwarding them to the driver, without fabricating dimensions or retiring the existing swapchain.
+
 - Avoid a device-wide idle wait when a linked plain Vulkan swapchain can be fully retained until replacement presentation completion. Preserve the replacement link across rapid recreation even when a middle swapchain is destroyed first. This also covers out-of-date presents whose waits were enqueued; keep conservative waits for inline teardown, overlay resources and untracked handoffs. Hardware hang prevention remains unverified.
 
 - Recheck observed Vulkan device loss at the synchronized host submit boundary and record loss returned by that path. This prevents forwarding submissions to a device already known to be lost; it does not prevent the initial GPU hang.
