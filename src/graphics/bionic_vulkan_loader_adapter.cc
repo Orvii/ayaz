@@ -1879,7 +1879,7 @@ bool Etc2EmulatedPhysicalDevice(VkPhysicalDevice physical_device) {
 void ReleaseEtc2PoolCommandBuffers(VkDevice device,
                                    VkCommandPool command_pool) {
   // Runs on every pool reset, which the game does each frame per thread.
-  if (!State().etc2.HasCommands() && !State().native_layouts.HasCommands()) {
+  if (!State().etc2.HasCommandRecordings() && !State().native_layouts.HasCommands()) {
     return;
   }
   std::vector<VkCommandBuffer> command_buffers;
@@ -3746,7 +3746,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(
   }
   const VkResult result = host_begin(command_buffer, begin_info);
   if (result == VK_SUCCESS) {
-    State().etc2.ReleaseCommandBuffer(command_buffer);
+    State().etc2.BeginCommandBuffer(
+        HostDispatchForCommandBuffer(command_buffer).device, command_buffer,
+        begin_info ? begin_info->flags : VkCommandBufferUsageFlags{0});
     State().native_layouts.Reset(command_buffer);
   }
   static const auto note = ResolveProcessFunction<void (*)(VkCommandBuffer)>(

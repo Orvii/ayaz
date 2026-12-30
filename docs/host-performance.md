@@ -45,6 +45,16 @@ This can change shader performance and limits some out-of-range buffer
 access behavior; it is not index-buffer robustness2, a synchronization fix,
 or evidence that any particular draw accessed a buffer out of bounds.
 
+On desktop Haswell, completed CPU upload recordings declared with
+`VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT` can release their staging ranges
+as soon as the tracked submission fence proves completion. Reusable recordings,
+including reusable secondaries, retain their staging until reset or free.
+A recycled command-buffer handle does not inherit the old recording's
+completion or usage flags. GPU decoder command ownership is unchanged. See
+the [Vulkan command buffer lifecycle](https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html).
+This reduces the lifetime of completed upload ranges, not the size of a
+single pending submission or the CPU decode window.
+
 For a desktop Haswell presentation diagnostic, set
 `MOCKTAIL_HASWELL_PRESENT_BATCH=1`. The plain semaphore bridge submits an
 immutable primary command buffer with simultaneous-use enabled, rather than

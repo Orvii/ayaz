@@ -165,6 +165,8 @@ std::uint64_t Etc2FailureCount(const char* message);
 // command buffer is submitted. Every submit decodes again, as a native copy
 // re-reads its source on each execution.
 // Staging ranges live until their command buffer is begun, reset or freed.
+// Tracked Haswell CPU one-time recordings may release them earlier, after
+// confirmed completion of the submitted recording.
 // MOCKTAIL_DISABLE_ETC2_EMULATION=1 turns the emulation off.
 class VulkanEtc2Emulation final {
  public:
@@ -372,9 +374,15 @@ class VulkanEtc2Emulation final {
       const std::vector<VkCommandBuffer>& commands, VkFence guest,
       VkFence host, VkResult result);
   void CompleteGpuReadFence(VkDevice device, VkFence fence);
+  // Called after a successful host begin. Preserve one-time intent for the
+  // new recording only, never from a recycled command-buffer handle.
+  void BeginCommandBuffer(VkDevice device, VkCommandBuffer command_buffer,
+                          VkCommandBufferUsageFlags flags);
   // Retire staging only after its tracked GPU reads complete.
   void ReleaseCommandBuffer(VkCommandBuffer command_buffer);
   bool HasCommands() const;
+  // Includes flag-only recordings that need pool reset/free bookkeeping.
+  bool HasCommandRecordings() const;
   // Waits for the staging blocks being made or freed in the background.
   void FinishStagingWork();
 
@@ -391,6 +399,8 @@ class VulkanEtc2Emulation final {
   struct State;
 
  private:
+  // Caller holds the tracked submission transaction lock.
+  void RetireCompletedOneTimeReads(VkDevice device);
   State* state_;
 };
 

@@ -836,6 +836,9 @@ struct GpuReadCompletion {
   VkFence fence = VK_NULL_HANDLE;
   bool owned = false;
   std::atomic<bool> complete{false};
+  // Each handle is checked against this exact completion object before
+  // retiring its recording. An older fence cannot release a newer begin.
+  std::vector<VkCommandBuffer> one_time_commands;
 };
 
 struct CommandRecord {
@@ -1907,6 +1910,10 @@ struct VulkanEtc2Emulation::State {
   };
   std::unordered_map<VkDeviceMemory, Allocation> allocation_flags;
   std::unordered_map<VkCommandBuffer, CommandRecord> commands;
+  // Keep begin flags separate from upload records: flag-only draw command
+  // buffers must not turn on preparation for unrelated submissions.
+  std::unordered_map<VkCommandBuffer, VkDevice> one_time_recordings;
+  std::atomic<bool> has_one_time_recordings{false};
   // The adapter holds this across preparation and the actual host submit.
   // Keep private fences alive even after a guest command record is retired.
   std::mutex gpu_read_submit_mutex;
@@ -4594,6 +4601,13 @@ void VulkanEtc2Emulation::DestroyDevice(VkDevice device,
       it = it->second.device == device ? state_->commands.erase(it)
                                        : std::next(it);
     }
+    for (auto it = state_->one_time_recordings.begin();
+         it != state_->one_time_recordings.end();) {
+      it = it->second == device ? state_->one_time_recordings.erase(it)
+                                : std::next(it);
+    }
+    state_->has_one_time_recordings.store(
+        !state_->one_time_recordings.empty(), std::memory_order_release);
     // Drop guest bookkeeping before a new logical device can reuse handles.
     // This also covers loss teardown where the guest did not free each object.
     const auto erase_owned = [device](auto& entries) {
@@ -7372,6 +7386,7 @@ VkResult VulkanEtc2Emulation::CollectCompletedGpuReads(VkDevice device) {
       read->owned = false;
     }
   }
+  RetireCompletedOneTimeReads(device);
   {
     std::lock_guard<std::mutex> lock(state_->mutex);
     auto& reads = state_->gpu_reads;
@@ -7424,8 +7439,45 @@ void VulkanEtc2Emulation::NoteGpuReadSubmission(VkDevice device,
   state_->gpu_reads.push_back(read);
   for (auto command : commands) {
     const auto it = state_->commands.find(command);
-    if (it != state_->commands.end()) it->second.gpu_read = read;
+    if (it == state_->commands.end() || it->second.device != device) continue;
+    it->second.gpu_read = read;
+    const auto recording = state_->one_time_recordings.find(command);
+    // Only retire CPU upload records. GPU decoder command ownership is
+    // unchanged, even if its guest recording is marked one-time.
+    if (recording != state_->one_time_recordings.end() &&
+        recording->second == device && it->second.gpu_uploads.empty() &&
+        it->second.decode_commands.empty() && !it->second.staging.empty())
+      read->one_time_commands.push_back(command);
   }
+}
+
+void VulkanEtc2Emulation::RetireCompletedOneTimeReads(VkDevice device) {
+  if (!state_->has_one_time_recordings.load(std::memory_order_acquire)) return;
+  std::vector<Staging> released;
+  {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    for (const auto& read : state_->gpu_reads) {
+      if (read->device != device ||
+          !read->complete.load(std::memory_order_acquire)) continue;
+      for (VkCommandBuffer command : read->one_time_commands) {
+        const auto it = state_->commands.find(command);
+        const auto recording = state_->one_time_recordings.find(command);
+        if (it == state_->commands.end() || it->second.gpu_read != read ||
+            recording == state_->one_time_recordings.end() ||
+            recording->second != device) continue;
+        auto& staging = it->second.staging;
+        released.insert(released.end(), staging.begin(), staging.end());
+        state_->commands.erase(it);
+        state_->one_time_recordings.erase(recording);
+      }
+      read->one_time_commands.clear();
+    }
+    state_->has_commands.store(!state_->commands.empty(),
+                               std::memory_order_release);
+    state_->has_one_time_recordings.store(!state_->one_time_recordings.empty(),
+                                         std::memory_order_release);
+  }
+  if (!released.empty()) state_->ReleaseStaging(released);
 }
 
 void VulkanEtc2Emulation::CompleteGpuReadFence(VkDevice device, VkFence fence) {
@@ -7435,6 +7487,7 @@ void VulkanEtc2Emulation::CompleteGpuReadFence(VkDevice device, VkFence fence) {
       if (read->device == device && !read->owned && read->fence == fence)
         read->complete.store(true, std::memory_order_release);
   }
+  RetireCompletedOneTimeReads(device);
   ReleaseCommandBuffer(VK_NULL_HANDLE);
 }
 
@@ -7443,9 +7496,26 @@ bool VulkanEtc2Emulation::HasCommands() const {
          state_->has_parked_releases.load(std::memory_order_acquire);
 }
 
+bool VulkanEtc2Emulation::HasCommandRecordings() const {
+  return HasCommands() ||
+         state_->has_one_time_recordings.load(std::memory_order_acquire);
+}
+
+void VulkanEtc2Emulation::BeginCommandBuffer(
+    VkDevice device, VkCommandBuffer command_buffer,
+    VkCommandBufferUsageFlags flags) {
+  ReleaseCommandBuffer(command_buffer);
+  const auto* dev = state_->Find(device);
+  if (!dev || !dev->track_gpu_reads || !dev->haswell_adaptive_upscale ||
+      !(flags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT) ||
+      (flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT)) return;
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  state_->one_time_recordings[command_buffer] = device;
+  state_->has_one_time_recordings.store(true, std::memory_order_release);
+}
+
 void VulkanEtc2Emulation::ReleaseCommandBuffer(VkCommandBuffer command_buffer) {
-  if (!state_->has_commands.load(std::memory_order_acquire) &&
-      !state_->has_parked_releases.load(std::memory_order_acquire)) {
+  if (!HasCommandRecordings()) {
     return;
   }
   // A pending GPU read keeps its staging and decode commands parked rather
@@ -7471,6 +7541,11 @@ void VulkanEtc2Emulation::ReleaseCommandBuffer(VkCommandBuffer command_buffer) {
       }
       take(&it->staging, &it->decode_commands);
       it = parked.erase(it);
+    }
+    if (command_buffer != VK_NULL_HANDLE &&
+        state_->one_time_recordings.erase(command_buffer) != 0) {
+      state_->has_one_time_recordings.store(!state_->one_time_recordings.empty(),
+                                           std::memory_order_release);
     }
     const auto record = state_->commands.find(command_buffer);
     if (record != state_->commands.end()) {

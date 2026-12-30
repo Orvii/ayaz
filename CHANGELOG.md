@@ -16,6 +16,8 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Changed
 
+- Release completed one-time CPU ETC2 upload recordings on desktop Haswell without waiting for the guest to reset the command buffer. Reusable recordings retain their staging ranges.
+
 - Clamp block-rounded streamed ETC2 tail copies between decoded 1x Haswell images to the real mip dimensions, including copy-image2. Reject regions beyond a rounded edge instead of submitting them.
 - Bound desktop Haswell CPU ETC2 decode scratch to ordered 16 MiB windows (or one larger indivisible upload) when texture overrides are inactive, while keeping the compressed source snapshot and GPU submission order intact. Release oversized scratch after the workers finish.
 - Desktop Haswell releases fully empty ETC2 staging blocks inline after both recorded command ownership and GPU reads end. Actual backing-memory frees invalidate the cached free-memory estimate for the next upscale decision; destroying an image alone does not credit driver memory.

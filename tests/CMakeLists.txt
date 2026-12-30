@@ -1396,6 +1396,7 @@ add_executable(vulkan_etc2_emulation_test
   etc2_pending_staging_test.cc
   vulkan_resize_extent_test.cc
   etc2_resize_completion_test.cc
+  etc2_one_time_staging_test.cc
   etc2_scaled_copy_bounds_test.cc
   etc2_sync_only_test.cc
   vulkan_etc2_emulation_test.cc
