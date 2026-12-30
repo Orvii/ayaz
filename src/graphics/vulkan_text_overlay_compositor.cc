@@ -1038,6 +1038,7 @@ VkResult VulkanTextOverlayCompositor::DestroySwapchain(VkDevice device,
     VkSwapchainKHR swapchain, std::function<void()> host_destroy, bool allow_defer) {
   VkResult result = VK_SUCCESS;
   bool deferred = false;
+  std::vector<std::function<void()>> orphaned;
   if (impl_ && device && swapchain) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (auto* state = impl_->FindDevice(device)) {
@@ -1070,6 +1071,18 @@ VkResult VulkanTextOverlayCompositor::DestroySwapchain(VkDevice device,
                           return !image.plain_present.untracked_submission;
                         });
         if (!defer_without_idle) result = impl_->FinishDevice(state);
+        if (!next && result == VK_SUCCESS && state->defer_plain_retirement &&
+            !state->vulkan) {
+          // The last linked successor is gone. The host can retire older
+          // swapchain handles after command completion, but device idle does
+          // not prove their presentation waits have completed. Retain those
+          // semaphores and their acquire-generation tracking.
+          for (auto& retired : state->retired_plain) {
+            if (retired->retirement_successor || !retired->host_destroy) continue;
+            for (auto& image : retired->images) image.image = VK_NULL_HANDLE;
+            orphaned.push_back(std::move(retired->host_destroy));
+          }
+        }
         if (needs_present_proof && result == VK_SUCCESS) {
           if (allow_defer && next) {
             old.host_destroy = std::move(host_destroy);
@@ -1094,6 +1107,7 @@ VkResult VulkanTextOverlayCompositor::DestroySwapchain(VkDevice device,
       }
     }
   }
+  for (auto& callback : orphaned) callback();
   if (!deferred && host_destroy) host_destroy();
   return result;
 }

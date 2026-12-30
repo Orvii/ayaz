@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <set>
 
 namespace mocktail::graphics {
@@ -263,6 +264,26 @@ TEST_F(ResizePlainRetirementTest, UnrelatedPresentDoesNotReleasePredecessor) {
   Complete(second);
   EXPECT_EQ(callbacks, 1u);
   EXPECT_EQ(fake.destroyed, 1u);
+}
+
+TEST_F(ResizePlainRetirementTest, LastSuccessorDestroyedReleasesOrphanedHostChains) {
+  Register(first);
+  ASSERT_EQ(Show(first), VK_SUCCESS);
+  Register(second, first);
+  auto callbacks = std::make_shared<unsigned>(0);
+  compositor.DestroySwapchain(device, first, [callbacks] { ++*callbacks; });
+  ASSERT_EQ(Show(second), VK_SUCCESS);
+  Register(third, second);
+  compositor.DestroySwapchain(device, second, [callbacks] { ++*callbacks; });
+  ASSERT_EQ(Show(third), VK_SUCCESS);
+  EXPECT_EQ(*callbacks, 0u);
+  // No replacement can now provide WSI proof. Host chains should not remain
+  // parked forever, but their unproven wait semaphores must stay alive.
+  compositor.DestroySwapchain(device, third, [callbacks] { ++*callbacks; });
+  EXPECT_EQ(*callbacks, 3u);
+  EXPECT_EQ(fake.idle_calls, 1u);
+  EXPECT_EQ(fake.destroyed, 0u);
+  EXPECT_EQ(fake.early_destroys, 0u);
 }
 
 }  // namespace
