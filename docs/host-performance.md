@@ -63,16 +63,19 @@ records. These are allocator snapshots, not driver residency or RSS.
 Retirement logs appear after a one-time completion releases at least
 16 MiB of aligned ranges. No hard cap drops pending or reusable uploads.
 
-For a desktop Haswell presentation diagnostic, set
-`MOCKTAIL_HASWELL_PRESENT_BATCH=1`. The plain semaphore bridge submits an
-immutable primary command buffer with simultaneous-use enabled, rather than
-an empty submission. The original waits and signals, swapchain ownership and
-completion rules are unchanged. The command pool lives for the device
-lifetime and is released after idle or device loss. If setup fails, the
-original bridge remains in use. The watchdog reports a nested
-`vkQueueSubmit(plain-present)` separately from the enclosing adapter present.
-This changes the submitted command-buffer count; it is not a proven
-GPU-hang fix. Compare identical workloads with and without this flag.
+The plain semaphore bridge uses an immutable primary command buffer with
+simultaneous-use enabled by default on every eligible single, unprotected
+graphics queue, independent of GPU vendor. The command buffer is recorded
+once, on the first eligible bridge, including plain frames on a device
+imported for text overlay. No environment flag is needed. Multi-queue and
+device-group restrictions remain; presentations without a bridge do not
+allocate a batch. Active libplacebo overlay drawing and VR's own submission
+sequence retain their existing handoffs. The original waits and signals,
+swapchain ownership and completion rules are unchanged. The command pool
+lives for the device lifetime and is released after idle or device loss.
+If setup fails, the original empty bridge remains in use. The watchdog
+reports a nested `vkQueueSubmit(plain-present)` separately from the
+enclosing adapter present. This is not a proven GPU-hang fix.
 
 For an explicit desktop Haswell bounds diagnostic, set
 `MOCKTAIL_HASWELL_ROBUST_BUFFERS=2`. This also requests

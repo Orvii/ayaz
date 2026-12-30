@@ -20,11 +20,13 @@ class VulkanTextOverlayCompositor final {
   VulkanTextOverlayCompositor& operator=(const VulkanTextOverlayCompositor&) =
       delete;
 
-  // Register synchronization without importing libplacebo or drawing text.
+  // Register synchronization for an eligible single graphics queue, without
+  // importing libplacebo or drawing text. The first plain bridge records its
+  // reusable command buffer automatically.
   bool RegisterPresentationDevice(
       VkDevice device, std::uint32_t graphics_queue_family,
       PFN_vkGetDeviceProcAddr get_device_proc_addr,
-      bool defer_plain_retirement = false, bool recorded_bridge = false,
+      bool defer_plain_retirement = false,
       PFN_vkQueueSubmit observed_bridge_submit = nullptr);
 
   // enabled_features must match vkCreateDevice. Proc callbacks resolve host
@@ -37,7 +39,9 @@ class VulkanTextOverlayCompositor final {
                       std::uint32_t graphics_queue_count,
                       const VkPhysicalDeviceFeatures2* enabled_features,
                       PFN_vkGetInstanceProcAddr get_instance_proc_addr,
-                      PFN_vkGetDeviceProcAddr get_device_proc_addr);
+                      PFN_vkGetDeviceProcAddr get_device_proc_addr,
+                      bool single_plain_graphics_queue,
+                      PFN_vkQueueSubmit observed_bridge_submit);
   VkResult DestroyDevice(VkDevice device);
 
   bool RegisterQueue(VkDevice device, VkQueue queue, std::uint32_t queue_family,

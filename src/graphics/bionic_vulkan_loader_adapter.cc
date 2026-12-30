@@ -3045,14 +3045,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
           create_info->ppEnabledExtensionNames,
           create_info->enabledExtensionCount, graphics_family, graphics_count,
           &enabled.root, host_get_instance_proc_addr,
-          host_get_device_proc_addr);
+          host_get_device_proc_addr, single_plain_graphics_queue,
+          ObservedPlainPresentSubmit);
   if (!registered && single_plain_graphics_queue) {
     const bool haswell_plain = desktop_haswell && !vr_handled && !overlay_allowed;
-    const char* batch = std::getenv("MOCKTAIL_HASWELL_PRESENT_BATCH");
     State().text_overlay.RegisterPresentationDevice(
         *device, graphics_family, host_get_device_proc_addr, haswell_plain,
-        haswell_plain && batch && std::strcmp(batch, "1") == 0,
-        haswell_plain ? ObservedPlainPresentSubmit : nullptr);
+        ObservedPlainPresentSubmit);
   }
   if (overlay_allowed && !registered) {
     std::fprintf(stderr,

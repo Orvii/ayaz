@@ -4,7 +4,7 @@
 
 namespace mocktail::graphics::detail {
 
-// An optional command-bearing alternative to an empty semaphore bridge.
+// The default command-bearing form of an eligible plain semaphore bridge.
 // The immutable primary can be in flight more than once. Its pool is owned
 // by the presentation device and must only be destroyed after device idle
 // (or device loss), not when an individual swapchain is retired.

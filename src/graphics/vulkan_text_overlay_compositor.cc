@@ -205,6 +205,9 @@ struct VulkanTextOverlayCompositor::Impl {
     bool enabled = true;
     bool dispatch_failure_logged = false;
     bool defer_plain_retirement = false;
+    // Lazily initialize once on the first eligible bridge, including on
+    // devices imported for text overlay when a frame needs no overlay.
+    bool plain_batch_pending = false;
     detail::PlainPresentBatch plain_batch;
     PFN_vkQueueSubmit observed_bridge_submit = nullptr;
     std::uint64_t present_serial = 0;
@@ -755,6 +758,14 @@ struct VulkanTextOverlayCompositor::Impl {
         },
         [&](const VkSubmitInfo* submit) {
           profile::TimedLock queue_lock(*queue_mutex, profile::Area::GraphicsLock);
+          if (device->plain_batch_pending) {
+            device->plain_batch_pending = false;
+            const bool enabled = device->plain_batch.Init(
+                device->device, device->graphics_queue_family,
+                device->get_device_proc_addr);
+            std::fprintf(stderr, "  [vulkan] plain present bridge: %s\n",
+                         enabled ? "recorded batch" : "empty submit fallback");
+          }
           return device->plain_batch.Submit(queue.queue, submit,
               device->observed_bridge_submit ? device->observed_bridge_submit
                                              : device->queue_submit);
@@ -824,7 +835,7 @@ VulkanTextOverlayCompositor::~VulkanTextOverlayCompositor() {
 bool VulkanTextOverlayCompositor::RegisterPresentationDevice(
     VkDevice device, std::uint32_t graphics_queue_family,
     PFN_vkGetDeviceProcAddr get_device_proc_addr, bool defer_plain_retirement,
-    bool recorded_bridge, PFN_vkQueueSubmit observed_bridge_submit) {
+    PFN_vkQueueSubmit observed_bridge_submit) {
   if (!impl_ || !device || graphics_queue_family == UINT32_MAX || !get_device_proc_addr)
     return false;
   std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -844,12 +855,7 @@ bool VulkanTextOverlayCompositor::RegisterPresentationDevice(
   if (!state->queue_submit || !state->queue_wait_idle || !state->device_wait_idle ||
       !state->create_semaphore || !state->destroy_semaphore) return false;
   state->observed_bridge_submit = observed_bridge_submit;
-  if (defer_plain_retirement && recorded_bridge) {
-    const bool enabled = state->plain_batch.Init(device, graphics_queue_family,
-                                                  get_device_proc_addr);
-    std::fprintf(stderr, "  [vulkan] Haswell plain present bridge: %s\n",
-                 enabled ? "recorded batch diagnostic" : "empty submit fallback");
-  }
+  state->plain_batch_pending = true;
   impl_->devices.push_back(std::move(state));
   return true;
 }
@@ -861,7 +867,9 @@ bool VulkanTextOverlayCompositor::RegisterDevice(
     std::uint32_t graphics_queue_count,
     const VkPhysicalDeviceFeatures2* enabled_features,
     PFN_vkGetInstanceProcAddr get_instance_proc_addr,
-    PFN_vkGetDeviceProcAddr get_device_proc_addr) {
+    PFN_vkGetDeviceProcAddr get_device_proc_addr,
+    bool single_plain_graphics_queue,
+    PFN_vkQueueSubmit observed_bridge_submit) {
   if (impl_ == nullptr || instance == VK_NULL_HANDLE ||
       physical_device == VK_NULL_HANDLE || device == VK_NULL_HANDLE ||
       api_version < VK_API_VERSION_1_2 || graphics_queue_count == 0 ||
@@ -905,6 +913,10 @@ bool VulkanTextOverlayCompositor::RegisterDevice(
   state->destroy_semaphore = ResolveDeviceFunction<PFN_vkDestroySemaphore>(
       get_device_proc_addr, device, "vkDestroySemaphore");
   if (!state->create_semaphore || !state->destroy_semaphore) return false;
+  state->plain_batch_pending =
+      single_plain_graphics_queue && graphics_queue_count == 1;
+  if (state->plain_batch_pending)
+    state->observed_bridge_submit = observed_bridge_submit;
   state->extension_names.reserve(enabled_extension_count);
   for (std::uint32_t index = 0; index < enabled_extension_count; ++index) {
     if (enabled_extensions[index] == nullptr) {

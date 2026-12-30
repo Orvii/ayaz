@@ -1307,6 +1307,7 @@ add_executable(minimal_present_lifetime_test
   resize_plain_retirement_test.cc
   direct_present_proof_test.cc
   plain_present_batch_test.cc
+  default_present_batch_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/vulkan_text_overlay_compositor.cc
 )
 target_include_directories(minimal_present_lifetime_test PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/graphics)

@@ -9,7 +9,7 @@ Release notes on GitHub are taken from the matching section here.
 
 - ETC2 staging peak diagnostics distinguish reserved ranges with no fence, pending GPU reads, completed reads and allocations in transition. Report large one-time staging retirements separately.
 
-- Add an opt-in recorded-command Haswell present bridge diagnostic and report nested bridge submits in the Vulkan watchdog. Preserve semaphore waits, signals, and the default empty-submit path.
+- Report nested plain-present bridge submits in the Vulkan watchdog.
 
 - An opt-in Haswell buffer bounds diagnostic can request supported robustness2 buffer semantics while retaining the default feature policy and fallback paths.
 
@@ -17,6 +17,8 @@ Release notes on GitHub are taken from the matching section here.
   Nightcap. A daily workflow does the same. Profiles stay experimental and off until tested in a real game.
 
 ### Changed
+
+- Use a recorded command buffer by default for eligible plain-present semaphore bridges on all Vulkan GPUs, including plain frames on overlay-imported devices. Retain the empty-submit fallback if recording fails and preserve existing queue and retirement restrictions.
 
 - Release completed one-time CPU ETC2 upload recordings on desktop Haswell without waiting for the guest to reset the command buffer. Reusable recordings retain their staging ranges.
 
