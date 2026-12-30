@@ -312,7 +312,10 @@ struct VulkanTextOverlayCompositor::Impl {
 
   static bool PlainReadsComplete(const SwapchainState& chain) {
     return std::all_of(chain.images.begin(), chain.images.end(),
-        [](const ImageState& image) { return image.completed_present >= image.last_present; });
+        [](const ImageState& image) {
+          return !image.plain_present.ready ||
+                 image.completed_present >= image.last_present;
+        });
   }
 
   bool ReplacementProven(DeviceState* device, const SwapchainState& retired) {
@@ -701,14 +704,38 @@ struct VulkanTextOverlayCompositor::Impl {
       for (auto& chain : device->swapchains) for (auto& image : chain->images)
         if (Contains(info->pWaitSemaphores, info->waitSemaphoreCount, image.acquire_semaphore))
           image.acquire_semaphore = VK_NULL_HANDLE;
-    if (!device->create_semaphore || device->graphics_queue_count != 1 ||
-        queue.family != device->graphics_queue_family || queue.index != 0 ||
-        !queue_mutex || info->swapchainCount != 1 || !info->pSwapchains ||
+    const bool tracked_queue = device->graphics_queue_count == 1 &&
+        queue.family == device->graphics_queue_family && queue.index == 0 &&
+        queue_mutex;
+    // A replacement can be presented directly (for example when the caller
+    // has no wait semaphores). Its later acquire is still completion evidence
+    // for older linked waits. Track it on the same ordered graphics queue,
+    // without allocating a new semaphore or manufacturing a completion.
+    const auto present = [&](const VkPresentInfoKHR* host) {
+      const VkResult result = CallFallback(queue_mutex, queue.queue, host, fallback);
+      if (!device->defer_plain_retirement || !tracked_queue ||
+          !host->pSwapchains || !host->pImageIndices ||
+          !detail::OverlayPresentWaitsEnqueued(result))
+        return result;
+      const auto serial = ++device->present_serial;
+      for (std::uint32_t i = 0; i < host->swapchainCount; ++i) {
+        auto* chain = FindSwapchain(device, host->pSwapchains[i]);
+        if (!chain || host->pImageIndices[i] >= chain->images.size()) continue;
+        auto& image = chain->images[host->pImageIndices[i]];
+        const auto chain_result = host->pResults ? host->pResults[i] : result;
+        image.last_present = serial;
+        image.last_present_success =
+            chain_result == VK_SUCCESS || chain_result == VK_SUBOPTIMAL_KHR;
+      }
+      return result;
+    };
+    if (!device->create_semaphore || !tracked_queue ||
+        info->swapchainCount != 1 || !info->pSwapchains ||
         !info->pImageIndices || !info->waitSemaphoreCount || !info->pWaitSemaphores)
-      return CallFallback(queue_mutex, queue.queue, info, fallback);
+      return present(info);
     auto* chain = FindSwapchain(device, info->pSwapchains[0]);
     if (!chain || info->pImageIndices[0] >= chain->images.size())
-      return CallFallback(queue_mutex, queue.queue, info, fallback);
+      return present(info);
     auto& image = chain->images[info->pImageIndices[0]];
     return detail::PresentWithImageSemaphore(*info, image.plain_present,
         [&] {
@@ -723,15 +750,7 @@ struct VulkanTextOverlayCompositor::Impl {
           profile::TimedLock queue_lock(*queue_mutex, profile::Area::GraphicsLock);
           return device->queue_submit(queue.queue, 1, submit, VK_NULL_HANDLE);
         },
-        [&](const VkPresentInfoKHR* host) {
-          const VkResult result = CallFallback(queue_mutex, queue.queue, host, fallback);
-          if (device->defer_plain_retirement && detail::OverlayPresentWaitsEnqueued(result)) {
-            image.last_present = ++device->present_serial;
-            image.last_present_success = (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
-                (!host->pResults || host->pResults[0] == VK_SUCCESS || host->pResults[0] == VK_SUBOPTIMAL_KHR);
-          }
-          return result;
-        });
+        present);
   }
 
   bool DispatchWork(DeviceState* device, const WorkItem& item) {
