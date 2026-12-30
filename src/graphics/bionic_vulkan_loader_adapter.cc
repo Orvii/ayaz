@@ -29,6 +29,7 @@
 #include "mocktail/graphics/chrome_trace_writer.h"
 #include "mocktail/graphics/deferred_teardown.h"
 #include "mocktail/graphics/swapchain_retirement.h"
+#include "mocktail/graphics/texture_wave32.h"
 #include "mocktail/graphics/vulkan_object_reuse.h"
 #include "mocktail/graphics/vulkan_driver_pin.h"
 #include "mocktail/graphics/present_mode_policy.h"
@@ -285,6 +286,7 @@ struct AdapterState {
   PFN_vkGetPhysicalDeviceSurfacePresentModesKHR host_surface_present_modes =
       nullptr;
   VkInstance latest_instance = VK_NULL_HANDLE;
+  std::uint32_t latest_instance_api = VK_API_VERSION_1_0;
   std::string latest_instance_key;
   size_t active_instance_count = 0;
   // The game destroys and recreates its device on every rejoin, and the
@@ -2333,6 +2335,7 @@ vkCreateInstance(const VkInstanceCreateInfo* create_info,
     } else {
       ++state.active_instance_count;
       state.latest_instance = *instance;
+      state.latest_instance_api = host_application_info.apiVersion;
       state.latest_instance_key = std::move(key);
       state.host_get_device_proc_addr.store(
           reinterpret_cast<PFN_vkGetDeviceProcAddr>(
@@ -2429,6 +2432,7 @@ vkDestroyInstance(VkInstance instance, const VkAllocationCallbacks* allocator) {
     state.host_surface_capabilities = nullptr;
     state.host_surface_present_modes = nullptr;
     state.latest_instance = VK_NULL_HANDLE;
+    state.latest_instance_api = VK_API_VERSION_1_0;
     state.note_present.store(nullptr, std::memory_order_release);
     state.note_host_present_begin.store(nullptr, std::memory_order_release);
     state.note_host_present_end.store(nullptr, std::memory_order_release);
@@ -2642,12 +2646,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   }
   const AdapterCallScope call_scope;
   VkInstance instance = VK_NULL_HANDLE;
+  std::uint32_t instance_api = VK_API_VERSION_1_0;
   PFN_vkGetInstanceProcAddr host_get_instance_proc_addr = nullptr;
   PFN_vkGetDeviceProcAddr host_get_device_proc_addr = nullptr;
   {
     AdapterState& state = State();
     std::lock_guard<std::mutex> lock(state.mutex);
     instance = state.latest_instance;
+    instance_api = state.latest_instance_api;
     host_get_instance_proc_addr = state.host_get_instance_proc_addr;
     host_get_device_proc_addr =
         state.host_get_device_proc_addr.load(std::memory_order_acquire);
@@ -2777,12 +2783,35 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   }
   std::string device_key;
   VkDevice kept = VK_NULL_HANDLE;
+  const VkDeviceCreateInfo without_wave32 = host_info;
+  mocktail::graphics::TextureWave32Request wave32_request;
+  const char* gpu_decode = std::getenv("MOCKTAIL_ETC2_GPU_DECODE");
+  const bool wave32_requested =
+      etc2_emulated && !vr_handled &&
+      mocktail::graphics::TextureWave32Requested(
+          std::getenv("MOCKTAIL_ETC2_WAVE32")) &&
+      !(gpu_decode && std::strcmp(gpu_decode, "0") == 0);
+  bool decode_wave32 =
+      wave32_requested &&
+      wave32_request.Prepare(
+          host_info, physical_device, instance_api, properties.apiVersion,
+          reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+              HostInstanceProc(instance, "vkGetPhysicalDeviceFeatures2")),
+          reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+              HostInstanceProc(instance, "vkGetPhysicalDeviceProperties2")),
+          reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(
+              HostInstanceProc(instance,
+                               "vkEnumerateDeviceExtensionProperties")));
+  auto make_device_key = [&] {
+    auto key = mocktail::graphics::VulkanDeviceKey(physical_device, host_info);
+    key.push_back(decode_wave32 ? '\1' : '\0');
+    return key;
+  };
   VkInstance kept_parent = VK_NULL_HANDLE;
   bool reused_has_allocator = false;
   VkAllocationCallbacks reused_allocator{};
   if (!vr_handled) {
-    device_key =
-        mocktail::graphics::VulkanDeviceKey(physical_device, host_info);
+    device_key = make_device_key();
     VkDevice stale = VK_NULL_HANDLE;
     PFN_vkDestroyDevice stale_destroy = nullptr;
     bool stale_has_allocator = false;
@@ -2816,6 +2845,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
       std::fprintf(stderr, "  [vulkan] reusing the kept host VkDevice\n");
     } else {
       result = host_create(physical_device, &host_info, allocator, device);
+      if (decode_wave32 && wave32_request.injected() &&
+          mocktail::graphics::CanRetryWithoutTextureWave32(result)) {
+        host_info = without_wave32;
+        decode_wave32 = false;
+        device_key = make_device_key();
+        result = host_create(physical_device, &host_info, allocator, device);
+      }
     }
   }
   if (requested_features2 != nullptr) {
@@ -2867,7 +2903,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                               memory_properties, host_get_device_proc_addr,
                               enabled.vulkan12.timelineSemaphore == VK_TRUE,
                               bc_preferred, bc_textures && !bc_preferred,
-                              intel_sync_quirk);
+                              intel_sync_quirk, decode_wave32);
+  if (wave32_requested && !decode_wave32) {
+    std::fprintf(stderr,
+                 "  [vulkan] ETC2 Wave32 unavailable; using driver default\n");
+  }
   // A physical-device query of a supported device extension needs no
   // enabling on the device, only Vulkan 1.1.
   const auto host_memory_properties2 =

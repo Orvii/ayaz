@@ -224,6 +224,7 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
       "graphics.vsync",
       "graphics.texture_compression",
       "graphics.smooth_texture_loading",
+      "graphics.etc2_wave32",
       "assets.overlay",
       "assets.texture_overrides",
       "graphics.present_mode",
@@ -632,6 +633,7 @@ bool ValidateAndMap(const ValueMap& yaml, ValueMap* environment,
   for (const auto& [key, variable] :
        {std::pair{"graphics.smooth_texture_loading",
                   "MOCKTAIL_ETC2_ENCODE_BUDGET"},
+        std::pair{"graphics.etc2_wave32", "MOCKTAIL_ETC2_WAVE32"},
         std::pair{"assets.overlay", "MOCKTAIL_ASSET_OVERLAY"},
         std::pair{"assets.texture_overrides", "MOCKTAIL_TEXTURE_OVERRIDES"}}) {
     if (const auto setting = value(key); setting.has_value()) {
@@ -1485,6 +1487,8 @@ bool ExportRuntimeConfigEnvironment(const RuntimeConfig& config,
       SetEnvironmentValue("MOCKTAIL_ETC2_ENCODE_BUDGET",
                           config.smooth_texture_loading() ? "1" : "0",
                           error) &&
+      SetEnvironmentValue("MOCKTAIL_ETC2_WAVE32",
+                          config.etc2_wave32() ? "1" : "0", error) &&
       SetEnvironmentValue("MOCKTAIL_ASSET_OVERLAY",
                           config.asset_overlay() ? "1" : "0", error) &&
       SetEnvironmentValue("MOCKTAIL_TEXTURE_OVERRIDES",

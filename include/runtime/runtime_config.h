@@ -278,6 +278,8 @@ class RuntimeConfig {
   bool texture_compression() const { return texture_compression_; }
   // Budget BC encodes, switching to the fast encoder when it runs dry.
   bool smooth_texture_loading() const { return smooth_texture_loading_; }
+  // Request Wave32 subgroup size for GPU ETC2/EAC texture decoding.
+  bool etc2_wave32() const { return etc2_wave32_; }
   // Off, the asset_overlay folder is ignored.
   bool asset_overlay() const { return asset_overlay_; }
   bool texture_overrides() const { return texture_overrides_; }
@@ -344,6 +346,7 @@ class RuntimeConfig {
   std::string vsync_mode_ = "auto";
   bool texture_compression_ = true;
   bool smooth_texture_loading_ = true;
+  bool etc2_wave32_ = false;
   bool asset_overlay_ = true;
   bool texture_overrides_ = true;
   std::string present_mode_ = "auto";

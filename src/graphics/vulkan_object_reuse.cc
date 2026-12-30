@@ -74,6 +74,9 @@ std::size_t FeatureStructEnd(VkStructureType type) {
                          VkPhysicalDevice8BitStorageFeatures,
                          storagePushConstant8)
     MOCKTAIL_FEATURE_END(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+        VkPhysicalDeviceSubgroupSizeControlFeatures, computeFullSubgroups)
+    MOCKTAIL_FEATURE_END(
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
         VkPhysicalDeviceShaderFloat16Int8Features, shaderInt8)
     MOCKTAIL_FEATURE_END(

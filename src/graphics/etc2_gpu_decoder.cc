@@ -16,6 +16,7 @@
 #include "generated/etc2_scale_spv.h"
 #include "generated/etc2_transcode_spv.h"
 #include "mocktail/graphics/bc_decoder.h"
+#include "mocktail/graphics/texture_wave32.h"
 
 namespace mocktail::graphics {
 
@@ -185,7 +186,7 @@ VkDeviceSize Etc2GpuOutputBytes(const Etc2GpuJob& job) {
 
 std::unique_ptr<Etc2GpuDecoder> Etc2GpuDecoder::Create(
     VkDevice device, PFN_vkGetDeviceProcAddr get_device_proc_addr,
-    std::string* error, bool build_transcode) {
+    std::string* error, bool build_transcode, bool decode_wave32) {
   std::unique_ptr<Etc2GpuDecoder> decoder(new Etc2GpuDecoder());
   decoder->device_ = device;
   decoder->procs_ = std::make_unique<Procs>();
@@ -286,8 +287,11 @@ std::unique_ptr<Etc2GpuDecoder> Etc2GpuDecoder::Create(
   pipeline.stage.module = decoder->shader_;
   pipeline.stage.pName = "main";
   pipeline.layout = decoder->pipeline_layout_;
-  if (p.create_compute_pipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr,
-                                 &decoder->pipeline_) != VK_SUCCESS) {
+  // Restrict Wave32 to our integer ETC2/EAC decode pipeline.
+  const VkResult result = CreateTextureDecodePipeline(
+      p.create_compute_pipelines, p.destroy_pipeline, device, pipeline,
+      decode_wave32, &decoder->pipeline_, &decoder->decode_wave32_);
+  if (result != VK_SUCCESS) {
     *error = "vkCreateComputePipelines failed";
     return nullptr;
   }
