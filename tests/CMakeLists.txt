@@ -1332,7 +1332,9 @@ target_link_libraries(roblox_storage_image_qualifier_test PRIVATE GTest::gtest_m
 mocktail_apply_compile_options(roblox_storage_image_qualifier_test)
 gtest_discover_tests(roblox_storage_image_qualifier_test)
 
-add_executable(haswell_resource_guards_test haswell_resource_guards_test.cc)
+add_executable(haswell_resource_guards_test
+  haswell_resource_guards_test.cc
+  haswell_robust_buffer2_test.cc)
 target_include_directories(haswell_resource_guards_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(haswell_resource_guards_test PRIVATE GTest::gtest_main Vulkan::Headers Threads::Threads)
 mocktail_apply_compile_options(haswell_resource_guards_test)

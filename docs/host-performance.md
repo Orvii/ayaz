@@ -45,6 +45,18 @@ This can change shader performance and limits some out-of-range buffer
 access behavior; it is not index-buffer robustness2, a synchronization fix,
 or evidence that any particular draw accessed a buffer out of bounds.
 
+For an explicit desktop Haswell bounds diagnostic, set
+`MOCKTAIL_HASWELL_ROBUST_BUFFERS=2`. This also requests
+`robustBufferAccess2` if a compatible feature chain, core robustness, the
+host extension (KHR or EXT robustness2), and the physical-device feature
+are available. Existing guest robustness2 requests are not rewritten.
+Unsupported requests retain the existing policy; extension/feature rejection
+by device creation retries without the extra request. VR and the default
+mode are unchanged. Compare with the default using the same scene and
+driver; a successful run is not proof that vertex/index lifetime is fixed.
+The stronger bounds rules may cost performance. See the
+[Vulkan robustness guide](https://docs.vulkan.org/guide/latest/robustness.html).
+
 The Vulkan progress watchdog runs independently of the SDL event pump. Its bounded restart path is recovery, not a first-hang fix. The [ORV-6 investigation](https://linear.app/orvii/issue/ORV-6) records previous physical tests and distinguishes the successful CPU/Mailbox trials from later hangs. A rebuilt and passing synthetic adapter suite does not establish gameplay stability.
 
 Alternate the two driver versions. Repeat scene loading, the same movement sequence and the same window transitions. Record texture corruption, the first GPU hang, and the outcome of recovery separately. A clean exit on one run does not establish a driver regression; a successful restart after device loss does not mean the first hang was prevented.
