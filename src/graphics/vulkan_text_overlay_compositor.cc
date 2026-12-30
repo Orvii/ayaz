@@ -174,6 +174,19 @@ struct VulkanTextOverlayCompositor::Impl {
     std::uint32_t index = 0;
   };
 
+  struct LayerDraw {
+    std::uint32_t slot = 0;
+    pl_rect2df source_rect{};
+    pl_rect2d target_rect{};
+  };
+
+  struct WorkItem {
+    SwapchainState* swapchain = nullptr;
+    ImageState* image = nullptr;
+    std::array<LayerDraw, kNightcapTextOverlayMaxLayers> draws{};
+    std::uint32_t draw_count = 0;
+  };
+
   struct DeviceState {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical_device = VK_NULL_HANDLE;
@@ -207,25 +220,17 @@ struct VulkanTextOverlayCompositor::Impl {
     std::array<OverlayTexture, nightcap::graphics::kMaxOverlayLayers>
         overlay_layers{};
     std::vector<OverlayVertex> overlay_vertices;
+    // Present scratch stays owned by this device under overlay_mutex.
+    std::vector<WorkItem> present_work_items;
+    std::vector<VkSemaphore> present_bridge_semaphores;
+    std::vector<VkPipelineStageFlags> present_wait_stages;
+    std::vector<VkSemaphore> present_done_semaphores;
     // Reused for every upload; cleared after each, but keeps its capacity.
     std::vector<std::uint8_t> source_pixels;
     bool enabled = true;
     bool dispatch_failure_logged = false;
     std::vector<QueueState> queues;
     std::vector<std::unique_ptr<SwapchainState>> swapchains;
-  };
-
-  struct LayerDraw {
-    std::uint32_t slot = 0;
-    pl_rect2df source_rect{};
-    pl_rect2d target_rect{};
-  };
-
-  struct WorkItem {
-    SwapchainState* swapchain = nullptr;
-    ImageState* image = nullptr;
-    std::array<LayerDraw, kNightcapTextOverlayMaxLayers> draws{};
-    std::uint32_t draw_count = 0;
   };
 
   std::mutex mutex;
@@ -1277,7 +1282,8 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
     }
   }
 
-  std::vector<Impl::WorkItem> work_items;
+  auto& work_items = device->present_work_items;
+  work_items.clear();
   work_items.reserve(present_info->swapchainCount);
   if (!impl_->BuildWorkItems(device, &queue_state, *present_info,
                              frames.data(), slots, ready, overlay != nullptr,
@@ -1287,14 +1293,15 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   }
   impl_->SetOverlayActive(true);
 
-  std::vector<VkSemaphore> bridge_semaphores;
+  auto& bridge_semaphores = device->present_bridge_semaphores;
+  bridge_semaphores.clear();
   bridge_semaphores.reserve(work_items.size());
   for (const Impl::WorkItem& item : work_items) {
     bridge_semaphores.push_back(item.image->bridge);
   }
-  std::vector<VkPipelineStageFlags> wait_stages(
-      present_info->waitSemaphoreCount,
-      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+  auto& wait_stages = device->present_wait_stages;
+  wait_stages.assign(present_info->waitSemaphoreCount,
+                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
   VkSubmitInfo bridge_submit{};
   bridge_submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   bridge_submit.waitSemaphoreCount = present_info->waitSemaphoreCount;
@@ -1318,7 +1325,8 @@ VkResult VulkanTextOverlayCompositor::QueuePresent(
   }
 
   pl_dispatch_reset_frame(device->dispatch);
-  std::vector<VkSemaphore> done_semaphores;
+  auto& done_semaphores = device->present_done_semaphores;
+  done_semaphores.clear();
   done_semaphores.reserve(work_items.size());
   bool all_images_held = true;
   for (Impl::WorkItem& item : work_items) {
