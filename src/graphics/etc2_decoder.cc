@@ -37,7 +37,24 @@ constexpr int kEacModifiers[16][8] = {
     {-4, -6, -8, -9, 3, 5, 7, 8},    {-3, -5, -7, -9, 2, 4, 6, 8},
 };
 
-std::uint8_t Clamp255(int value) {
+struct alignas(16) EacModifierVector {
+  std::int16_t lanes[8];
+};
+
+constexpr std::array<EacModifierVector, 16> MakeEacModifierVectors() {
+  std::array<EacModifierVector, 16> result{};
+  for (int table = 0; table < 16; ++table) {
+    for (int i = 0; i < 8; ++i) {
+      result[table].lanes[i] =
+          static_cast<std::int16_t>(kEacModifiers[table][i]);
+    }
+  }
+  return result;
+}
+
+inline constexpr auto kEacModifierVectors = MakeEacModifierVectors();
+
+[[maybe_unused]] std::uint8_t Clamp255(int value) {
   return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
 }
 
@@ -629,18 +646,33 @@ bool DecodeEtcImageBlockRows(EtcFormat format, const std::uint8_t* source,
           const std::uint64_t alpha_bits = ReadEacBits(block);
           const int alpha_base = block[0];
           const int alpha_multiplier = block[1] >> 4;
-          const auto& alpha_table = kEacModifiers[block[1] & 15];
           std::uint8_t alpha_palette[8];
+#if defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+          const auto& modifiers = kEacModifierVectors[block[1] & 15];
+          const __m128i delta = _mm_load_si128(
+              reinterpret_cast<const __m128i*>(modifiers.lanes));
+          const __m128i scaled = _mm_mullo_epi16(
+              delta, _mm_set1_epi16(static_cast<std::int16_t>(alpha_multiplier)));
+          const __m128i values = _mm_add_epi16(
+              _mm_set1_epi16(static_cast<std::int16_t>(alpha_base)), scaled);
+          _mm_storel_epi64(
+              reinterpret_cast<__m128i*>(alpha_palette),
+              _mm_packus_epi16(values, values));
+#else
           for (int i = 0; i < 8; ++i) {
-            alpha_palette[i] =
-                Clamp255(alpha_base + alpha_table[i] * alpha_multiplier);
+            alpha_palette[i] = Clamp255(
+                alpha_base + kEacModifiers[block[1] & 15][i] *
+                                 alpha_multiplier);
+          }
+#endif
+          std::uint32_t alpha_rgba[8];
+          for (int i = 0; i < 8; ++i) {
+            alpha_rgba[i] =
+                static_cast<std::uint32_t>(alpha_palette[i]) << 24;
           }
           for (int texel = 0; texel < 16; ++texel) {
-            cols[texel] =
-                (cols[texel] & 0x00FFFFFF) |
-                (static_cast<std::uint32_t>(
-                     alpha_palette[EacIndexFromBits(alpha_bits, texel)])
-                 << 24);
+            cols[texel] = (cols[texel] & 0x00FFFFFF) |
+                          alpha_rgba[EacIndexFromBits(alpha_bits, texel)];
           }
         }
 
