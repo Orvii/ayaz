@@ -325,52 +325,36 @@ void UpscaleRgba(const std::uint8_t* source, std::uint32_t source_width,
     for (std::uint32_t x = 0; x < sw; ++x) {
       const std::uint8_t* in = source + y * source_stride_bytes + x * 4;
       float* out = premultiplied.data() + (std::size_t{y} * sw + x) * 4;
+#if defined(__SSE2__)
+      std::uint32_t packed = 0;
+      std::memcpy(&packed, in, sizeof(packed));
+      const __m128i bytes = _mm_cvtsi32_si128(static_cast<int>(packed));
+      const __m128i zero = _mm_setzero_si128();
+      const __m128i words = _mm_unpacklo_epi8(bytes, zero);
+      const __m128i dwords = _mm_unpacklo_epi16(words, zero);
+      const __m128 rgba = _mm_cvtepi32_ps(dwords);
+      const __m128 alpha = _mm_shuffle_ps(rgba, rgba, _MM_SHUFFLE(3, 3, 3, 3));
+      const __m128 rgb_mask =
+          _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
+      const __m128 scale = _mm_or_ps(
+          _mm_and_ps(_mm_mul_ps(alpha, _mm_set1_ps(1.0f / 255.0f)), rgb_mask),
+          _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f));
+      _mm_storeu_ps(out, _mm_mul_ps(rgba, scale));
+#else
       const float alpha = in[3];
       for (int c = 0; c < 3; ++c) {
         out[c] = in[c] * alpha / 255.0f;
       }
       out[3] = alpha;
+#endif
     }
   }
   const auto texel = [&](std::uint32_t x, std::uint32_t y) {
     return premultiplied.data() + (std::size_t{y} * sw + x) * 4;
   };
 
-  // The unsharp radius follows the scale, as at the default 4x.
-  AxisFilters(sw, width,
-              kRadius * static_cast<float>(width) / static_cast<float>(sw) / 4,
-              &cubic_x, &blurred_x);
-  AxisFilters(sh, height,
-              kRadius * static_cast<float>(height) / static_cast<float>(sh) /
-                  4,
-              &cubic_y, &blurred_y);
-  rows.resize(std::size_t{sh} * width * 4);
-  blurred_rows.resize(rows.size());
-  for (std::uint32_t y = 0; y < sh; ++y) {
-    for (std::uint32_t x = 0; x < width; ++x) {
-      float plain[4] = {0, 0, 0, 0};
-      float soft[4] = {0, 0, 0, 0};
-      const Filter& c = cubic_x[x];
-      for (std::uint32_t t = 0; t < c.count; ++t) {
-        const float* p = texel(c.first + t, y);
-        for (int ch = 0; ch < 4; ++ch) {
-          plain[ch] += c.weight[t] * p[ch];
-        }
-      }
-      const Filter& b = blurred_x[x];
-      for (std::uint32_t t = 0; t < b.count; ++t) {
-        const float* p = texel(b.first + t, y);
-        for (int ch = 0; ch < 4; ++ch) {
-          soft[ch] += b.weight[t] * p[ch];
-        }
-      }
-      const std::size_t at = (std::size_t{y} * width + x) * 4;
-      std::memcpy(rows.data() + at, plain, sizeof(plain));
-      std::memcpy(blurred_rows.data() + at, soft, sizeof(soft));
-    }
-  }
-
   two_tone.assign(std::size_t{sw} * sh, 0);
+  bool all_two_tone = true;
   for (std::uint32_t y = 0; y < sh; ++y) {
     for (std::uint32_t x = 0; x < sw; ++x) {
       const float* around[9];
@@ -409,6 +393,74 @@ void UpscaleRgba(const std::uint8_t* source, std::uint32_t source_width,
                distance(around[i], around[high]) <= kFlat;
       }
       two_tone[std::size_t{y} * sw + x] = flat ? 1 : 0;
+      all_two_tone = all_two_tone && flat;
+    }
+  }
+  if (all_two_tone) {
+    // A flat two-tone texture is copied nearest; skip all filters and
+    // sharpening passes, which otherwise dominate upscaling.
+    for (std::uint32_t y = 0; y < height; ++y) {
+      const std::uint32_t near_y =
+          static_cast<std::uint32_t>(std::uint64_t{y} * sh / height);
+      const std::uint8_t* in = source + near_y * source_stride_bytes;
+      std::uint8_t* out = destination + std::size_t{y} * width * 4;
+      for (std::uint32_t x = 0; x < width; ++x) {
+        const std::uint32_t near_x =
+            static_cast<std::uint32_t>(std::uint64_t{x} * sw / width);
+        std::memcpy(out + std::size_t{x} * 4, in + near_x * 4, 4);
+      }
+    }
+    return;
+  }
+
+  // The unsharp radius follows the scale, as at the default 4x.
+  AxisFilters(sw, width,
+              kRadius * static_cast<float>(width) / static_cast<float>(sw) / 4,
+              &cubic_x, &blurred_x);
+  AxisFilters(sh, height,
+              kRadius * static_cast<float>(height) / static_cast<float>(sh) /
+                  4,
+              &cubic_y, &blurred_y);
+  rows.resize(std::size_t{sh} * width * 4);
+  blurred_rows.resize(rows.size());
+  for (std::uint32_t y = 0; y < sh; ++y) {
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const Filter& c = cubic_x[x];
+      const Filter& b = blurred_x[x];
+      const std::size_t at = (std::size_t{y} * width + x) * 4;
+#if defined(__SSE2__)
+      __m128 plain = _mm_setzero_ps();
+      __m128 soft = _mm_setzero_ps();
+      for (std::uint32_t t = 0; t < c.count; ++t) {
+        const float* p = texel(c.first + t, y);
+        plain = _mm_add_ps(
+            plain, _mm_mul_ps(_mm_set1_ps(c.weight[t]), _mm_loadu_ps(p)));
+      }
+      for (std::uint32_t t = 0; t < b.count; ++t) {
+        const float* p = texel(b.first + t, y);
+        soft = _mm_add_ps(
+            soft, _mm_mul_ps(_mm_set1_ps(b.weight[t]), _mm_loadu_ps(p)));
+      }
+      _mm_storeu_ps(rows.data() + at, plain);
+      _mm_storeu_ps(blurred_rows.data() + at, soft);
+#else
+      float plain[4] = {0, 0, 0, 0};
+      float soft[4] = {0, 0, 0, 0};
+      for (std::uint32_t t = 0; t < c.count; ++t) {
+        const float* p = texel(c.first + t, y);
+        for (int ch = 0; ch < 4; ++ch) {
+          plain[ch] += c.weight[t] * p[ch];
+        }
+      }
+      for (std::uint32_t t = 0; t < b.count; ++t) {
+        const float* p = texel(b.first + t, y);
+        for (int ch = 0; ch < 4; ++ch) {
+          soft[ch] += b.weight[t] * p[ch];
+        }
+      }
+      std::memcpy(rows.data() + at, plain, sizeof(plain));
+      std::memcpy(blurred_rows.data() + at, soft, sizeof(soft));
+#endif
     }
   }
 
@@ -423,12 +475,23 @@ void UpscaleRgba(const std::uint8_t* source, std::uint32_t source_width,
       const float* corners[4] = {texel(x, y), texel(x1, y), texel(x, y1),
                                  texel(x1, y1)};
       const std::size_t at = (std::size_t{y} * sw + x) * 4;
+#if defined(__SSE2__)
+      const __m128 c0 = _mm_loadu_ps(corners[0]);
+      const __m128 c1 = _mm_loadu_ps(corners[1]);
+      const __m128 c2 = _mm_loadu_ps(corners[2]);
+      const __m128 c3 = _mm_loadu_ps(corners[3]);
+      _mm_storeu_ps(low.data() + at,
+                    _mm_min_ps(_mm_min_ps(c0, c1), _mm_min_ps(c2, c3)));
+      _mm_storeu_ps(high.data() + at,
+                    _mm_max_ps(_mm_max_ps(c0, c1), _mm_max_ps(c2, c3)));
+#else
       for (int ch = 0; ch < 4; ++ch) {
         low[at + ch] = std::min({corners[0][ch], corners[1][ch],
                                  corners[2][ch], corners[3][ch]});
         high[at + ch] = std::max({corners[0][ch], corners[1][ch],
                                   corners[2][ch], corners[3][ch]});
       }
+#endif
     }
   }
 
@@ -456,18 +519,42 @@ void UpscaleRgba(const std::uint8_t* source, std::uint32_t source_width,
       const float w = c.weight[t];
       const float* in = rows.data() + (c.first + t) * row_floats;
       float* out = plain_row.data();
+#if defined(__SSE2__)
+      const __m128 weight = _mm_set1_ps(w);
+      std::size_t i = 0;
+      for (; i + 4 <= row_floats; i += 4) {
+        _mm_storeu_ps(out + i, _mm_add_ps(_mm_loadu_ps(out + i),
+                                          _mm_mul_ps(weight, _mm_loadu_ps(in + i))));
+      }
+      for (; i < row_floats; ++i) {
+        out[i] += w * in[i];
+      }
+#else
       for (std::size_t i = 0; i < row_floats; ++i) {
         out[i] += w * in[i];
       }
+#endif
     }
     const Filter& b = blurred_y[y];
     for (std::uint32_t t = 0; t < b.count; ++t) {
       const float w = b.weight[t];
       const float* in = blurred_rows.data() + (b.first + t) * row_floats;
       float* out = soft_row.data();
+#if defined(__SSE2__)
+      const __m128 weight = _mm_set1_ps(w);
+      std::size_t i = 0;
+      for (; i + 4 <= row_floats; i += 4) {
+        _mm_storeu_ps(out + i, _mm_add_ps(_mm_loadu_ps(out + i),
+                                          _mm_mul_ps(weight, _mm_loadu_ps(in + i))));
+      }
+      for (; i < row_floats; ++i) {
+        out[i] += w * in[i];
+      }
+#else
       for (std::size_t i = 0; i < row_floats; ++i) {
         out[i] += w * in[i];
       }
+#endif
     }
     for (std::uint32_t x = 0; x < width; ++x) {
       std::uint8_t* out = destination + (std::size_t{y} * width + x) * 4;
