@@ -34,6 +34,9 @@ inline bool OverlayPresentWaitsEnqueued(VkResult result) {
 struct PlainPresentSemaphore {
   VkSemaphore ready = VK_NULL_HANDLE;
   bool reusable = true;
+  // A submitted bridge without an enqueued present has no WSI proof.
+  // An uncertain submit failure also requires conservative cleanup.
+  bool untracked_submission = false;
 };
 
 template <typename Create, typename Submit, typename Present>
@@ -61,6 +64,7 @@ VkResult PresentWithImageSemaphore(const VkPresentInfoKHR& info,
         submitted == VK_ERROR_OUT_OF_DEVICE_MEMORY)
       return OverlayPresentFailure(info, submitted);
     slot.reusable = false;
+    slot.untracked_submission = true;
     return OverlayPresentFailure(info, VK_ERROR_DEVICE_LOST);
   }
   VkPresentInfoKHR host = info;
@@ -70,7 +74,8 @@ VkResult PresentWithImageSemaphore(const VkPresentInfoKHR& info,
   slot.reusable = (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
       (!info.pResults || info.pResults[0] == VK_SUCCESS ||
        info.pResults[0] == VK_SUBOPTIMAL_KHR);
-  return OverlayPresentWaitsEnqueued(result)
+  slot.untracked_submission = !OverlayPresentWaitsEnqueued(result);
+  return !slot.untracked_submission
       ? result : OverlayPresentFailure(info, VK_ERROR_DEVICE_LOST);
 }
 

@@ -1017,10 +1017,19 @@ bool VulkanTextOverlayCompositor::RegisterSwapchain(
     candidate->images.push_back(image);
   }
 
-  if (state->defer_plain_retirement && candidate->old_swapchain)
-    for (auto& retired : state->retired_plain)
-      if (retired->retirement_successor == candidate->old_swapchain)
-        retired->retirement_successor = swapchain;
+  if (state->defer_plain_retirement && candidate->old_swapchain) {
+    // Record the successful replacement while both handles are known. A guest
+    // may destroy the middle chain before an older predecessor.
+    if (auto* predecessor = impl_->FindSwapchain(state, candidate->old_swapchain))
+      predecessor->retirement_successor = swapchain;
+    const auto advance = [&](auto& list) {
+      for (auto& chain : list)
+        if (chain->retirement_successor == candidate->old_swapchain)
+          chain->retirement_successor = swapchain;
+    };
+    advance(state->swapchains);
+    advance(state->retired_plain);
+  }
   state->swapchains.push_back(std::move(candidate));
   return true;
 }
@@ -1038,15 +1047,30 @@ VkResult VulkanTextOverlayCompositor::DestroySwapchain(VkDevice device,
           [swapchain](const auto& chain) { return chain->swapchain == swapchain; });
       if (iterator != chains.end()) {
         auto& old = **iterator;
-        result = impl_->FinishDevice(state);
-        const auto successor = std::find_if(chains.begin(), chains.end(),
-            [swapchain](const auto& chain) { return chain->old_swapchain == swapchain; });
-        const VkSwapchainKHR next = successor != chains.end() ? (*successor)->swapchain : VK_NULL_HANDLE;
-        for (auto& retired : state->retired_plain)
-          if (retired->retirement_successor == swapchain) retired->retirement_successor = next;
-        old.retirement_successor = next;
-        if (state->defer_plain_retirement && result == VK_SUCCESS &&
-            !Impl::PlainReadsComplete(old) && !impl_->ReplacementProven(state, old)) {
+        const VkSwapchainKHR next = old.retirement_successor;
+        const auto advance = [&](auto& list) {
+          for (auto& chain : list)
+            if (chain->retirement_successor == swapchain)
+              chain->retirement_successor = next;
+        };
+        advance(chains);
+        advance(state->retired_plain);
+        const bool needs_present_proof = state->defer_plain_retirement &&
+            !Impl::PlainReadsComplete(old) &&
+            !impl_->ReplacementProven(state, old);
+        // On the plain path the bridge touches only semaphores, not images.
+        // The guest must already have completed its uses of acquired images.
+        // If everything is retained until a linked replacement completes,
+        // a device-wide wait here adds no lifetime proof. Keep the old wait
+        // for inline cleanup, imported overlay resources and untracked handoffs.
+        const bool defer_without_idle = needs_present_proof && allow_defer &&
+            next && !state->vulkan &&
+            std::all_of(old.images.begin(), old.images.end(),
+                        [](const auto& image) {
+                          return !image.plain_present.untracked_submission;
+                        });
+        if (!defer_without_idle) result = impl_->FinishDevice(state);
+        if (needs_present_proof && result == VK_SUCCESS) {
           if (allow_defer && next) {
             old.host_destroy = std::move(host_destroy);
             deferred = true;

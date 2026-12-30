@@ -29,6 +29,8 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Fixed
 
+- Avoid a device-wide idle wait when a linked plain Vulkan swapchain can be fully retained until replacement presentation completion. Preserve the replacement link across rapid recreation even when a middle swapchain is destroyed first. This also covers out-of-date presents whose waits were enqueued; keep conservative waits for inline teardown, overlay resources and untracked handoffs. Hardware hang prevention remains unverified.
+
 - Recheck observed Vulkan device loss at the synchronized host submit boundary and record loss returned by that path. This prevents forwarding submissions to a device already known to be lost; it does not prevent the initial GPU hang.
 - Haswell ETC2 uploads now keep guest mappings and staging slices alive until the GPU has finished reading them. Completed fences retire those slices, partial mip writes are ordered with the required transfer visibility, and checked upload spans reject overflow instead of creating an invalid copy. These are Vulkan resource-lifetime and synchronization fixes; they are not presented as proof that the first GPU hang is prevented.
 - Request supported core robust buffer access on desktop Haswell when compatible with the guest feature chain, to limit the effects of out-of-range vertex attributes and shader buffer accesses. Skip incompatible update-after-bind requests and leave other devices and VR unchanged. The host-only guard can be disabled with `MOCKTAIL_HASWELL_ROBUST_BUFFERS=0`; first-hang and geometry prevention remain unproven.
