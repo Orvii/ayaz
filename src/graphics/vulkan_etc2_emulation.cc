@@ -6493,13 +6493,19 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     std::uint8_t* data = nullptr;
   };
   std::unordered_map<VkDeviceMemory, TemporaryMapping> temporary;
-  struct Copy {
-    const std::uint8_t* source = nullptr;
-    VkDeviceSize compressed = 0;
-    VkDeviceSize decoded = 0;
-  };
-  std::vector<Copy> copies;
-  std::vector<const PendingUpload*> copied_uploads;
+  // Fill the recycled batch's vectors directly. The dispatcher owns them
+  // after enqueue; synchronous preparation uses call-local storage instead.
+  std::unique_ptr<DecodeBatch> batch;
+  if (async) {
+    batch = state_->AcquireBatch();
+    batch->device = batch_device;
+  }
+  std::vector<PendingUpload> local_uploads;
+  std::vector<const std::uint8_t*> local_sources;
+  auto& uploads = batch ? batch->uploads : local_uploads;
+  auto& sources = batch ? batch->deferred_sources : local_sources;
+  uploads.reserve(work.size());
+  sources.reserve(work.size());
   VkDeviceSize compressed_total = 0;
   VkDeviceSize decoded_total = 0;
   for (const Work& item : work) {
@@ -6524,32 +6530,15 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
       }
       source = found->second.data + item.memory_offset;
     }
-    copies.push_back({source, upload.compressed, upload.decoded});
-    copied_uploads.push_back(&upload);
+    uploads.push_back(upload);
+    sources.push_back(source);
     compressed_total += upload.compressed;
     decoded_total += upload.decoded;
   }
-  trace_scope.Arg("uploads", static_cast<std::int64_t>(copies.size()));
+  trace_scope.Arg("uploads", static_cast<std::int64_t>(uploads.size()));
   trace_scope.Arg("compressed_bytes",
                   static_cast<std::int64_t>(compressed_total));
   trace_scope.Arg("decoded_bytes", static_cast<std::int64_t>(decoded_total));
-
-  std::unique_ptr<DecodeBatch> batch;
-  if (async) {
-    batch = state_->AcquireBatch();
-    batch->device = batch_device;
-  }
-  // Owned copies, so the decode never reads the caller's stack.
-  std::vector<PendingUpload> uploads;
-  uploads.reserve(copied_uploads.size());
-  for (const PendingUpload* upload : copied_uploads) {
-    uploads.push_back(*upload);
-  }
-  std::vector<const std::uint8_t*> sources;
-  sources.reserve(copies.size());
-  for (const Copy& copy : copies) {
-    sources.push_back(copy.source);
-  }
 
   // Reading the application's staging means reading write-combined memory,
   // which is slow enough to show in a frame. When nothing had to be mapped
@@ -6578,11 +6567,10 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
 
   batch->source_bytes = compressed_total;
   batch->decoded_bytes = decoded_total;
-  if (defer_gather) {
-    batch->deferred_sources = std::move(sources);
-  } else {
+  if (!defer_gather) {
     batch->source.EnsureSize(compressed_total);
     GatherCompressed(uploads, sources, batch->source.data());
+    sources.clear();
     for (const auto& [memory, mapping] : temporary) {
       if (mapping.dev->unmap_memory != nullptr) {
         mapping.dev->unmap_memory(mapping.dev->device, memory);
@@ -6590,7 +6578,6 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     }
   }
 
-  batch->uploads = std::move(uploads);
   batch->block_copies = std::move(block_copies);
   // The staging these uploads write into must outlive the decode, so the
   // command buffers that own it remember the ticket. The batch is queued
