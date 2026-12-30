@@ -64,6 +64,11 @@ bool Etc2BcTranscodeEnabled(const char* value);
 // driver, are skipped with it, matched by PCI ID.
 bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties);
 
+// True for Intel Gen7/Gen7.5/CherryView GPUs (Mesa hasvk/crocus) that need
+// stricter synchronization and host-side waits instead of timeline-semaphore
+// submit waits to avoid GPU hangs without INTEL_DEBUG=sync.
+bool IntelSyncQuirkRequired(const VkPhysicalDeviceProperties& properties);
+
 // Factor for ETC2 colour images up to kSmallTextureMaxExtent: 1 leaves them;
 // 2, 4 or 8 add log2(factor) levels above the image's own, upscaled from
 // level 0. 4 unless MOCKTAIL_SMALL_TEXTURE_UPSCALE holds a number, which is
@@ -162,7 +167,8 @@ class VulkanEtc2Emulation final {
                       const VkPhysicalDeviceMemoryProperties& memory,
                       PFN_vkGetDeviceProcAddr get_device_proc_addr,
                       bool timeline_semaphore = false,
-                      bool bc_textures = false, bool bc_fallback = false);
+                      bool bc_textures = false, bool bc_fallback = false,
+                      bool host_wait_only = false);
   // False when VK_EXT_memory_budget is unavailable. With it, small texture
   // upscaling also leaves a tenth of video memory, and at least 96 MiB, free
   // by the driver's count.

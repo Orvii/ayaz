@@ -264,6 +264,9 @@ struct HostDevice {
   // on the GPU instead of on the submitting thread. Null when the device was
   // created without the timelineSemaphore feature.
   VkSemaphore timeline = VK_NULL_HANDLE;
+  // When true, keep async decode running on the dispatcher thread, but wait on
+  // the host before submit instead of injecting a GPU timeline wait.
+  bool host_wait_only = false;
   // From the startup probe; zero leaves encodes unbudgeted.
   Etc2GpuSpeed speed;
   // Guarded by State::mutex.
@@ -991,9 +994,10 @@ void RecordHostWriteBarrier(const HostDevice& dev,
   VkMemoryBarrier barrier{};
   barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
   barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
-  barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  barrier.dstAccessMask =
+      VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
   dev.pipeline_barrier(command_buffer, VK_PIPELINE_STAGE_HOST_BIT,
-                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0,
+                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0,
                        nullptr, 0, nullptr);
 }
 
@@ -3145,15 +3149,13 @@ struct VulkanEtc2Emulation::State {
                            &memory, 0, nullptr, 0, nullptr);
     };
     constexpr VkPipelineStageFlags kStages =
-        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    constexpr VkAccessFlags kAllAccess =
+        VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     if (ok) {
       // Host writes cover texels the CPU upscaled for an encode.
       barrier(kStages | VK_PIPELINE_STAGE_HOST_BIT,
-              VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT |
-                  VK_ACCESS_HOST_WRITE_BIT,
-              kStages,
-              VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
-                  VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+              kAllAccess | VK_ACCESS_HOST_WRITE_BIT, kStages, kAllAccess);
       for (const GpuUpload& upload : uploads) {
         const VkBufferCopy copy{upload.source_offset, upload.job.source_offset,
                                 upload.source_span};
@@ -3169,8 +3171,7 @@ struct VulkanEtc2Emulation::State {
                                                upload.entries, entries, 3);
         }
       }
-      barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+      barrier(kStages, kAllAccess, kStages, kAllAccess);
       // Small jobs share dispatches, by staging block; see RecordBatch.
       const auto record_phase = [&](std::size_t phase) {
         struct Batch {
@@ -3212,18 +3213,15 @@ struct VulkanEtc2Emulation::State {
       record_phase(0);
       if (std::any_of(uploads.begin(), uploads.end(),
                       [](const GpuUpload& upload) { return upload.decode; })) {
-        barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        barrier(kStages, kAllAccess, kStages, kAllAccess);
       }
       record_phase(1);
       if (std::any_of(uploads.begin(), uploads.end(),
                       [](const GpuUpload& upload) { return upload.encode; })) {
-        barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        barrier(kStages, kAllAccess, kStages, kAllAccess);
         record_phase(2);
       }
-      barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+      barrier(kStages, kAllAccess, kStages, kAllAccess);
       ok = dev.end_command_buffer(command_buffer) == VK_SUCCESS && ok;
     }
     if (!ok) {
@@ -3933,7 +3931,7 @@ void VulkanEtc2Emulation::RegisterDevice(
     VkDevice device, VkPhysicalDevice physical_device, bool emulated,
     const VkPhysicalDeviceMemoryProperties& memory,
     PFN_vkGetDeviceProcAddr get_device_proc_addr, bool timeline_semaphore,
-    bool bc_textures, bool bc_fallback) {
+    bool bc_textures, bool bc_fallback, bool host_wait_only) {
   static_cast<void>(physical_device);
   if (device == VK_NULL_HANDLE || get_device_proc_addr == nullptr) {
     return;
@@ -3944,6 +3942,7 @@ void VulkanEtc2Emulation::RegisterDevice(
   dev->emulated = emulated;
   dev->bc_textures = emulated && bc_textures;
   dev->bc_fallback = emulated && !bc_textures && bc_fallback;
+  dev->host_wait_only = host_wait_only;
   dev->memory = memory;
   if (emulated) {
     VkDeviceSize video_memory = 0;
@@ -6380,7 +6379,7 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     const HostDevice* dev = state_->Find(batch_device);
     const std::uint64_t ticket = state_->TicketTouching(block_copies);
     if (!allow_async || dev == nullptr || dev->timeline == VK_NULL_HANDLE ||
-        dev->signal_semaphore == nullptr ||
+        dev->signal_semaphore == nullptr || dev->host_wait_only ||
         ticket <= state_->CompletedTicket()) {
       state_->WaitForTicket(ticket);
       state_->FillBlockCopies(block_copies);
@@ -6599,6 +6598,10 @@ Etc2SubmitWait VulkanEtc2Emulation::PrepareSubmit(
     }
   }
   trace_scope.Arg("ticket", static_cast<std::int64_t>(ticket));
+  if (batch_dev->host_wait_only) {
+    state_->WaitForTicket(ticket);
+    return result;
+  }
   result.semaphore = batch_dev->timeline;
   result.value = ticket;
   return result;

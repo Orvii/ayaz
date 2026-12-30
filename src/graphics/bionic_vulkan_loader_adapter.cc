@@ -258,6 +258,7 @@ struct AdapterState {
     PFN_vkCreateRenderPass create_render_pass = nullptr;
     PFN_vkDestroyRenderPass destroy_render_pass = nullptr;
     PFN_vkCmdBeginRenderPass cmd_begin_render_pass = nullptr;
+    bool intel_sync_quirk = false;
   };
 
   struct QueueBinding {
@@ -847,13 +848,15 @@ VkResult VKAPI_CALL LockedHostDeviceWaitIdle(VkDevice device) {
 
 void RegisterHostDeviceDispatch(VkDevice device,
                                 VkPhysicalDevice physical_device,
-                                PFN_vkGetDeviceProcAddr get_device_proc_addr) {
+                                PFN_vkGetDeviceProcAddr get_device_proc_addr,
+                                bool intel_sync_quirk = false) {
   if (device == VK_NULL_HANDLE || get_device_proc_addr == nullptr) {
     return;
   }
   AdapterState::DeviceDispatch dispatch;
   dispatch.device = device;
   dispatch.physical_device = physical_device;
+  dispatch.intel_sync_quirk = intel_sync_quirk;
   dispatch.queue_present = reinterpret_cast<PFN_vkQueuePresentKHR>(
       get_device_proc_addr(device, "vkQueuePresentKHR"));
   dispatch.queue_submit = reinterpret_cast<PFN_vkQueueSubmit>(
@@ -1807,7 +1810,8 @@ void ReleaseEtc2PoolCommandBuffers(VkDevice device,
 // The stage the decoded staging bytes are read at. Every emulated upload is
 // a buffer-to-image copy, so the transfer stage is the earliest point the GPU
 // may touch them.
-constexpr VkPipelineStageFlags kEtc2WaitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+constexpr VkPipelineStageFlags kEtc2WaitStage =
+    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 
 // Holds the arrays a rewritten submit points at, so they outlive the call.
 // Deques keep earlier elements addressable as later ones are appended.
@@ -1972,7 +1976,7 @@ const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
     decoded.value = wait.value;
     // Matches kEtc2WaitStage: the staging bytes are read by transfer
     // commands, which includes the blits an upscaled upload records.
-    decoded.stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    decoded.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     waits.push_back(decoded);
 
     VkSubmitInfo2& target = rewrite->rewritten2[index];
@@ -2844,8 +2848,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     }
     state.device_records.push_back(std::move(record));
   }
+  const bool intel_sync_quirk =
+      mocktail::graphics::IntelSyncQuirkRequired(properties);
   RegisterHostDeviceDispatch(*device, physical_device,
-                             host_get_device_proc_addr);
+                             host_get_device_proc_addr, intel_sync_quirk);
   VkPhysicalDeviceMemoryProperties memory_properties{};
   if (const auto host_memory_properties =
           reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
@@ -2860,7 +2866,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   State().etc2.RegisterDevice(*device, physical_device, etc2_emulated,
                               memory_properties, host_get_device_proc_addr,
                               enabled.vulkan12.timelineSemaphore == VK_TRUE,
-                              bc_preferred, bc_textures && !bc_preferred);
+                              bc_preferred, bc_textures && !bc_preferred,
+                              intel_sync_quirk);
   // A physical-device query of a supported device extension needs no
   // enabling on the device, only Vulkan 1.1.
   const auto host_memory_properties2 =
@@ -3610,8 +3617,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
       PrepareEtc2Submit(queue, submit_count, submits, &rewrite);
   const VkResult result = State().text_overlay.QueueSubmit(
       queue, submit_count, prepared, fence, LockedHostSubmit);
-  if (result == VK_SUCCESS)
+  if (result == VK_SUCCESS) {
+    if (HostDispatchForQueue(queue).intel_sync_quirk) {
+      LockedHostQueueWaitIdle(queue);
+    }
     NoteVrSubmitted(queue, submit_count, prepared);
+  }
   observation.SetResult(result);
   return result;
 }
@@ -3635,8 +3646,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
       PrepareEtc2Submit2(queue, submit_count, submits, &rewrite);
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2);
-  if (result == VK_SUCCESS)
+  if (result == VK_SUCCESS) {
+    if (HostDispatchForQueue(queue).intel_sync_quirk) {
+      LockedHostQueueWaitIdle(queue);
+    }
     NoteVrSubmitted2(queue, submit_count, prepared);
+  }
   observation.SetResult(result);
   return result;
 }
@@ -3660,8 +3675,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
       PrepareEtc2Submit2(queue, submit_count, submits, &rewrite);
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2KHR);
-  if (result == VK_SUCCESS)
+  if (result == VK_SUCCESS) {
+    if (HostDispatchForQueue(queue).intel_sync_quirk) {
+      LockedHostQueueWaitIdle(queue);
+    }
     NoteVrSubmitted2(queue, submit_count, prepared);
+  }
   observation.SetResult(result);
   return result;
 }

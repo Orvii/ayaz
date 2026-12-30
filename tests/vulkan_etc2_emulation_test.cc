@@ -103,6 +103,22 @@ TEST(VulkanEtc2EmulationTest, SkipsGpuBcTranscodeOnSoftwareAndHasvkIntel) {
   }
 }
 
+TEST(VulkanEtc2EmulationTest, DetectsIntelSyncQuirkForHasvkGpus) {
+  VkPhysicalDeviceProperties properties{};
+  properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  properties.vendorID = 0x8086;
+  for (const std::uint32_t id : {0x0162u, 0x0402u, 0x0412u, 0x0d26u, 0x22b0u}) {
+    SCOPED_TRACE(id);
+    properties.deviceID = id;
+    EXPECT_TRUE(IntelSyncQuirkRequired(properties));
+  }
+  properties.deviceID = 0x1616u;  // Broadwell
+  EXPECT_FALSE(IntelSyncQuirkRequired(properties));
+  properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
+  properties.deviceID = 0x0402u;
+  EXPECT_FALSE(IntelSyncQuirkRequired(properties));
+}
+
 TEST(VulkanEtc2EmulationTest, ParsesSmallTextureUpscale) {
   EXPECT_EQ(SmallTextureUpscale(nullptr), 4u);
   EXPECT_EQ(SmallTextureUpscale(""), 4u);

@@ -126,7 +126,9 @@ bool Etc2SupportAdvertised(const char* value) { return OnUnlessZero(value); }
 
 bool Etc2BcTranscodeEnabled(const char* value) { return OnUnlessZero(value); }
 
-bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties) {
+namespace {
+
+bool IsHangingIntelGpu(const VkPhysicalDeviceProperties& properties) {
   constexpr std::uint32_t kIntelVendorId = 0x8086;
   // Ivy Bridge, Haswell and Bay Trail (Mesa's crocus_pci_ids.h), then Cherry
   // View. Matched by ID: hasvk_report_vk_1_3_version=true makes them report
@@ -144,9 +146,22 @@ bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties) {
   if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
     return false;
   }
-  return properties.vendorID != kIntelVendorId ||
+  return properties.vendorID == kIntelVendorId &&
          std::find(std::begin(kHangingIntelIds), std::end(kHangingIntelIds),
-                   properties.deviceID) == std::end(kHangingIntelIds);
+                   properties.deviceID) != std::end(kHangingIntelIds);
+}
+
+}  // namespace
+
+bool GpuBcTranscodeSupported(const VkPhysicalDeviceProperties& properties) {
+  if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+    return false;
+  }
+  return !IsHangingIntelGpu(properties);
+}
+
+bool IntelSyncQuirkRequired(const VkPhysicalDeviceProperties& properties) {
+  return IsHangingIntelGpu(properties);
 }
 
 bool Etc2SupportAdvertised() {
