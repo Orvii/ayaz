@@ -162,6 +162,103 @@ elseif(NOT MOCKTAIL_PGO_MODE STREQUAL "")
     "MOCKTAIL_PGO_MODE must be empty, generate, or use")
 endif()
 
+# Clang code-generation passes adapted from kernel-style LLVM flags.
+include(CheckCXXCompilerFlag)
+option(MOCKTAIL_ENABLE_HOT_COLD_SPLIT
+  "Enable Clang hot/cold code splitting" ON)
+option(MOCKTAIL_ENABLE_EXT_TSP
+  "Enable Clang ext-TSP basic block placement" ON)
+option(MOCKTAIL_ENABLE_REGALLOC_ADVISOR
+  "Enable Clang MLGO register allocation advisor (release model)" OFF)
+option(MOCKTAIL_ENABLE_LD_DCE
+  "Enable function/data sections and linker dead-section elimination" ON)
+option(MOCKTAIL_ENABLE_POLLY
+  "Enable Clang Polly polyhedral loop optimization" OFF)
+set(MOCKTAIL_POLLY_PLUGIN "" CACHE FILEPATH
+  "Path to LLVMPolly.so for MOCKTAIL_ENABLE_POLLY=ON")
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  if(MOCKTAIL_ENABLE_HOT_COLD_SPLIT)
+    check_cxx_compiler_flag("-O3 -mllvm=-hot-cold-split=true"
+      MOCKTAIL_HAS_HOT_COLD_SPLIT)
+    if(MOCKTAIL_HAS_HOT_COLD_SPLIT)
+      add_compile_options(-mllvm=-hot-cold-split=true)
+      message(STATUS "Mocktail: Clang hot/cold split enabled")
+    else()
+      message(STATUS "Mocktail: Clang hot/cold split unavailable")
+    endif()
+  endif()
+  if(MOCKTAIL_ENABLE_EXT_TSP)
+    check_cxx_compiler_flag("-O3 -mllvm=-enable-ext-tsp-block-placement=1"
+      MOCKTAIL_HAS_EXT_TSP)
+    if(MOCKTAIL_HAS_EXT_TSP)
+      add_compile_options(-mllvm=-enable-ext-tsp-block-placement=1)
+      message(STATUS "Mocktail: Clang ext-TSP block placement enabled")
+    else()
+      message(STATUS "Mocktail: Clang ext-TSP block placement unavailable")
+    endif()
+  endif()
+  if(MOCKTAIL_ENABLE_REGALLOC_ADVISOR)
+    check_cxx_compiler_flag("-O3 -mllvm=-regalloc-enable-advisor=release"
+      MOCKTAIL_HAS_REGALLOC_ADVISOR)
+    if(MOCKTAIL_HAS_REGALLOC_ADVISOR)
+      add_compile_options(-mllvm=-regalloc-enable-advisor=release)
+      message(STATUS "Mocktail: Clang MLGO regalloc advisor enabled")
+    else()
+      message(WARNING
+        "Mocktail: Clang MLGO release regalloc advisor is unavailable in this toolchain")
+    endif()
+  endif()
+  if(MOCKTAIL_ENABLE_POLLY)
+    if(MOCKTAIL_POLLY_PLUGIN STREQUAL "")
+      find_file(MOCKTAIL_POLLY_PLUGIN_FILE NAMES LLVMPolly.so
+        PATHS /usr/lib64 /usr/lib /usr/local/lib)
+      if(MOCKTAIL_POLLY_PLUGIN_FILE)
+        set(MOCKTAIL_POLLY_PLUGIN "${MOCKTAIL_POLLY_PLUGIN_FILE}"
+          CACHE FILEPATH "Path to LLVMPolly.so for MOCKTAIL_ENABLE_POLLY=ON" FORCE)
+      endif()
+    endif()
+    if(MOCKTAIL_POLLY_PLUGIN STREQUAL "" OR
+       NOT EXISTS "${MOCKTAIL_POLLY_PLUGIN}")
+      message(FATAL_ERROR
+        "MOCKTAIL_ENABLE_POLLY=ON needs MOCKTAIL_POLLY_PLUGIN=LLVMPolly.so")
+    endif()
+    check_cxx_compiler_flag("-O3 -fplugin=${MOCKTAIL_POLLY_PLUGIN} -mllvm=-polly"
+      MOCKTAIL_HAS_POLLY)
+    if(NOT MOCKTAIL_HAS_POLLY)
+      message(FATAL_ERROR
+        "Clang cannot load Polly from ${MOCKTAIL_POLLY_PLUGIN}")
+    endif()
+    add_compile_options(
+      -fplugin=${MOCKTAIL_POLLY_PLUGIN}
+      -mllvm=-polly
+      -mllvm=-polly-ast-use-context
+      -mllvm=-polly-enable-simplify
+      -mllvm=-polly-invariant-load-hoisting
+      -mllvm=-polly-loopfusion-greedy
+      -mllvm=-polly-isl-arg=--no-schedule-serialize-sccs
+      -mllvm=-polly-position=before-vectorizer
+      -mllvm=-polly-reschedule=1
+      -mllvm=-polly-run-dce
+      -mllvm=-polly-run-inliner
+      -mllvm=-polly-vectorizer=stripmine)
+    message(STATUS "Mocktail: Clang Polly loop optimization enabled")
+  endif()
+elseif(MOCKTAIL_ENABLE_HOT_COLD_SPLIT OR MOCKTAIL_ENABLE_EXT_TSP OR
+       MOCKTAIL_ENABLE_REGALLOC_ADVISOR OR MOCKTAIL_ENABLE_POLLY)
+  message(STATUS "Mocktail: Clang-specific optimization flags skipped for ${CMAKE_CXX_COMPILER_ID}")
+endif()
+
+if(MOCKTAIL_ENABLE_LD_DCE)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND UNIX AND NOT APPLE)
+    add_compile_options(-ffunction-sections -fdata-sections)
+    add_link_options(-Wl,--gc-sections)
+    message(STATUS "Mocktail: linker dead-section elimination enabled")
+  else()
+    message(STATUS "Mocktail: linker dead-section elimination unsupported on this platform")
+  endif()
+endif()
+
 # Per target, so vendored code keeps its own exception and warning flags.
 add_library(mocktail_compile_options INTERFACE)
 target_compile_options(mocktail_compile_options INTERFACE
