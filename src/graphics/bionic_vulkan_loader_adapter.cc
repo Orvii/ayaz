@@ -2750,11 +2750,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   bool robust_diagnostic = false;
   bool robust2_requested = false;
   if (!vr_handled && desktop_haswell) {
-    const char* request = std::getenv("MOCKTAIL_HASWELL_ROBUST_BUFFERS");
+    using mocktail::graphics::detail::HaswellRobustBufferMode;
+    const auto mode = mocktail::graphics::detail::SelectHaswellRobustBufferMode(
+        std::getenv("MOCKTAIL_HASWELL_ROBUST_BUFFERS"));
     const bool guest_robust = enabled.root.features.robustBufferAccess == VK_TRUE;
-    robust2_requested = request && std::strcmp(request, "2") == 0;
-    if ((!request || std::strcmp(request, "1") == 0 || robust2_requested) &&
-        !guest_robust) {
+    robust2_requested = mode == HaswellRobustBufferMode::kRobust2;
+    if (mode != HaswellRobustBufferMode::kGuestOnly && !guest_robust) {
       VkPhysicalDeviceFeatures supported{};
       if (const auto get = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
               HostInstanceProc(instance, "vkGetPhysicalDeviceFeatures")))
@@ -2903,7 +2904,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   }
   if (robust2_requested)
     std::fprintf(stderr, "  [vulkan] Haswell robust buffer access 2: %s\n",
-                 robust2_diagnostic ? "diagnostic enabled" : "not injected; existing policy retained");
+                 robust2_diagnostic ? "enabled" : "not injected; existing policy retained");
   RegisterHostDeviceDispatch(*device, physical_device,
                              host_get_device_proc_addr);
   VkPhysicalDeviceMemoryProperties memory_properties{};

@@ -42,7 +42,7 @@ the guest has not enabled it, the host advertises it, and the feature chain
 can be safely copied without update-after-bind requests. Set
 `MOCKTAIL_HASWELL_ROBUST_BUFFERS=0` to disable the additional request.
 This can change shader performance and limits some out-of-range buffer
-access behavior; it is not index-buffer robustness2, a synchronization fix,
+access behavior. Core robustness alone is not index-buffer robustness2, a synchronization fix,
 or evidence that any particular draw accessed a buffer out of bounds.
 
 On desktop Haswell, completed CPU upload recordings declared with
@@ -77,15 +77,15 @@ If setup fails, the original empty bridge remains in use. The watchdog
 reports a nested `vkQueueSubmit(plain-present)` separately from the
 enclosing adapter present. This is not a proven GPU-hang fix.
 
-For an explicit desktop Haswell bounds diagnostic, set
-`MOCKTAIL_HASWELL_ROBUST_BUFFERS=2`. This also requests
+Desktop Haswell defaults to the stronger bounds policy
+(`MOCKTAIL_HASWELL_ROBUST_BUFFERS=2`). This also requests
 `robustBufferAccess2` if a compatible feature chain, core robustness, the
 host extension (KHR or EXT robustness2), and the physical-device feature
 are available. Existing guest robustness2 requests are not rewritten.
 Unsupported requests retain the existing policy; extension/feature rejection
-by device creation retries without the extra request. VR and the default
-mode are unchanged. Compare with the default using the same scene and
-driver; a successful run is not proof that vertex/index lifetime is fixed.
+by device creation retries without the extra request. VR is unchanged.
+Set `MOCKTAIL_HASWELL_ROBUST_BUFFERS=1` for the earlier core-only policy.
+Compare using the same scene and driver; a successful run is not proof that vertex/index lifetime is fixed.
 The stronger bounds rules may cost performance. See the
 [Vulkan robustness guide](https://docs.vulkan.org/guide/latest/robustness.html).
 

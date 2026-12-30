@@ -11,7 +11,7 @@ Release notes on GitHub are taken from the matching section here.
 
 - Report nested plain-present bridge submits in the Vulkan watchdog.
 
-- An opt-in Haswell buffer bounds diagnostic can request supported robustness2 buffer semantics while retaining the default feature policy and fallback paths.
+- Desktop Haswell requests supported robustness2 buffer semantics by default; preserve explicit core-only and guest-only overrides, incompatible-chain exclusions, and device-creation fallback. This is a bounds mitigation, not verified first-hang prevention.
 
 - Maintainers can prepare a compatibility profile for a new `x86_64` Roblox build without waiting for
   Nightcap. A daily workflow does the same. Profiles stay experimental and off until tested in a real game.

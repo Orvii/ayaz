@@ -7,6 +7,19 @@
 
 namespace mocktail::graphics::detail {
 
+enum class HaswellRobustBufferMode { kGuestOnly, kCore, kRobust2 };
+
+// Default to the stronger supported bounds semantics on desktop Haswell.
+// Keep explicit 0/1 overrides for controlled comparisons and compatibility.
+inline HaswellRobustBufferMode SelectHaswellRobustBufferMode(
+    const char* value) {
+  if (!value || std::strcmp(value, "2") == 0)
+    return HaswellRobustBufferMode::kRobust2;
+  if (std::strcmp(value, "1") == 0)
+    return HaswellRobustBufferMode::kCore;
+  return HaswellRobustBufferMode::kGuestOnly;
+}
+
 // This is a diagnostic feature request, not a substitute for valid
 // synchronization or for robustBufferAccess2 index-buffer semantics.
 // Do not modify caller-owned feature chains.
@@ -68,7 +81,7 @@ class HaswellRobustBufferRequest {
   VkPhysicalDeviceFeatures2 extended_{};
 };
 
-// Explicit diagnostic opt-in only. Keep caller-owned chains and extension
+// Keep caller-owned chains and extension
 // lists intact, and never request features the physical device lacks.
 class HaswellRobustBuffer2Request {
  public:
