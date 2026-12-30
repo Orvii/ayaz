@@ -45,6 +45,17 @@ This can change shader performance and limits some out-of-range buffer
 access behavior; it is not index-buffer robustness2, a synchronization fix,
 or evidence that any particular draw accessed a buffer out of bounds.
 
+For a desktop Haswell presentation diagnostic, set
+`MOCKTAIL_HASWELL_PRESENT_BATCH=1`. The plain semaphore bridge submits an
+immutable primary command buffer with simultaneous-use enabled, rather than
+an empty submission. The original waits and signals, swapchain ownership and
+completion rules are unchanged. The command pool lives for the device
+lifetime and is released after idle or device loss. If setup fails, the
+original bridge remains in use. The watchdog reports a nested
+`vkQueueSubmit(plain-present)` separately from the enclosing adapter present.
+This changes the submitted command-buffer count; it is not a proven
+GPU-hang fix. Compare identical workloads with and without this flag.
+
 For an explicit desktop Haswell bounds diagnostic, set
 `MOCKTAIL_HASWELL_ROBUST_BUFFERS=2`. This also requests
 `robustBufferAccess2` if a compatible feature chain, core robustness, the

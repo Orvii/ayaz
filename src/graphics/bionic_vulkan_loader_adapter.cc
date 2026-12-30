@@ -1477,6 +1477,18 @@ class VulkanCallObservation final {
   VkResult result_ = VK_ERROR_UNKNOWN;
 };
 
+VkResult VKAPI_CALL ObservedPlainPresentSubmit(VkQueue queue, uint32_t count,
+    const VkSubmitInfo* submits, VkFence fence) {
+  VulkanCallObservation observation("vkQueueSubmit(plain-present)");
+  const VkDevice device = HostDispatchForQueue(queue).device;
+  if (observation.RejectLostDevice(device)) return VK_ERROR_DEVICE_LOST;
+  const auto host = HostDispatchForQueue(queue).queue_submit;
+  const VkResult result = host ? LockedHostSubmit(queue, count, submits, fence)
+                               : VK_ERROR_INITIALIZATION_FAILED;
+  observation.SetResult(result, device);
+  return result;
+}
+
 VkResult WaitForSemaphoresObserved(const char* call_name,
                                    PFN_vkWaitSemaphores host_wait,
                                    VkDevice device,
@@ -3035,9 +3047,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
           &enabled.root, host_get_instance_proc_addr,
           host_get_device_proc_addr);
   if (!registered && single_plain_graphics_queue) {
+    const bool haswell_plain = desktop_haswell && !vr_handled && !overlay_allowed;
+    const char* batch = std::getenv("MOCKTAIL_HASWELL_PRESENT_BATCH");
     State().text_overlay.RegisterPresentationDevice(
-        *device, graphics_family, host_get_device_proc_addr,
-        desktop_haswell && !vr_handled && !overlay_allowed);
+        *device, graphics_family, host_get_device_proc_addr, haswell_plain,
+        haswell_plain && batch && std::strcmp(batch, "1") == 0,
+        haswell_plain ? ObservedPlainPresentSubmit : nullptr);
   }
   if (overlay_allowed && !registered) {
     std::fprintf(stderr,

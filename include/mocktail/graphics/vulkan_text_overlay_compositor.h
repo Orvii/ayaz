@@ -24,7 +24,8 @@ class VulkanTextOverlayCompositor final {
   bool RegisterPresentationDevice(
       VkDevice device, std::uint32_t graphics_queue_family,
       PFN_vkGetDeviceProcAddr get_device_proc_addr,
-      bool defer_plain_retirement = false);
+      bool defer_plain_retirement = false, bool recorded_bridge = false,
+      PFN_vkQueueSubmit observed_bridge_submit = nullptr);
 
   // enabled_features must match vkCreateDevice. Proc callbacks resolve host
   // functions directly, bypassing the Android adapter.

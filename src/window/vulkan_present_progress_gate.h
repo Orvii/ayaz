@@ -36,6 +36,9 @@ struct VulkanPresentStallReport {
   uint64_t oldest_active_call_sequence = 0;
   uint64_t oldest_active_call_thread_id = 0;
   uint64_t oldest_active_call_elapsed_ns = 0;
+  const char* inner_render_call_name = nullptr;
+  uint64_t inner_render_call_sequence = 0;
+  uint64_t inner_render_call_elapsed_ns = 0;
 };
 
 // Transfers host-present progress from the Vulkan render thread to the SDL
@@ -294,6 +297,9 @@ class VulkanPresentProgressGate final {
     uint64_t oldest_active_call_sequence = 0;
     uint64_t oldest_active_call_thread_id = 0;
     uint64_t oldest_active_call_started_ns = now_ticks_ns;
+    const char* inner_name = nullptr;
+    uint64_t inner_sequence = 0;
+    uint64_t inner_started_ns = 0;
     if (stalled_host_present && !blocked_host_present) {
       oldest_active_call_name = "vkQueuePresentKHR(host)";
       oldest_active_call_sequence = host_present_count;
@@ -324,6 +330,17 @@ class VulkanPresentProgressGate final {
         oldest_active_call_sequence = sequence;
         oldest_active_call_thread_id = candidate_thread_id;
         oldest_active_call_started_ns = started_ns;
+      }
+      if (slot.sequence.load(std::memory_order_acquire) == sequence &&
+          candidate_lifecycle_epoch == lifecycle_epoch &&
+          candidate_name && render_thread_id != 0 &&
+          candidate_thread_id == render_thread_id &&
+          started_ns >= last_progress_ns && started_ns <= now_ticks_ns &&
+          (inner_sequence == 0 || started_ns > inner_started_ns ||
+           (started_ns == inner_started_ns && sequence > inner_sequence))) {
+        inner_name = candidate_name;
+        inner_sequence = sequence;
+        inner_started_ns = started_ns;
       }
       if (blocked_host_present ||
           slot.sequence.load(std::memory_order_acquire) != sequence ||
@@ -361,6 +378,15 @@ class VulkanPresentProgressGate final {
     report->host_present_count =
         host_present_count_.load(std::memory_order_acquire);
     report->last_present_thread_id = render_thread_id;
+    // Preserve the original primary-call classification. Also report the
+    // most recently entered active render-thread call, e.g. an internal
+    // bridge submit nested in vkQueuePresentKHR(adapter).
+    if (!blocked_host_present && call_sequence && inner_sequence &&
+        inner_sequence != call_sequence) {
+      report->inner_render_call_name = inner_name;
+      report->inner_render_call_sequence = inner_sequence;
+      report->inner_render_call_elapsed_ns = now_ticks_ns - inner_started_ns;
+    }
     for (int attempt = 0; attempt < 2; ++attempt) {
       const uint64_t record_version_before =
           last_call_record_version_.load(std::memory_order_acquire);
