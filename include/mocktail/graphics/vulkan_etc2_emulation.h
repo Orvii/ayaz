@@ -55,6 +55,18 @@ struct Etc2CpuScratchBytes {
   VkDeviceSize retained_decoded = 0;
 };
 
+// Staging allocator accounting, not driver-resident memory. A reserved
+// range can be larger than the upload due to alignment. No-fence ranges
+// include unsubmitted recordings and paths without GPU read tracking.
+struct Etc2StagingBytes {
+  VkDeviceSize capacity = 0;
+  VkDeviceSize reserved = 0;
+  VkDeviceSize recorded_no_fence = 0;
+  VkDeviceSize pending = 0;
+  VkDeviceSize completed = 0;
+  VkDeviceSize unclassified = 0;
+};
+
 // Whether emulated ETC2 is reported to the application as a supported
 // feature, from the MOCKTAIL_ADVERTISE_ETC2 value: "0" hides it, anything
 // else (or unset) reports it. Hidden ETC2 still decodes ETC2 images the
@@ -390,6 +402,7 @@ class VulkanEtc2Emulation final {
   // counters.
   EmulatedTextureBytes TextureBytes() const;
   Etc2CpuScratchBytes CpuScratchBytes() const;
+  Etc2StagingBytes StagingBytes(VkDevice device = VK_NULL_HANDLE) const;
   // The startup speed probe's result; zero when it did not run.
   Etc2GpuSpeed GpuSpeed(VkDevice device) const;
   // The encode budget was dry when `image` was created, so its BC encodes

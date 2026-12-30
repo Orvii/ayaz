@@ -2729,11 +2729,44 @@ struct VulkanEtc2Emulation::State {
     return room < staging_block_bytes / 2;
   }
 
+  // Snapshot under mutex. Allocations not yet attached to a command record
+  // (or detached while being released) remain reserved but unclassified.
+  Etc2StagingBytes StagingBytesLocked(VkDevice device) const {
+    Etc2StagingBytes bytes;
+    const auto matches = [device](VkDevice owner) {
+      return device == VK_NULL_HANDLE || owner == device;
+    };
+    for (const auto& block : staging_blocks) {
+      if (!matches(block->device)) continue;
+      bytes.capacity += block->capacity;
+      VkDeviceSize used = block->head;
+      for (const auto& range : block->free_ranges) used -= range.bytes;
+      bytes.reserved += used;
+    }
+    const auto count = [&](const std::vector<Staging>& ranges,
+                           const std::shared_ptr<GpuReadCompletion>& read) {
+      VkDeviceSize& bucket = !read ? bytes.recorded_no_fence :
+          read->complete.load(std::memory_order_acquire) ? bytes.completed :
+                                                          bytes.pending;
+      for (const auto& range : ranges)
+        if (matches(range.block->device)) bucket += range.bytes;
+    };
+    for (const auto& [command, record] : commands)
+      count(record.staging, record.gpu_read);
+    for (const auto& parked : parked_releases)
+      count(parked.staging, parked.gpu_read);
+    const auto classified =
+        bytes.recorded_no_fence + bytes.pending + bytes.completed;
+    bytes.unclassified = classified <= bytes.reserved ?
+        bytes.reserved - classified : 0;
+    return bytes;
+  }
+
   // Pools `block` and logs a new peak. Returns StagingLow for its kind.
   bool AddStagingBlock(std::unique_ptr<StagingBlock> block, bool ahead) {
     const VkDevice device = block->device;
     const bool device_local = block->device_local;
-    char text[320] = {};
+    char text[640] = {};
     bool low = false;
     {
       std::lock_guard<std::mutex> lock(mutex);
@@ -2748,15 +2781,23 @@ struct VulkanEtc2Emulation::State {
       if (total > staging_peak_bytes &&
           total > kIdleStagingBlocks * staging_block_bytes) {
         staging_peak_bytes = total;
+        const auto bytes = StagingBytesLocked(VK_NULL_HANDLE);
         std::snprintf(text, sizeof(text),
                       "  [vulkan] ETC2 staging peak %s in %zu blocks (%llu "
                       "made ahead, %llu at an upload; live-block capacity %s, "
-                      "empty capacity %s) time_us=%llu\n",
+                      "empty capacity %s) time_us=%llu; reserved %s, "
+                      "recorded/no-fence %s, pending %s, completed %s, "
+                      "unclassified %s\n",
                       FormatBytes(total).c_str(), staging_blocks.size(),
                       static_cast<unsigned long long>(staging_made_ahead),
                       static_cast<unsigned long long>(staging_made_at_upload),
                       FormatBytes(total - idle).c_str(), FormatBytes(idle).c_str(),
-                      (unsigned long long)(TraceClockNanos() / 1000));
+                      (unsigned long long)(TraceClockNanos() / 1000),
+                      FormatBytes(bytes.reserved).c_str(),
+                      FormatBytes(bytes.recorded_no_fence).c_str(),
+                      FormatBytes(bytes.pending).c_str(),
+                      FormatBytes(bytes.completed).c_str(),
+                      FormatBytes(bytes.unclassified).c_str());
       }
       low = StagingLow(device, device_local);
     }
@@ -4972,6 +5013,11 @@ Etc2CpuScratchBytes VulkanEtc2Emulation::CpuScratchBytes() const {
   stats.retained_compressed = state_->scratch_source.size();
   stats.retained_decoded = state_->scratch_decoded.capacity();
   return stats;
+}
+
+Etc2StagingBytes VulkanEtc2Emulation::StagingBytes(VkDevice device) const {
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  return state_->StagingBytesLocked(device);
 }
 
 Etc2GpuSpeed VulkanEtc2Emulation::GpuSpeed(VkDevice device) const {
@@ -7477,7 +7523,25 @@ void VulkanEtc2Emulation::RetireCompletedOneTimeReads(VkDevice device) {
     state_->has_one_time_recordings.store(!state_->one_time_recordings.empty(),
                                          std::memory_order_release);
   }
-  if (!released.empty()) state_->ReleaseStaging(released);
+  if (!released.empty()) {
+    VkDeviceSize bytes = 0;
+    for (const auto& range : released) bytes += range.bytes;
+    state_->ReleaseStaging(released);
+    // Only report large retired batches. The regular submit path stays quiet.
+    if (bytes >= kHaswellCpuDecodeWindowBytes) {
+      const auto usage = StagingBytes(device);
+      std::fprintf(stderr,
+          "  [vulkan] ETC2 one-time staging retired %s; capacity %s, "
+          "reserved %s, recorded/no-fence %s, pending %s, completed %s, "
+          "unclassified %s\n",
+          FormatBytes(bytes).c_str(), FormatBytes(usage.capacity).c_str(),
+          FormatBytes(usage.reserved).c_str(),
+          FormatBytes(usage.recorded_no_fence).c_str(),
+          FormatBytes(usage.pending).c_str(),
+          FormatBytes(usage.completed).c_str(),
+          FormatBytes(usage.unclassified).c_str());
+    }
+  }
 }
 
 void VulkanEtc2Emulation::CompleteGpuReadFence(VkDevice device, VkFence fence) {

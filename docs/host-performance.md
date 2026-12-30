@@ -55,6 +55,14 @@ the [Vulkan command buffer lifecycle](https://docs.vulkan.org/spec/latest/chapte
 This reduces the lifetime of completed upload ranges, not the size of a
 single pending submission or the CPU decode window.
 
+Staging peak logs distinguish the allocation capacity from the reserved
+range bytes. `recorded/no-fence` includes recordings that have no tracked
+GPU fence; `pending` and `completed` reflect observed read completion.
+`unclassified` covers ranges being attached to or detached from command
+records. These are allocator snapshots, not driver residency or RSS.
+Retirement logs appear after a one-time completion releases at least
+16 MiB of aligned ranges. No hard cap drops pending or reusable uploads.
+
 For a desktop Haswell presentation diagnostic, set
 `MOCKTAIL_HASWELL_PRESENT_BATCH=1`. The plain semaphore bridge submits an
 immutable primary command buffer with simultaneous-use enabled, rather than
