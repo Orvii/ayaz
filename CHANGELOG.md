@@ -39,6 +39,8 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Fixed
 
+- Reject known out-of-range vertex and index buffer bindings on desktop Haswell, including sized core and extension commands. Reject the affected recording at submit instead of forwarding an invalid binding; untracked and null bindings remain host-controlled.
+
 - Track Vulkan allocation sizes and memory properties without requiring detailed profiling, so ETC2 upload validation can reject known out-of-bounds or non-host-visible sources before accessing them.
 
 - Track completion of linked replacement swapchains even when presentation needs no adapter semaphore bridge. Retire older owned waits only after the successful replacement's acquire completes, and do not retain direct-only swapchains for nonexistent adapter waits.

@@ -272,6 +272,12 @@ struct AdapterState {
     PFN_vkCreateRenderPass create_render_pass = nullptr;
     PFN_vkDestroyRenderPass destroy_render_pass = nullptr;
     PFN_vkCmdBeginRenderPass cmd_begin_render_pass = nullptr;
+    PFN_vkCmdBindVertexBuffers cmd_bind_vertex_buffers = nullptr;
+    PFN_vkCmdBindVertexBuffers2 cmd_bind_vertex_buffers2 = nullptr;
+    PFN_vkCmdBindVertexBuffers2EXT cmd_bind_vertex_buffers2_ext = nullptr;
+    PFN_vkCmdBindIndexBuffer cmd_bind_index_buffer = nullptr;
+    PFN_vkCmdBindIndexBuffer2 cmd_bind_index_buffer2 = nullptr;
+    PFN_vkCmdBindIndexBuffer2KHR cmd_bind_index_buffer2_khr = nullptr;
   };
 
   struct QueueBinding {
@@ -937,6 +943,18 @@ void RegisterHostDeviceDispatch(VkDevice device,
       get_device_proc_addr(device, "vkDestroyRenderPass"));
   dispatch.cmd_begin_render_pass = reinterpret_cast<PFN_vkCmdBeginRenderPass>(
       get_device_proc_addr(device, "vkCmdBeginRenderPass"));
+  dispatch.cmd_bind_vertex_buffers = reinterpret_cast<PFN_vkCmdBindVertexBuffers>(
+      get_device_proc_addr(device, "vkCmdBindVertexBuffers"));
+  dispatch.cmd_bind_vertex_buffers2 = reinterpret_cast<PFN_vkCmdBindVertexBuffers2>(
+      get_device_proc_addr(device, "vkCmdBindVertexBuffers2"));
+  dispatch.cmd_bind_vertex_buffers2_ext = reinterpret_cast<PFN_vkCmdBindVertexBuffers2EXT>(
+      get_device_proc_addr(device, "vkCmdBindVertexBuffers2EXT"));
+  dispatch.cmd_bind_index_buffer = reinterpret_cast<PFN_vkCmdBindIndexBuffer>(
+      get_device_proc_addr(device, "vkCmdBindIndexBuffer"));
+  dispatch.cmd_bind_index_buffer2 = reinterpret_cast<PFN_vkCmdBindIndexBuffer2>(
+      get_device_proc_addr(device, "vkCmdBindIndexBuffer2"));
+  dispatch.cmd_bind_index_buffer2_khr = reinterpret_cast<PFN_vkCmdBindIndexBuffer2KHR>(
+      get_device_proc_addr(device, "vkCmdBindIndexBuffer2KHR"));
 
   AdapterState& state = State();
   std::lock_guard<std::mutex> lock(state.mutex);
@@ -1211,6 +1229,12 @@ PFN_vkVoidFunction AdapterProc(const char* name) {
   MOCKTAIL_VK_PROC(vkCmdBeginRenderPass)
   MOCKTAIL_VK_PROC(vkCreateSampler)
   MOCKTAIL_VK_PROC(vkCreateBuffer)
+  MOCKTAIL_VK_PROC(vkCmdBindVertexBuffers)
+  MOCKTAIL_VK_PROC(vkCmdBindVertexBuffers2)
+  MOCKTAIL_VK_PROC(vkCmdBindVertexBuffers2EXT)
+  MOCKTAIL_VK_PROC(vkCmdBindIndexBuffer)
+  MOCKTAIL_VK_PROC(vkCmdBindIndexBuffer2)
+  MOCKTAIL_VK_PROC(vkCmdBindIndexBuffer2KHR)
   MOCKTAIL_VK_PROC(vkAllocateMemory)
   MOCKTAIL_VK_PROC(vkBindBufferMemory)
   MOCKTAIL_VK_PROC(vkBindBufferMemory2)
@@ -4441,6 +4465,74 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSampler(
     VkDevice device, const VkSamplerCreateInfo* create_info,
     const VkAllocationCallbacks* allocator, VkSampler* sampler) {
   return State().etc2.CreateSampler(device, create_info, allocator, sampler);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBindVertexBuffers(
+    VkCommandBuffer command_buffer, std::uint32_t first_binding,
+    std::uint32_t count, const VkBuffer* buffers, const VkDeviceSize* offsets) {
+  const auto& dispatch = HostDispatchForCommandBuffer(command_buffer);
+  if (dispatch.cmd_bind_vertex_buffers &&
+      State().etc2.ValidateGeometryBindings(dispatch.device, command_buffer,
+                                            count, buffers, offsets)) {
+    dispatch.cmd_bind_vertex_buffers(command_buffer, first_binding, count, buffers, offsets);
+  }
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBindVertexBuffers2(
+    VkCommandBuffer command_buffer, std::uint32_t first_binding,
+    std::uint32_t count, const VkBuffer* buffers, const VkDeviceSize* offsets,
+    const VkDeviceSize* sizes, const VkDeviceSize* strides) {
+  const auto& dispatch = HostDispatchForCommandBuffer(command_buffer);
+  if (dispatch.cmd_bind_vertex_buffers2 &&
+      State().etc2.ValidateGeometryBindings(dispatch.device, command_buffer,
+                                            count, buffers, offsets, sizes)) {
+    dispatch.cmd_bind_vertex_buffers2(command_buffer, first_binding, count, buffers, offsets, sizes, strides);
+  }
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBindVertexBuffers2EXT(
+    VkCommandBuffer command_buffer, std::uint32_t first_binding,
+    std::uint32_t count, const VkBuffer* buffers, const VkDeviceSize* offsets,
+    const VkDeviceSize* sizes, const VkDeviceSize* strides) {
+  const auto& dispatch = HostDispatchForCommandBuffer(command_buffer);
+  if (dispatch.cmd_bind_vertex_buffers2_ext &&
+      State().etc2.ValidateGeometryBindings(dispatch.device, command_buffer,
+                                            count, buffers, offsets, sizes)) {
+    dispatch.cmd_bind_vertex_buffers2_ext(command_buffer, first_binding, count, buffers, offsets, sizes, strides);
+  }
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBindIndexBuffer(
+    VkCommandBuffer command_buffer, VkBuffer buffer, VkDeviceSize offset,
+    VkIndexType index_type) {
+  const auto& dispatch = HostDispatchForCommandBuffer(command_buffer);
+  if (dispatch.cmd_bind_index_buffer &&
+      State().etc2.ValidateGeometryBindings(dispatch.device, command_buffer,
+                                            1, &buffer, &offset)) {
+    dispatch.cmd_bind_index_buffer(command_buffer, buffer, offset, index_type);
+  }
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBindIndexBuffer2(
+    VkCommandBuffer command_buffer, VkBuffer buffer, VkDeviceSize offset,
+    VkDeviceSize size, VkIndexType index_type) {
+  const auto& dispatch = HostDispatchForCommandBuffer(command_buffer);
+  if (dispatch.cmd_bind_index_buffer2 &&
+      State().etc2.ValidateGeometryBindings(dispatch.device, command_buffer,
+                                            1, &buffer, &offset, &size)) {
+    dispatch.cmd_bind_index_buffer2(command_buffer, buffer, offset, size, index_type);
+  }
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBindIndexBuffer2KHR(
+    VkCommandBuffer command_buffer, VkBuffer buffer, VkDeviceSize offset,
+    VkDeviceSize size, VkIndexType index_type) {
+  const auto& dispatch = HostDispatchForCommandBuffer(command_buffer);
+  if (dispatch.cmd_bind_index_buffer2_khr &&
+      State().etc2.ValidateGeometryBindings(dispatch.device, command_buffer,
+                                            1, &buffer, &offset, &size)) {
+    dispatch.cmd_bind_index_buffer2_khr(command_buffer, buffer, offset, size, index_type);
+  }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(

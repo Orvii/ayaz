@@ -5355,6 +5355,42 @@ VkResult VulkanEtc2Emulation::CreateBuffer(
   return result;
 }
 
+bool VulkanEtc2Emulation::ValidateGeometryBindings(
+    VkDevice device, VkCommandBuffer command_buffer, std::uint32_t count,
+    const VkBuffer* buffers, const VkDeviceSize* offsets,
+    const VkDeviceSize* sizes) {
+  const HostDevice* dev = state_->Find(device);
+  if (!dev || !dev->haswell_adaptive_upscale || !buffers || !offsets ||
+      count == 0) {
+    return true;
+  }
+  bool invalid = false;
+  {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    for (std::uint32_t i = 0; i < count; ++i) {
+      // Null bindings may be legal with nullDescriptor; the host validates
+      // them. Never infer a size for an untracked or foreign handle.
+      if (buffers[i] == VK_NULL_HANDLE) continue;
+      const auto found = state_->buffer_sizes.find(buffers[i]);
+      if (found == state_->buffer_sizes.end() ||
+          found->second.device != device) continue;
+      const VkDeviceSize length = found->second.size;
+      if (offsets[i] >= length ||
+          (sizes && sizes[i] != VK_WHOLE_SIZE &&
+           sizes[i] > length - offsets[i])) {
+        invalid = true;
+        break;
+      }
+    }
+  }
+  if (invalid) {
+    LogFailure("vertex/index binding lies outside its buffer");
+    state_->RecordPreparationError(device, command_buffer, VK_ERROR_UNKNOWN);
+    return false;
+  }
+  return true;
+}
+
 void VulkanEtc2Emulation::TrackAllocation(VkDevice device,
                                           const VkMemoryAllocateInfo* info,
                                           VkDeviceMemory memory) {

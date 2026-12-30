@@ -261,6 +261,12 @@ class VulkanEtc2Emulation final {
   // the host cannot read.
   VkResult CreateBuffer(VkDevice device, const VkBufferCreateInfo* info,
                         const VkAllocationCallbacks* allocator, VkBuffer* buffer);
+  // Desktop Haswell: reject provably invalid known vertex/index binding
+  // ranges as a recording error. Unknown handles remain host-controlled.
+  bool ValidateGeometryBindings(VkDevice device, VkCommandBuffer command_buffer,
+                                std::uint32_t count, const VkBuffer* buffers,
+                                const VkDeviceSize* offsets,
+                                const VkDeviceSize* sizes = nullptr);
   void TrackAllocation(VkDevice device, const VkMemoryAllocateInfo* info,
                        VkDeviceMemory memory);
   VkResult BindBufferMemory(VkDevice device, VkBuffer buffer,

@@ -1316,6 +1316,20 @@ add_dependencies(haswell_allocation_dispatch_test stub_vulkan haswell_adapter_ho
 mocktail_apply_compile_options(haswell_allocation_dispatch_test)
 gtest_discover_tests(haswell_allocation_dispatch_test)
 
+add_executable(haswell_geometry_dispatch_test
+  haswell_geometry_dispatch_test.cc
+)
+target_link_libraries(haswell_geometry_dispatch_test PRIVATE
+  GTest::gtest_main Vulkan::Headers SDL3::SDL3 ${CMAKE_DL_LIBS})
+target_compile_definitions(haswell_geometry_dispatch_test PRIVATE
+  MOCKTAIL_HASWELL_HOST_FIXTURE="$<TARGET_FILE:haswell_adapter_host_fixture>"
+  MOCKTAIL_VULKAN_ADAPTER="$<TARGET_FILE:stub_vulkan>"
+)
+set_target_properties(haswell_geometry_dispatch_test PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(haswell_geometry_dispatch_test stub_vulkan haswell_adapter_host_fixture)
+mocktail_apply_compile_options(haswell_geometry_dispatch_test)
+gtest_discover_tests(haswell_geometry_dispatch_test)
+
 add_executable(minimal_present_lifetime_test
   minimal_present_lifetime_test.cc
   resize_plain_retirement_test.cc
