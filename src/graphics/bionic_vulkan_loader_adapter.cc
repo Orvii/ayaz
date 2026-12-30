@@ -1211,6 +1211,7 @@ PFN_vkVoidFunction AdapterProc(const char* name) {
   MOCKTAIL_VK_PROC(vkCmdBeginRenderPass)
   MOCKTAIL_VK_PROC(vkCreateSampler)
   MOCKTAIL_VK_PROC(vkCreateBuffer)
+  MOCKTAIL_VK_PROC(vkAllocateMemory)
   MOCKTAIL_VK_PROC(vkBindBufferMemory)
   MOCKTAIL_VK_PROC(vkBindBufferMemory2)
   MOCKTAIL_VK_PROC(vkMapMemory)
@@ -1801,7 +1802,7 @@ VkResult VKAPI_CALL ProfiledCreatePipelineCache(
   return result;
 }
 
-VkResult VKAPI_CALL ProfiledAllocateMemory(
+VkResult VKAPI_CALL TrackedAllocateMemory(
     VkDevice device, const VkMemoryAllocateInfo* allocate_info,
     const VkAllocationCallbacks* allocator, VkDeviceMemory* memory) {
   const auto host = reinterpret_cast<PFN_vkAllocateMemory>(
@@ -1848,9 +1849,6 @@ PFN_vkVoidFunction ProfileAdapterProc(const char* name) {
   }
   if (std::strcmp(name, "vkCreatePipelineCache") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(ProfiledCreatePipelineCache);
-  }
-  if (detailed && std::strcmp(name, "vkAllocateMemory") == 0) {
-    return reinterpret_cast<PFN_vkVoidFunction>(ProfiledAllocateMemory);
   }
   return nullptr;
 }
@@ -4448,6 +4446,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(
     VkDevice device, const VkBufferCreateInfo* info,
     const VkAllocationCallbacks* allocator, VkBuffer* buffer) {
   return State().etc2.CreateBuffer(device, info, allocator, buffer);
+}
+
+// Allocation bounds and memory properties are needed even without tracing.
+VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
+    VkDevice device, const VkMemoryAllocateInfo* allocate_info,
+    const VkAllocationCallbacks* allocator, VkDeviceMemory* memory) {
+  return TrackedAllocateMemory(device, allocate_info, allocator, memory);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkBindBufferMemory(VkDevice device,
