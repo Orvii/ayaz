@@ -29,6 +29,8 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Fixed
 
+- Allow independent tracked Vulkan submissions to make progress while ETC2 staging preparation waits for a previous GPU read. Preserve the bounded failure path and do not rewrite in-flight staging.
+
 - Reject zero-sized Vulkan image and swapchain requests before forwarding them to the driver, without fabricating dimensions or retiring the existing swapchain.
 
 - Avoid a device-wide idle wait when a linked plain Vulkan swapchain can be fully retained until replacement presentation completion. Preserve the replacement link across rapid recreation even when a middle swapchain is destroyed first. This also covers out-of-date presents whose waits were enqueued; keep conservative waits for inline teardown, overlay resources and untracked handoffs. Hardware hang prevention remains unverified.

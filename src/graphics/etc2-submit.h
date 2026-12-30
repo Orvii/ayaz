@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -185,6 +187,47 @@ std::unique_lock<std::mutex> LockStagingSubmit(
     }
   }
   return {};
+}
+
+// Keep preparation and forwarding atomic, but do not hold the transaction
+// lock while a previous GPU read waits for another queue's submission.
+// Every retry re-reads the current fence generation under the same lock
+// used by fence reset/destruction. No staging writes occur before all
+// dependencies in this batch have completed.
+template <class Submit>
+std::unique_lock<std::mutex> WaitForStagingSubmit(
+    VulkanEtc2Emulation& etc2, VkDevice device,
+    std::uint32_t count, const Submit* submits, VkResult* status,
+    std::chrono::milliseconds budget = std::chrono::seconds(2)) {
+  *status = VK_SUCCESS;
+  auto guard = LockStagingSubmit(etc2, device, count, submits);
+  if (!guard.owns_lock()) return guard;
+  std::vector<VkCommandBuffer> commands;
+  for (std::uint32_t i = 0; i < count; ++i) {
+    if constexpr (std::is_same_v<Submit, VkSubmitInfo>) {
+      if (submits[i].commandBufferCount)
+        commands.insert(commands.end(), submits[i].pCommandBuffers,
+                        submits[i].pCommandBuffers + submits[i].commandBufferCount);
+    } else {
+      for (std::uint32_t j = 0; j < submits[i].commandBufferInfoCount; ++j)
+        commands.push_back(submits[i].pCommandBufferInfos[j].commandBuffer);
+    }
+  }
+  const auto deadline = std::chrono::steady_clock::now() + budget;
+  for (;;) {
+    const auto result = etc2.PollGpuReadDependencies(
+        device, commands.data(), static_cast<std::uint32_t>(commands.size()));
+    if (result == VK_SUCCESS) return guard;
+    if (result != VK_NOT_READY || std::chrono::steady_clock::now() >= deadline) {
+      *status = result == VK_NOT_READY ? VK_ERROR_UNKNOWN : result;
+      std::fprintf(stderr, "  [vulkan] ETC2 staging dependency unresolved (%d)\n",
+                   static_cast<int>(result));
+      return {};
+    }
+    guard.unlock();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    guard.lock();
+  }
 }
 
 template <class Emulation, class Submit, class GetScratch>

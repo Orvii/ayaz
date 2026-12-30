@@ -360,6 +360,10 @@ class VulkanEtc2Emulation final {
   bool HasTrackedGpuReadCommands(VkDevice device,
       const VkCommandBuffer* commands, std::uint32_t count) const;
   std::unique_lock<std::mutex> LockGpuReadSubmissions(VkDevice device);
+  // Caller holds the staging transaction lock. Poll rather than wait so
+  // another tracked submit can satisfy an earlier queue dependency.
+  VkResult PollGpuReadDependencies(VkDevice device,
+      const VkCommandBuffer* commands, std::uint32_t count);
   VkResult CreateGpuReadFence(VkDevice device, VkFence guest, VkFence* host);
   void NoteGpuReadSubmission(VkDevice device,
       const std::vector<VkCommandBuffer>& commands, VkFence guest,

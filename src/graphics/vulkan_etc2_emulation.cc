@@ -7280,6 +7280,46 @@ std::unique_lock<std::mutex> VulkanEtc2Emulation::LockGpuReadSubmissions(
   return std::unique_lock<std::mutex>(state_->gpu_read_submit_mutex);
 }
 
+VkResult VulkanEtc2Emulation::PollGpuReadDependencies(
+    VkDevice device, const VkCommandBuffer* commands, std::uint32_t count) {
+  const auto* dev = state_->Find(device);
+  if (!dev || !dev->track_gpu_reads || !commands) return VK_SUCCESS;
+  std::vector<std::shared_ptr<GpuReadCompletion>> pending;
+  {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    const auto collect = [&](VkCommandBuffer command) {
+      const auto it = state_->commands.find(command);
+      if (it == state_->commands.end() || it->second.device != device ||
+          it->second.staging.empty()) return;
+      const auto& read = it->second.gpu_read;
+      if (read && !read->complete.load(std::memory_order_acquire) &&
+          std::find(pending.begin(), pending.end(), read) == pending.end())
+        pending.push_back(read);
+    };
+    for (std::uint32_t i = 0; i < count; ++i) {
+      collect(commands[i]);
+      const auto it = state_->commands.find(commands[i]);
+      if (it != state_->commands.end() && it->second.device == device)
+        for (auto secondary : it->second.secondaries) collect(secondary);
+    }
+  }
+  if (pending.empty()) return VK_SUCCESS;
+  const auto get_status = DeviceProc<PFN_vkGetFenceStatus>(
+      dev->get_device_proc_addr, device, "vkGetFenceStatus");
+  if (!get_status) return VK_ERROR_UNKNOWN;
+  VkResult result = VK_SUCCESS;
+  for (const auto& read : pending) {
+    const VkResult status = get_status(device, read->fence);
+    if (status == VK_SUCCESS)
+      read->complete.store(true, std::memory_order_release);
+    else if (status == VK_NOT_READY)
+      result = VK_NOT_READY;
+    else
+      return status;
+  }
+  return result;
+}
+
 VkResult VulkanEtc2Emulation::CreateGpuReadFence(
     VkDevice device, VkFence guest, VkFence* host) {
   *host = guest;

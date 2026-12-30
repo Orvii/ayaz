@@ -3798,10 +3798,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
   const VkDevice device = HostDispatchForQueue(queue).device;
-  auto staging_guard = mocktail::graphics::detail::LockStagingSubmit(
-      State().etc2, device, submit_count, submits);
-  SubmitScratchLease<VkSubmitInfo> scratch;
   VkResult prepare_status = VK_SUCCESS;
+  auto staging_guard = mocktail::graphics::detail::WaitForStagingSubmit(
+      State().etc2, device, submit_count, submits, &prepare_status);
+  if (prepare_status != VK_SUCCESS) {
+    observation.SetResult(prepare_status, device);
+    return prepare_status;
+  }
+  SubmitScratchLease<VkSubmitInfo> scratch;
   std::vector<VkCommandBuffer> staging_commands;
   const VkSubmitInfo* prepared = PrepareEtc2Submit(
       State().etc2, queue, submit_count, submits, scratch,
@@ -3849,10 +3853,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
   const VkDevice device = HostDispatchForQueue(queue).device;
-  auto staging_guard = mocktail::graphics::detail::LockStagingSubmit(
-      State().etc2, device, submit_count, submits);
-  SubmitScratchLease<VkSubmitInfo2> scratch;
   VkResult prepare_status = VK_SUCCESS;
+  auto staging_guard = mocktail::graphics::detail::WaitForStagingSubmit(
+      State().etc2, device, submit_count, submits, &prepare_status);
+  if (prepare_status != VK_SUCCESS) {
+    observation.SetResult(prepare_status, device);
+    return prepare_status;
+  }
+  SubmitScratchLease<VkSubmitInfo2> scratch;
   std::vector<VkCommandBuffer> staging_commands;
   const VkSubmitInfo2* prepared = PrepareEtc2Submit(
       State().etc2, queue, submit_count, submits, scratch,
@@ -3899,10 +3907,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
   Scope preparation(Area::Prepare);
   FinishEtc2Encoder(queue);
   const VkDevice device = HostDispatchForQueue(queue).device;
-  auto staging_guard = mocktail::graphics::detail::LockStagingSubmit(
-      State().etc2, device, submit_count, submits);
-  SubmitScratchLease<VkSubmitInfo2> scratch;
   VkResult prepare_status = VK_SUCCESS;
+  auto staging_guard = mocktail::graphics::detail::WaitForStagingSubmit(
+      State().etc2, device, submit_count, submits, &prepare_status);
+  if (prepare_status != VK_SUCCESS) {
+    observation.SetResult(prepare_status, device);
+    return prepare_status;
+  }
+  SubmitScratchLease<VkSubmitInfo2> scratch;
   std::vector<VkCommandBuffer> staging_commands;
   const VkSubmitInfo2* prepared = PrepareEtc2Submit(
       State().etc2, queue, submit_count, submits, scratch,
