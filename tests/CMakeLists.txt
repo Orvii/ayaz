@@ -1198,6 +1198,7 @@ mocktail_apply_compile_options(vulkan_text_overlay_compositor_test)
 
 add_executable(etc2_decoder_test
   etc2_decoder_test.cc
+  etc2_alpha_ssse3_test.cc
   ${PROJECT_SOURCE_DIR}/src/graphics/etc2_decoder.cc
 )
 target_include_directories(etc2_decoder_test PRIVATE

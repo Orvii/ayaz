@@ -155,6 +155,47 @@ inline void ApplyEacAlphaScalar(const std::uint8_t* block,
 }
 
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+// Eight palette entries, 16 selectors, and four RGBA vectors. The selector
+// groups use 16-bit multiply/shift instead of AVX2 variable shifts.
+__attribute__((target("ssse3")))
+void ApplyEacAlphaSsse3(const std::uint8_t* block, std::uint32_t* cols) {
+  const auto bits = ReadEacBits(block);
+  const auto* table = kEacModifiers[block[1] & 15];
+  const auto modifiers = _mm_packs_epi32(
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(table)),
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(table + 4)));
+  const auto values = _mm_add_epi16(
+      _mm_set1_epi16(block[0]),
+      _mm_mullo_epi16(modifiers, _mm_set1_epi16(block[1] >> 4)));
+  const auto palette = _mm_packus_epi16(values, values);
+  const auto group0 = static_cast<short>((bits >> 36) & 0xfff);
+  const auto group1 = static_cast<short>((bits >> 24) & 0xfff);
+  const auto group2 = static_cast<short>((bits >> 12) & 0xfff);
+  const auto group3 = static_cast<short>(bits & 0xfff);
+  const auto shifts = _mm_setr_epi16(16, 128, 1024, 8192,
+                                     16, 128, 1024, 8192);
+  const auto low = _mm_srli_epi16(_mm_mullo_epi16(
+      _mm_setr_epi16(group0, group0, group0, group0,
+                     group1, group1, group1, group1), shifts), 13);
+  const auto high = _mm_srli_epi16(_mm_mullo_epi16(
+      _mm_setr_epi16(group2, group2, group2, group2,
+                     group3, group3, group3, group3), shifts), 13);
+  const auto alpha = _mm_shuffle_epi8(palette, _mm_packus_epi16(low, high));
+  const auto zero = _mm_setzero_si128();
+  const auto rgb = _mm_set1_epi32(0x00ffffff);
+  const auto a0 = _mm_unpacklo_epi8(zero, alpha);
+  const auto a1 = _mm_unpackhi_epi8(zero, alpha);
+  const __m128i channels[] = {
+      _mm_unpacklo_epi16(zero, a0), _mm_unpackhi_epi16(zero, a0),
+      _mm_unpacklo_epi16(zero, a1), _mm_unpackhi_epi16(zero, a1)};
+  for (unsigned row = 0; row < 4; ++row) {
+    auto* pixels = reinterpret_cast<__m128i*>(cols + row * 4);
+    _mm_storeu_si128(pixels,
+        _mm_or_si128(_mm_and_si128(_mm_loadu_si128(pixels), rgb),
+                     channels[row]));
+  }
+}
+
 __attribute__((target("avx2")))
 void ApplyEacAlphaAvx2(const std::uint8_t* block, std::uint32_t* cols) {
   const std::uint64_t bits = ReadEacBits(block);
@@ -189,9 +230,9 @@ EacAlphaDecoder SelectEacAlphaDecoder() {
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
   // The override is useful for exact fallback comparisons and diagnostics.
   const char* scalar = std::getenv("AYAZ_ETC2_SCALAR_ALPHA");
-  if ((!scalar || std::strcmp(scalar, "1") != 0) &&
-      __builtin_cpu_supports("avx2")) {
-    return ApplyEacAlphaAvx2;
+  if (!scalar || std::strcmp(scalar, "1") != 0) {
+    if (__builtin_cpu_supports("avx2")) return ApplyEacAlphaAvx2;
+    if (__builtin_cpu_supports("ssse3")) return ApplyEacAlphaSsse3;
   }
 #endif
   return ApplyEacAlphaScalar;
