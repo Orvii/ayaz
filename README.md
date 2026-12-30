@@ -131,6 +131,7 @@ Settings. See the [VR guide](docs/VR.md) for runtime setup and settings.
 | Troubleshoot controls, graphics, or Discord | [FAQ](FAQ.md) |
 | Change textures or tune performance | [Texture overrides](textures/README.md) · [Performance guide](docs/PERFORMANCE.md) · [Host performance controls](docs/host-performance.md) |
 | Measure a change | [Benchmarking](docs/BENCHMARKING.md) · [In-game measurement guide](docs/AYAZ_OLCUM.md) |
+| Explore the codebase | [Architecture map](docs/architecture.md) |
 | Move from the old Rust/Python launcher | [Native launcher migration](docs/native-launcher-migration.md) |
 | Run on FreeBSD | [Experimental Linuxulator notes](packaging/freebsd/README.md) — Ayaz runs in a Linux userspace, not as a native FreeBSD application. Use an Ayaz build, not Nightcap's AppImage. |
 | Check what changed | [Changelog](CHANGELOG.md), including inherited Nightcap history |
