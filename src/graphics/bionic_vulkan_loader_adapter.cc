@@ -7,6 +7,7 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -1931,18 +1932,23 @@ const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
     return submits;
   }
   bool rewritten_any = false;
+  // Most submits fit inline. Larger submits share one call-local buffer;
+  // PrepareSubmit only reads these handles during the call.
+  std::array<VkCommandBuffer, 8> inline_buffers;
+  std::vector<VkCommandBuffer> overflow;
   for (std::uint32_t index = 0; index < submit_count; ++index) {
     const VkSubmitInfo2& original = submits[index];
-    std::vector<VkCommandBuffer> command_buffers;
-    command_buffers.reserve(original.commandBufferInfoCount);
-    for (std::uint32_t info = 0; info < original.commandBufferInfoCount;
-         ++info) {
-      command_buffers.push_back(
-          original.pCommandBufferInfos[info].commandBuffer);
+    const auto count = original.commandBufferInfoCount;
+    VkCommandBuffer* command_buffers = inline_buffers.data();
+    if (count > inline_buffers.size()) {
+      overflow.resize(count);
+      command_buffers = overflow.data();
+    }
+    for (std::uint32_t info = 0; info < count; ++info) {
+      command_buffers[info] = original.pCommandBufferInfos[info].commandBuffer;
     }
     const mocktail::graphics::Etc2SubmitWait wait = State().etc2.PrepareSubmit(
-        command_buffers.data(),
-        static_cast<std::uint32_t>(command_buffers.size()), true, queue);
+        command_buffers, count, true, queue);
     if (wait.semaphore == VK_NULL_HANDLE && wait.decode_commands.empty()) {
       continue;
     }
@@ -1953,6 +1959,7 @@ const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
     if (!wait.decode_commands.empty()) {
       std::vector<VkCommandBufferSubmitInfo>& infos =
           rewrite->command_infos.emplace_back();
+      infos.reserve(wait.decode_commands.size() + count);
       for (VkCommandBuffer decode : wait.decode_commands) {
         VkCommandBufferSubmitInfo info{};
         info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
