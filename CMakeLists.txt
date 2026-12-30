@@ -120,6 +120,48 @@ else()
   message(STATUS "Mocktail: ThinLTO disabled (${MOCKTAIL_LOGICAL_CORES} logical CPUs, ${CMAKE_CXX_COMPILER_ID})")
 endif()
 
+# Optional profile-guided optimization. Generate an instrumented build, run a
+# normal game session, merge the raw profile, then rebuild with use. Clang
+# expects a merged .profdata file; GCC expects the directory containing .gcda
+# files. Both phases can use separate build directories.
+set(MOCKTAIL_PGO_MODE "" CACHE STRING
+  "Profile-guided optimization mode: empty, generate, or use")
+set_property(CACHE MOCKTAIL_PGO_MODE PROPERTY STRINGS "" generate use)
+set(MOCKTAIL_PGO_PROFILE "" CACHE PATH
+  "Merged .profdata (Clang) or profile directory (GCC) for PGO use mode")
+if(MOCKTAIL_PGO_MODE STREQUAL "generate")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options(-fprofile-instr-generate)
+    add_link_options(-fprofile-instr-generate)
+  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options(-fprofile-generate)
+    add_link_options(-fprofile-generate)
+  else()
+    message(FATAL_ERROR
+      "MOCKTAIL_PGO_MODE=generate supports Clang and GCC only")
+  endif()
+  message(STATUS "Mocktail: PGO instrumentation enabled (Clang: LLVM_PROFILE_FILE=...)")
+elseif(MOCKTAIL_PGO_MODE STREQUAL "use")
+  if(MOCKTAIL_PGO_PROFILE STREQUAL "" OR
+     NOT EXISTS "${MOCKTAIL_PGO_PROFILE}")
+    message(FATAL_ERROR
+      "MOCKTAIL_PGO_MODE=use needs an existing MOCKTAIL_PGO_PROFILE")
+  endif()
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options(-fprofile-instr-use=${MOCKTAIL_PGO_PROFILE})
+  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options(-fprofile-use=${MOCKTAIL_PGO_PROFILE}
+      -fprofile-correction -Wno-missing-profile)
+  else()
+    message(FATAL_ERROR
+      "MOCKTAIL_PGO_MODE=use supports Clang and GCC only")
+  endif()
+  message(STATUS "Mocktail: using PGO profile ${MOCKTAIL_PGO_PROFILE}")
+elseif(NOT MOCKTAIL_PGO_MODE STREQUAL "")
+  message(FATAL_ERROR
+    "MOCKTAIL_PGO_MODE must be empty, generate, or use")
+endif()
+
 # Per target, so vendored code keeps its own exception and warning flags.
 add_library(mocktail_compile_options INTERFACE)
 target_compile_options(mocktail_compile_options INTERFACE
