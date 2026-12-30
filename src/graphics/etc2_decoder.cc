@@ -628,117 +628,132 @@ bool DecodeEtcImageBlockRows(EtcFormat format, const std::uint8_t* source,
   alignas(16) std::uint32_t cols[16];
   const std::uint64_t end_block_row =
       static_cast<std::uint64_t>(first_block_row) + block_row_count;
-  const bool is_rgba_family = (format == EtcFormat::kEtc2Rgb8 ||
-                               format == EtcFormat::kEtc2Rgb8A1 ||
-                               format == EtcFormat::kEtc2Rgba8);
 
+  const auto store_rgba = [&](std::uint64_t by, std::uint64_t bx,
+                              const std::uint32_t* values) {
+    const bool interior = (by * 4 + 4 <= height) && (bx * 4 + 4 <= width);
+    if (interior) {
+      std::uint32_t* dst_row = reinterpret_cast<std::uint32_t*>(
+          destination + (by * 4 * width + bx * 4) * 4);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+      __m128 r0 = _mm_load_ps(reinterpret_cast<const float*>(values));
+      __m128 r1 = _mm_load_ps(reinterpret_cast<const float*>(values + 4));
+      __m128 r2 = _mm_load_ps(reinterpret_cast<const float*>(values + 8));
+      __m128 r3 = _mm_load_ps(reinterpret_cast<const float*>(values + 12));
+      _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+      _mm_storeu_ps(reinterpret_cast<float*>(dst_row), r0);
+      dst_row += width;
+      _mm_storeu_ps(reinterpret_cast<float*>(dst_row), r1);
+      dst_row += width;
+      _mm_storeu_ps(reinterpret_cast<float*>(dst_row), r2);
+      dst_row += width;
+      _mm_storeu_ps(reinterpret_cast<float*>(dst_row), r3);
+#else
+      for (int y = 0; y < 4; ++y) {
+        dst_row[0] = values[y];
+        dst_row[1] = values[4 + y];
+        dst_row[2] = values[8 + y];
+        dst_row[3] = values[12 + y];
+        dst_row += width;
+      }
+#endif
+      return;
+    }
+    for (std::uint32_t y = 0; y < 4 && by * 4 + y < height; ++y) {
+      for (std::uint32_t x = 0; x < 4 && bx * 4 + x < width; ++x) {
+        const int texel = static_cast<int>(x * 4 + y);
+        std::uint32_t* out = reinterpret_cast<std::uint32_t*>(
+            destination + ((by * 4 + y) * width + bx * 4 + x) * 4);
+        *out = values[texel];
+      }
+    }
+  };
+
+  if (format == EtcFormat::kEtc2Rgb8 || format == EtcFormat::kEtc2Rgb8A1) {
+    const bool punchthrough = format == EtcFormat::kEtc2Rgb8A1;
+    for (std::uint64_t by = first_block_row; by < end_block_row; ++by) {
+      for (std::uint64_t bx = 0; bx < blocks_wide; ++bx) {
+        const std::uint8_t* block =
+            source + (by * blocks_wide + bx) * block_bytes;
+        DecodeRgbBlock(block, punchthrough, cols);
+        store_rgba(by, bx, cols);
+      }
+    }
+    return true;
+  }
+
+  if (format == EtcFormat::kEtc2Rgba8) {
+    for (std::uint64_t by = first_block_row; by < end_block_row; ++by) {
+      for (std::uint64_t bx = 0; bx < blocks_wide; ++bx) {
+        const std::uint8_t* block =
+            source + (by * blocks_wide + bx) * block_bytes;
+        DecodeRgbBlock(block + 8, false, cols);
+        const std::uint64_t alpha_bits = ReadEacBits(block);
+        const int alpha_base = block[0];
+        const int alpha_multiplier = block[1] >> 4;
+        std::uint8_t alpha_palette[8];
+#if defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+        const auto& modifiers = kEacModifierVectors[block[1] & 15];
+        const __m128i delta = _mm_load_si128(
+            reinterpret_cast<const __m128i*>(modifiers.lanes));
+        const __m128i scaled = _mm_mullo_epi16(
+            delta, _mm_set1_epi16(static_cast<std::int16_t>(alpha_multiplier)));
+        const __m128i values = _mm_add_epi16(
+            _mm_set1_epi16(static_cast<std::int16_t>(alpha_base)), scaled);
+        _mm_storel_epi64(
+            reinterpret_cast<__m128i*>(alpha_palette),
+            _mm_packus_epi16(values, values));
+#else
+        for (int i = 0; i < 8; ++i) {
+          alpha_palette[i] = Clamp255(
+              alpha_base +
+              kEacModifiers[block[1] & 15][i] * alpha_multiplier);
+        }
+#endif
+        std::uint32_t alpha_rgba[8];
+        for (int i = 0; i < 8; ++i) {
+          alpha_rgba[i] = static_cast<std::uint32_t>(alpha_palette[i]) << 24;
+        }
+        for (int texel = 0; texel < 16; ++texel) {
+          cols[texel] = (cols[texel] & 0x00FFFFFF) |
+                        alpha_rgba[EacIndexFromBits(alpha_bits, texel)];
+        }
+        store_rgba(by, bx, cols);
+      }
+    }
+    return true;
+  }
+
+  const bool is_signed = format == EtcFormat::kEacR11Signed ||
+                         format == EtcFormat::kEacRg11Signed;
+  const int channels = static_cast<int>(texel_bytes / 2);
   for (std::uint64_t by = first_block_row; by < end_block_row; ++by) {
     for (std::uint64_t bx = 0; bx < blocks_wide; ++bx) {
       const std::uint8_t* block =
           source + (by * blocks_wide + bx) * block_bytes;
-      const bool interior = (by * 4 + 4 <= height) && (bx * 4 + 4 <= width);
-
-      if (is_rgba_family) {
-        if (format == EtcFormat::kEtc2Rgb8 || format == EtcFormat::kEtc2Rgb8A1) {
-          DecodeRgbBlock(block, format == EtcFormat::kEtc2Rgb8A1, cols);
-        } else {
-          DecodeRgbBlock(block + 8, false, cols);
-          const std::uint64_t alpha_bits = ReadEacBits(block);
-          const int alpha_base = block[0];
-          const int alpha_multiplier = block[1] >> 4;
-          std::uint8_t alpha_palette[8];
-#if defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
-          const auto& modifiers = kEacModifierVectors[block[1] & 15];
-          const __m128i delta = _mm_load_si128(
-              reinterpret_cast<const __m128i*>(modifiers.lanes));
-          const __m128i scaled = _mm_mullo_epi16(
-              delta, _mm_set1_epi16(static_cast<std::int16_t>(alpha_multiplier)));
-          const __m128i values = _mm_add_epi16(
-              _mm_set1_epi16(static_cast<std::int16_t>(alpha_base)), scaled);
-          _mm_storel_epi64(
-              reinterpret_cast<__m128i*>(alpha_palette),
-              _mm_packus_epi16(values, values));
-#else
-          for (int i = 0; i < 8; ++i) {
-            alpha_palette[i] = Clamp255(
-                alpha_base + kEacModifiers[block[1] & 15][i] *
-                                 alpha_multiplier);
-          }
-#endif
-          std::uint32_t alpha_rgba[8];
-          for (int i = 0; i < 8; ++i) {
-            alpha_rgba[i] =
-                static_cast<std::uint32_t>(alpha_palette[i]) << 24;
-          }
-          for (int texel = 0; texel < 16; ++texel) {
-            cols[texel] = (cols[texel] & 0x00FFFFFF) |
-                          alpha_rgba[EacIndexFromBits(alpha_bits, texel)];
-          }
+      std::uint64_t channel_bits[2] = {0, 0};
+      std::uint16_t channel_palette[2][8];
+      for (int c = 0; c < channels; ++c) {
+        const std::uint8_t* cb = block + c * 8;
+        channel_bits[c] = ReadEacBits(cb);
+        const int mult = cb[1] >> 4;
+        const int* table = kEacModifiers[cb[1] & 15];
+        for (int i = 0; i < 8; ++i) {
+          channel_palette[c][i] =
+              DecodeR11Modifier(cb, mult, table, i, is_signed);
         }
-
-        if (interior) {
-          std::uint32_t* dst_row = reinterpret_cast<std::uint32_t*>(
-              destination + (by * 4 * width + bx * 4) * 4);
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-          __m128 r0 = _mm_load_ps(reinterpret_cast<const float*>(cols));
-          __m128 r1 = _mm_load_ps(reinterpret_cast<const float*>(cols + 4));
-          __m128 r2 = _mm_load_ps(reinterpret_cast<const float*>(cols + 8));
-          __m128 r3 = _mm_load_ps(reinterpret_cast<const float*>(cols + 12));
-          _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
-          _mm_storeu_ps(reinterpret_cast<float*>(dst_row), r0);
-          dst_row += width;
-          _mm_storeu_ps(reinterpret_cast<float*>(dst_row), r1);
-          dst_row += width;
-          _mm_storeu_ps(reinterpret_cast<float*>(dst_row), r2);
-          dst_row += width;
-          _mm_storeu_ps(reinterpret_cast<float*>(dst_row), r3);
-#else
-          for (int y = 0; y < 4; ++y) {
-            dst_row[0] = cols[y];
-            dst_row[1] = cols[4 + y];
-            dst_row[2] = cols[8 + y];
-            dst_row[3] = cols[12 + y];
-            dst_row += width;
-          }
-#endif
-        } else {
-          for (std::uint32_t y = 0; y < 4 && by * 4 + y < height; ++y) {
-            for (std::uint32_t x = 0; x < 4 && bx * 4 + x < width; ++x) {
-              const int texel = static_cast<int>(x * 4 + y);
-              std::uint32_t* out = reinterpret_cast<std::uint32_t*>(
-                  destination + ((by * 4 + y) * width + bx * 4 + x) * 4);
-              *out = cols[texel];
-            }
-          }
-        }
-      } else {
-        const bool is_signed = format == EtcFormat::kEacR11Signed ||
-                               format == EtcFormat::kEacRg11Signed;
-        const int channels = static_cast<int>(texel_bytes / 2);
-        std::uint64_t channel_bits[2] = {0, 0};
-        std::uint16_t channel_palette[2][8];
-        for (int c = 0; c < channels; ++c) {
-          const std::uint8_t* cb = block + c * 8;
-          channel_bits[c] = ReadEacBits(cb);
-          const int mult = cb[1] >> 4;
-          const int* table = kEacModifiers[cb[1] & 15];
-          for (int i = 0; i < 8; ++i) {
-            channel_palette[c][i] =
-                DecodeR11Modifier(cb, mult, table, i, is_signed);
-          }
-        }
-        for (std::uint32_t y = 0; y < 4 && by * 4 + y < height; ++y) {
-          for (std::uint32_t x = 0; x < 4 && bx * 4 + x < width; ++x) {
-            const int texel = static_cast<int>(x * 4 + y);
-            std::uint8_t* out =
-                destination + ((by * 4 + y) * width + bx * 4 + x) * texel_bytes;
-            for (int channel = 0; channel < channels; ++channel) {
-              const std::uint16_t value =
-                  channel_palette[channel][EacIndexFromBits(channel_bits[channel],
-                                                            texel)];
-              out[channel * 2] = static_cast<std::uint8_t>(value);
-              out[channel * 2 + 1] = static_cast<std::uint8_t>(value >> 8);
-            }
+      }
+      for (std::uint32_t y = 0; y < 4 && by * 4 + y < height; ++y) {
+        for (std::uint32_t x = 0; x < 4 && bx * 4 + x < width; ++x) {
+          const int texel = static_cast<int>(x * 4 + y);
+          std::uint8_t* out =
+              destination + ((by * 4 + y) * width + bx * 4 + x) * texel_bytes;
+          for (int channel = 0; channel < channels; ++channel) {
+            const std::uint16_t value =
+                channel_palette[channel][EacIndexFromBits(channel_bits[channel],
+                                                          texel)];
+            out[channel * 2] = static_cast<std::uint8_t>(value);
+            out[channel * 2 + 1] = static_cast<std::uint8_t>(value >> 8);
           }
         }
       }
