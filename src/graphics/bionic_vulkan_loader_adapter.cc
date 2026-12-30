@@ -2903,7 +2903,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                               memory_properties, host_get_device_proc_addr,
                               enabled.vulkan12.timelineSemaphore == VK_TRUE,
                               bc_preferred, bc_textures && !bc_preferred,
-                              intel_sync_quirk, decode_wave32);
+                              intel_sync_quirk, decode_wave32,
+                              intel_sync_quirk && !vr_handled);
   if (wave32_requested && !decode_wave32) {
     std::fprintf(stderr,
                  "  [vulkan] ETC2 Wave32 unavailable; using driver default\n");
