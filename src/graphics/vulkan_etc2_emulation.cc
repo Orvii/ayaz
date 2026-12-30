@@ -5898,6 +5898,16 @@ bool VulkanEtc2Emulation::State::RedirectImageCopy(
     }
   }
   if (source_record.top != 0 || destination_record.top != 0) {
+    if (dev.haswell_adaptive_upscale && modern &&
+        (modern->pNext ||
+         std::any_of(modern->pRegions, modern->pRegions + count,
+                     [](const VkImageCopy2& r) { return r.pNext != nullptr; }))) {
+      // Remapping to native and top mips lowers the copy to legacy commands.
+      // Extension-defined geometry cannot be represented by that sequence.
+      LogFailure("unsupported extended upscaled ETC2 image copy");
+      RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
+      return true;
+    }
     CopyTopImageRegions(dev, command_buffer, source, source_layout,
                         source_record, source_found, destination,
                         destination_layout, destination_record,
@@ -5915,8 +5925,8 @@ namespace {
 // Clamps a copy to the edges of both mips. A side without a record is left
 // as given.
 bool ClampToMips(const ImageRecord* source, const ImageRecord* destination,
-                 VkImageCopy* copy) {
-  const auto clamp = [](const ImageRecord* record,
+                 VkImageCopy* copy, bool strict_block_bounds) {
+  const auto clamp = [strict_block_bounds](const ImageRecord* record,
                         const VkImageSubresourceLayers& layers,
                         const VkOffset3D& offset, VkExtent3D* extent) {
     std::uint32_t texels = 0;
@@ -5929,11 +5939,20 @@ bool ClampToMips(const ImageRecord* source, const ImageRecord* destination,
                     extent->width, &texels, &start, &end)) {
       return false;
     }
+    // Only block-rounded edge overhang is supported. Clamping an arbitrary
+    // oversized region would hide invalid copy geometry and record a partial
+    // command that cannot match the application's intent.
+    if (strict_block_bounds &&
+        VkDeviceSize{extent->width} > ((VkDeviceSize{texels} + 3) / 4) * 4)
+      return false;
     extent->width = end - start;
     if (!ScaledAxis(record->height, 1, layers.mipLevel, offset.y,
                     extent->height, &texels, &start, &end)) {
       return false;
     }
+    if (strict_block_bounds &&
+        VkDeviceSize{extent->height} > ((VkDeviceSize{texels} + 3) / 4) * 4)
+      return false;
     extent->height = end - start;
     return true;
   };
@@ -5969,8 +5988,13 @@ void VulkanEtc2Emulation::State::CopyTopImageRegions(
     VkImageCopy copy = regions[index];
     if (!ClampToMips(source_found ? &source_record : nullptr,
                      destination_found ? &destination_record : nullptr,
-                     &copy)) {
+                     &copy, dev.haswell_adaptive_upscale)) {
       LogFailure("skipped an image copy with an unsupported region");
+      if (dev.haswell_adaptive_upscale) {
+        // Validate the entire batch before recording any native or top copy.
+        RecordPreparationError(dev.device, command_buffer, VK_ERROR_UNKNOWN);
+        return;
+      }
       continue;
     }
     native.push_back(copy);

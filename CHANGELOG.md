@@ -29,6 +29,8 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Fixed
 
+- Validate all regions of an upscaled Haswell ETC2 image copy before recording the native or enlarged mip commands. Accept block-rounded mip tails, but reject out-of-range copies and extension geometry that cannot be remapped safely.
+
 - Release orphaned host swapchains when the last linked replacement is destroyed, while retaining presentation semaphores whose completion is still unproven.
 
 - Collect completed ETC2 staging fences and retired upload ranges after existing successful queue or device idle calls, even when no further texture uploads are submitted.
