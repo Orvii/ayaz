@@ -221,6 +221,8 @@ CopyCommand() {
   [[ -f "${resolved}" && -x "${resolved}" ]] ||
     Die "runtime command is not an executable regular file: ${resolved}"
   target_name="$(basename -- "${resolved}")"
+  # Keep ASCII ranges locale-independent (e.g. tr_TR collation).
+  local LC_ALL=C
   [[ "${target_name}" =~ ^[A-Za-z0-9._+-]+$ ]] ||
     Die "runtime command has an unsafe target name: ${resolved}"
 
