@@ -182,13 +182,58 @@ void DecodeRgbBlock(const std::uint8_t* b, bool punchthrough,
 
   // Basis Universal palette precalculation: 8 colors per block instead of 48 additions/clamps.
   std::uint32_t palette[2][4];
-  for (int sub = 0; sub < 2; ++sub) {
-    for (int idx = 0; idx < 4; ++idx) {
-      const int modifier =
-          (!opaque && idx == 0) ? 0 : kEtc1Modifiers[tables[sub]][idx];
-      palette[sub][idx] = MakeRgba32(base[sub][0] + modifier,
-                                     base[sub][1] + modifier,
-                                     base[sub][2] + modifier, 255);
+#if defined(__SSSE3__) || defined(__x86_64__) || defined(_M_X64)
+  // Add the four signed modifiers to two copies of RGB in pairs. Preserve
+  // alpha and saturate to bytes only once per four-colour palette.
+  struct PaletteDeltas {
+    alignas(16) std::int16_t lo[8];
+    alignas(16) std::int16_t hi[8];
+  };
+  static constexpr auto deltas = [] {
+    std::array<PaletteDeltas, 8> result{};
+    for (int t = 0; t < 8; ++t) {
+      for (int i = 0; i < 4; ++i) {
+        auto* lanes = i < 2 ? result[t].lo : result[t].hi;
+        const int offset = (i % 2) * 4;
+        for (int c = 0; c < 3; ++c) {
+          lanes[offset + c] =
+              static_cast<std::int16_t>(kEtc1Modifiers[t][i]);
+        }
+      }
+    }
+    return result;
+  }();
+  if (opaque) {
+    for (int sub = 0; sub < 2; ++sub) {
+      const auto& rgb = base[sub];
+      const __m128i pair =
+          _mm_setr_epi16(static_cast<std::int16_t>(rgb[0]),
+                         static_cast<std::int16_t>(rgb[1]),
+                         static_cast<std::int16_t>(rgb[2]), 255,
+                         static_cast<std::int16_t>(rgb[0]),
+                         static_cast<std::int16_t>(rgb[1]),
+                         static_cast<std::int16_t>(rgb[2]), 255);
+      const auto& d = deltas[tables[sub]];
+      const __m128i lo =
+          _mm_load_si128(reinterpret_cast<const __m128i*>(d.lo));
+      const __m128i hi =
+          _mm_load_si128(reinterpret_cast<const __m128i*>(d.hi));
+      _mm_storeu_si128(
+          reinterpret_cast<__m128i*>(palette[sub]),
+          _mm_packus_epi16(_mm_add_epi16(pair, lo),
+                           _mm_add_epi16(pair, hi)));
+    }
+  } else
+#endif
+  {
+    for (int sub = 0; sub < 2; ++sub) {
+      for (int idx = 0; idx < 4; ++idx) {
+        const int modifier =
+            (!opaque && idx == 0) ? 0 : kEtc1Modifiers[tables[sub]][idx];
+        palette[sub][idx] = MakeRgba32(base[sub][0] + modifier,
+                                       base[sub][1] + modifier,
+                                       base[sub][2] + modifier, 255);
+      }
     }
   }
 
