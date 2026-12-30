@@ -232,5 +232,63 @@ TEST_F(Etc2ResizeCompletionTest, UnresolvedReadDoesNotRewriteStaging) {
   EXPECT_EQ(fake.waits.load(), 0u);
   EXPECT_GT(fake.polls.load(), 0u);
 }
+TEST_F(Etc2ResizeCompletionTest, IdleCollectionRetainsPendingAndFreesCompletedPrivateRead) {
+  PendingA(true);
+  emulation.ReleaseCommandBuffer(command_a);
+  auto lock = emulation.LockGpuReadSubmissions(device);
+  ASSERT_TRUE(lock.owns_lock());
+  EXPECT_EQ(emulation.CollectCompletedGpuReads(device), VK_SUCCESS);
+  EXPECT_EQ(fake.frees, 0u);
+  EXPECT_EQ(fake.fence_frees, 0u);
+  fake.complete = true;
+  EXPECT_EQ(emulation.CollectCompletedGpuReads(device), VK_SUCCESS);
+  EXPECT_EQ(fake.frees, 1u);
+  EXPECT_EQ(fake.fence_frees, 1u);
+  EXPECT_EQ(emulation.CollectCompletedGpuReads(device), VK_SUCCESS);
+  EXPECT_EQ(fake.frees, 1u);
+  EXPECT_EQ(fake.fence_frees, 1u);
+  EXPECT_FALSE(fake.early_free);
+}
+
+TEST_F(Etc2ResizeCompletionTest, CompletedReadKeepsRecordedSliceUntilRelease) {
+  PendingA(true);
+  fake.complete = true;
+  auto lock = emulation.LockGpuReadSubmissions(device);
+  ASSERT_TRUE(lock.owns_lock());
+  EXPECT_EQ(emulation.CollectCompletedGpuReads(device), VK_SUCCESS);
+  EXPECT_EQ(fake.fence_frees, 1u);
+  EXPECT_EQ(fake.frees, 0u);
+  emulation.ReleaseCommandBuffer(command_a);
+  EXPECT_EQ(fake.frees, 1u);
+  EXPECT_FALSE(fake.early_free);
+}
+
+TEST_F(Etc2ResizeCompletionTest, RepeatedTextureUnloadReleasesAllOwnedResources) {
+  for (unsigned cycle = 0; cycle < 32; ++cycle) {
+    fake.complete = false;
+    const auto image = Record(command_a);
+    ASSERT_NE(image, VK_NULL_HANDLE);
+    const auto prepared = emulation.PrepareSubmit(&command_a, 1);
+    ASSERT_EQ(prepared.status, VK_SUCCESS);
+    auto lock = emulation.LockGpuReadSubmissions(device);
+    VkFence host = VK_NULL_HANDLE;
+    ASSERT_EQ(emulation.CreateGpuReadFence(device, VK_NULL_HANDLE, &host), VK_SUCCESS);
+    emulation.NoteGpuReadSubmission(device, prepared.staging_commands,
+                                    VK_NULL_HANDLE, host, VK_SUCCESS);
+    EXPECT_EQ(emulation.TextureBytes().decoded, 32u);
+    emulation.ReleaseCommandBuffer(command_a);
+    EXPECT_EQ(fake.frees, cycle);
+    EXPECT_EQ(fake.fence_frees, cycle);
+    fake.complete = true;
+    EXPECT_EQ(emulation.CollectCompletedGpuReads(device), VK_SUCCESS);
+    emulation.DestroyImage(device, image, nullptr);
+    EXPECT_EQ(emulation.TextureBytes().decoded, 0u);
+    EXPECT_EQ(emulation.TextureBytes().compressed, 0u);
+    EXPECT_EQ(fake.frees, cycle + 1);
+    EXPECT_EQ(fake.fence_frees, cycle + 1);
+  }
+  EXPECT_FALSE(fake.early_free);
+}
+
 }  // namespace
 }  // namespace mocktail::graphics

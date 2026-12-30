@@ -3958,6 +3958,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueBindSparse(
   return result;
 }
 
+// Poll under the same fence-generation lock used by submits and reset.
+// Do not infer completion on other queues or of WSI presentation waits.
+static void CollectEtc2AfterIdle(VkDevice device) {
+  auto guard = State().etc2.LockGpuReadSubmissions(device);
+  if (!guard.owns_lock()) return;
+  const VkResult collected = State().etc2.CollectCompletedGpuReads(device);
+  guard.unlock();
+  ObserveDeviceLoss(device, collected);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue queue) {
   VulkanCallObservation observation("vkQueueWaitIdle");
   const PFN_vkQueueWaitIdle host_wait =
@@ -3975,7 +3985,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue queue) {
   if (fps_trace) {
     QueueIdleWaitTrace().Record(idle_start_ns);
   }
-  observation.SetResult(result, HostDispatchForQueue(queue).device);
+  const VkDevice device = HostDispatchForQueue(queue).device;
+  if (result == VK_SUCCESS) CollectEtc2AfterIdle(device);
+  observation.SetResult(result, device);
   return result;
 }
 
@@ -3991,6 +4003,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice device) {
                                        "vkDeviceWaitIdle", "wait");
   const VkResult result =
       State().text_overlay.DeviceWaitIdle(device, LockedHostDeviceWaitIdle);
+  if (result == VK_SUCCESS) CollectEtc2AfterIdle(device);
   observation.SetResult(result, device);
   return result;
 }

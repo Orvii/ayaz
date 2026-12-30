@@ -7320,31 +7320,28 @@ VkResult VulkanEtc2Emulation::PollGpuReadDependencies(
   return result;
 }
 
-VkResult VulkanEtc2Emulation::CreateGpuReadFence(
-    VkDevice device, VkFence guest, VkFence* host) {
-  *host = guest;
+VkResult VulkanEtc2Emulation::CollectCompletedGpuReads(VkDevice device) {
   const auto* dev = state_->Find(device);
-  if (dev == nullptr || !dev->track_gpu_reads) return VK_ERROR_UNKNOWN;
+  if (!dev || !dev->track_gpu_reads) return VK_SUCCESS;
   const auto get_status = DeviceProc<PFN_vkGetFenceStatus>(
       dev->get_device_proc_addr, device, "vkGetFenceStatus");
   const auto destroy = DeviceProc<PFN_vkDestroyFence>(
       dev->get_device_proc_addr, device, "vkDestroyFence");
-  const auto wait = DeviceProc<PFN_vkWaitForFences>(
-      dev->get_device_proc_addr, device, "vkWaitForFences");
-  if (!get_status || !destroy || !wait) return VK_ERROR_UNKNOWN;
+  if (!get_status || !destroy) return VK_ERROR_UNKNOWN;
   std::vector<std::shared_ptr<GpuReadCompletion>> pending;
   {
     std::lock_guard<std::mutex> lock(state_->mutex);
     for (const auto& read : state_->gpu_reads)
       if (read->device == device) pending.push_back(read);
   }
+  VkResult error = VK_SUCCESS;
   for (const auto& read : pending) {
     if (!read->complete.load(std::memory_order_acquire)) {
       const VkResult status = get_status(device, read->fence);
       if (status == VK_SUCCESS)
         read->complete.store(true, std::memory_order_release);
-      else if (status != VK_NOT_READY)
-        return status;
+      else if (status != VK_NOT_READY && error == VK_SUCCESS)
+        error = status;
     }
     if (read->owned && read->complete.load(std::memory_order_acquire)) {
       destroy(device, read->fence, nullptr);
@@ -7361,6 +7358,19 @@ VkResult VulkanEtc2Emulation::CreateGpuReadFence(
         }), reads.end());
   }
   ReleaseCommandBuffer(VK_NULL_HANDLE);
+  return error;
+}
+
+VkResult VulkanEtc2Emulation::CreateGpuReadFence(
+    VkDevice device, VkFence guest, VkFence* host) {
+  *host = guest;
+  const auto* dev = state_->Find(device);
+  if (!dev || !dev->track_gpu_reads) return VK_ERROR_UNKNOWN;
+  const auto wait = DeviceProc<PFN_vkWaitForFences>(
+      dev->get_device_proc_addr, device, "vkWaitForFences");
+  if (!wait) return VK_ERROR_UNKNOWN;
+  const VkResult collected = CollectCompletedGpuReads(device);
+  if (collected != VK_SUCCESS) return collected;
   if (guest != VK_NULL_HANDLE) return VK_SUCCESS;
   const auto create = DeviceProc<PFN_vkCreateFence>(
       dev->get_device_proc_addr, device, "vkCreateFence");

@@ -29,6 +29,8 @@ Release notes on GitHub are taken from the matching section here.
 
 ### Fixed
 
+- Collect completed ETC2 staging fences and retired upload ranges after existing successful queue or device idle calls, even when no further texture uploads are submitted.
+
 - Allow independent tracked Vulkan submissions to make progress while ETC2 staging preparation waits for a previous GPU read. Preserve the bounded failure path and do not rewrite in-flight staging.
 
 - Reject zero-sized Vulkan image and swapchain requests before forwarding them to the driver, without fabricating dimensions or retiring the existing swapchain.

@@ -364,6 +364,9 @@ class VulkanEtc2Emulation final {
   // another tracked submit can satisfy an earlier queue dependency.
   VkResult PollGpuReadDependencies(VkDevice device,
       const VkCommandBuffer* commands, std::uint32_t count);
+  // Caller holds the staging transaction lock. Collect only signalled fences;
+  // a queue-idle result is not completion proof for other queues.
+  VkResult CollectCompletedGpuReads(VkDevice device);
   VkResult CreateGpuReadFence(VkDevice device, VkFence guest, VkFence* host);
   void NoteGpuReadSubmission(VkDevice device,
       const std::vector<VkCommandBuffer>& commands, VkFence guest,
