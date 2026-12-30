@@ -27,6 +27,7 @@ FLATPAK_JOBS ?= 2
 define build_native_runtime
 	@git submodule update --init --recursive
 	@cmake -S . -B "$(3)" \
+		$(if $(wildcard $(3)/CMakeCache.txt),$(shell grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$$' "$(3)/CMakeCache.txt" && echo -G Ninja),-G Ninja) \
 		-DCMAKE_BUILD_TYPE="$(1)" \
 		-DBUILD_TESTING="$(2)" \
 		-DCMAKE_EXPORT_COMPILE_COMMANDS=ON \

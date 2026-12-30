@@ -5,6 +5,10 @@ Release notes on GitHub are taken from the matching section here.
 
 ## [Unreleased]
 
+### Build
+
+- Builds now uses ThinLTO
+
 ### Overlays
 
 - Press F8 in game to edit the overlays: drag them, resize them by scrolling or pulling a corner, set their

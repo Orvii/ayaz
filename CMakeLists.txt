@@ -92,6 +92,34 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# ThinLTO substantially improves optimized builds, but its parallel backend can
+# overwhelm small systems. Enable it automatically only when more than two
+# logical CPUs are available, and only for Clang (the compiler supported by the
+# thin-LTO flags). The cache option remains available for reproducible builds.
+include(ProcessorCount)
+ProcessorCount(MOCKTAIL_LOGICAL_CORES)
+if(NOT MOCKTAIL_LOGICAL_CORES MATCHES "^[0-9]+$")
+  set(MOCKTAIL_LOGICAL_CORES 0)
+endif()
+set(MOCKTAIL_ENABLE_THINLTO_DEFAULT OFF)
+if(MOCKTAIL_LOGICAL_CORES GREATER 2 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  set(MOCKTAIL_ENABLE_THINLTO_DEFAULT ON)
+endif()
+option(MOCKTAIL_ENABLE_THINLTO
+  "Enable Clang ThinLTO when the host has more than two logical CPUs"
+  ${MOCKTAIL_ENABLE_THINLTO_DEFAULT})
+if(MOCKTAIL_ENABLE_THINLTO AND
+   MOCKTAIL_LOGICAL_CORES GREATER 2 AND
+   CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  message(STATUS "Mocktail: enabling ThinLTO (${MOCKTAIL_LOGICAL_CORES} logical CPUs)")
+  add_compile_options(-flto=thin)
+  add_link_options(-flto=thin)
+else()
+  set(MOCKTAIL_ENABLE_THINLTO OFF CACHE BOOL
+    "Enable Clang ThinLTO when the host has more than two logical CPUs" FORCE)
+  message(STATUS "Mocktail: ThinLTO disabled (${MOCKTAIL_LOGICAL_CORES} logical CPUs, ${CMAKE_CXX_COMPILER_ID})")
+endif()
+
 # Per target, so vendored code keeps its own exception and warning flags.
 add_library(mocktail_compile_options INTERFACE)
 target_compile_options(mocktail_compile_options INTERFACE

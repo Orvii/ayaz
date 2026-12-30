@@ -153,6 +153,7 @@ check_tool() {
 }
 
 check_tool cmake   "install CMake 3.20 or newer"
+check_tool ninja   "install Ninja"
 if [[ -z "${CMAKE_TOOLCHAIN_FILE}" ]]; then
   check_tool c++ "install GCC or Clang with C++17 support"
 fi
@@ -236,6 +237,7 @@ fi
 cmake_arguments=(
   -S "${PROJECT_ROOT}"
   -B "${BUILD_DIR}"
+  $(if [[ ! -f "${BUILD_DIR}/CMakeCache.txt" ]] || grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' "${BUILD_DIR}/CMakeCache.txt"; then printf '%s\n' '-G' 'Ninja'; fi)
   -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
   -DBUILD_TESTING="${CMAKE_BUILD_TESTING}"
   -DCMAKE_EXPORT_COMPILE_COMMANDS=ON

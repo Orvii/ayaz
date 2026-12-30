@@ -23,8 +23,8 @@ build_route="$(
 )"
 grep -Fq 'git submodule update --init --recursive' <<<"${build_route}" ||
   Fail 'make build does not initialize pinned source dependencies'
-grep -Fq 'cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF' \
-  <<<"${build_route}" || Fail 'make build does not configure dynamic Release'
+grep -Fq 'cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF' \
+  <<<"${build_route}" || Fail 'make build does not configure dynamic Release with Ninja'
 grep -Fq 'cmake --build build -j2' <<<"${build_route}" ||
   Fail 'make build does not invoke the native CMake build'
 if grep -Eq 'build\.sh|build_release\.sh|appimagetool|--apk([[:space:]]|$)' \
@@ -36,8 +36,8 @@ default_route="$(
   make -C "${ROOT}" --no-print-directory --dry-run JOBS=2 |
     NormalizeDryRun
 )"
-grep -Fq 'cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF' \
-  <<<"${default_route}" || Fail 'plain make is not an alias for make build'
+grep -Fq 'cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF' \
+  <<<"${default_route}" || Fail 'plain make is not an alias for make build with Ninja'
 
 release_route="$(
   make -C "${ROOT}" --no-print-directory --dry-run release \
