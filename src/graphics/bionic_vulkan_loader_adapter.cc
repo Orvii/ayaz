@@ -839,9 +839,19 @@ VkResult VKAPI_CALL LockedHostBindSparse(VkQueue queue, uint32_t count,
   return raw(queue, count, binds, fence);
 }
 VkResult VKAPI_CALL LockedHostQueueWaitIdle(VkQueue queue) {
-  const auto raw = HostDispatchForQueue(queue).queue_wait_idle;
-  const QueueCallGuard guard(HostDispatchForQueue(queue).device, queue);
+  const auto& dispatch = HostDispatchForQueue(queue);
+  const auto raw = dispatch.queue_wait_idle;
+  const QueueCallGuard guard(dispatch.device, queue);
   return raw(queue);
+}
+
+void WaitAfterIntelSubmit(VkQueue queue) {
+  if (!HostDispatchForQueue(queue).intel_sync_quirk) {
+    return;
+  }
+  mocktail::graphics::TraceScope scope(mocktail::graphics::ActiveProfileTrace(),
+                                       "Intel submit queue idle", "wait");
+  LockedHostQueueWaitIdle(queue);
 }
 
 VkResult VKAPI_CALL LockedHostDeviceWaitIdle(VkDevice device) {
@@ -3666,9 +3676,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
   const VkResult result = State().text_overlay.QueueSubmit(
       queue, submit_count, prepared, fence, LockedHostSubmit);
   if (result == VK_SUCCESS) {
-    if (HostDispatchForQueue(queue).intel_sync_quirk) {
-      LockedHostQueueWaitIdle(queue);
-    }
+    WaitAfterIntelSubmit(queue);
     NoteVrSubmitted(queue, submit_count, prepared);
   }
   observation.SetResult(result);
@@ -3695,9 +3703,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2);
   if (result == VK_SUCCESS) {
-    if (HostDispatchForQueue(queue).intel_sync_quirk) {
-      LockedHostQueueWaitIdle(queue);
-    }
+    WaitAfterIntelSubmit(queue);
     NoteVrSubmitted2(queue, submit_count, prepared);
   }
   observation.SetResult(result);
@@ -3724,9 +3730,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2KHR);
   if (result == VK_SUCCESS) {
-    if (HostDispatchForQueue(queue).intel_sync_quirk) {
-      LockedHostQueueWaitIdle(queue);
-    }
+    WaitAfterIntelSubmit(queue);
     NoteVrSubmitted2(queue, submit_count, prepared);
   }
   observation.SetResult(result);
