@@ -10,7 +10,9 @@ namespace {
 using mocktail::graphics::HeldSwapchain;
 using mocktail::graphics::KeptSurface;
 using mocktail::graphics::SharedWindowSurface;
+using mocktail::graphics::SharedWindowSurfaceCore;
 using mocktail::graphics::SwapchainRetirement;
+using mocktail::graphics::SwapchainRetirementCore;
 using mocktail::graphics::SwapchainShape;
 
 template <typename Handle>
@@ -359,6 +361,29 @@ TEST(SwapchainReuseTest, AHeldSwapchainIsNotReusedOnAnotherDevice) {
   EXPECT_FALSE(retirement.Destroyed(kDevice, kFirst, nullptr));
   EXPECT_EQ(retirement.Reuse(kOtherDevice, VK_NULL_HANDLE, Shape()),
             VK_NULL_HANDLE);
+}
+
+TEST(SwapchainRetirementCoreTest, RunsTheLifetimeStateMachineWithoutThreads) {
+  SwapchainRetirementCore core;
+  core.Created(kFirst, kSurface, VK_NULL_HANDLE, kDevice, Shape());
+  EXPECT_FALSE(core.Destroyed(kDevice, kFirst, nullptr));
+  EXPECT_TRUE(core.SurfaceDestroyed(kSurface, kInstance, nullptr));
+
+  EXPECT_EQ(core.Reuse(kDevice, VK_NULL_HANDLE, Shape()), kFirst);
+  EXPECT_FALSE(core.Release());
+  EXPECT_EQ(core.Reuse(kDevice, kFirst, Shape()), kFirst);
+  EXPECT_TRUE(core.DropReference(kFirst));
+  EXPECT_FALSE(core.Destroyed(kDevice, kFirst, nullptr));
+  EXPECT_EQ(core.SwapchainGone(core.Release().surface).surface, kSurface);
+}
+
+TEST(SharedWindowSurfaceCoreTest, KeepsItsSurfaceWithoutALockOrDriverCall) {
+  SharedWindowSurfaceCore core;
+  core.Store(kInstance, kSurface, nullptr);
+  EXPECT_TRUE(core.Holds(kSurface));
+  EXPECT_EQ(core.Acquire(kInstance, nullptr), kSurface);
+  EXPECT_EQ(core.Release(kInstance), kSurface);
+  EXPECT_FALSE(core.Holds(kSurface));
 }
 
 }  // namespace

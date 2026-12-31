@@ -517,6 +517,7 @@ add_library(mocktail_runtime STATIC
   src/runtime/runtime_paths.cc
   src/runtime/running_instance.cc
   src/runtime/server_info.cc
+  src/runtime/server_location_core.cc
   src/runtime/server_locations.cc
   src/runtime/server_history.cc
   src/runtime/launcher.cc

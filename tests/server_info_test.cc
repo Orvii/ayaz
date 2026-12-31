@@ -111,6 +111,49 @@ TEST(ServerLocationsTest, ReadsTheCommunityListInItsPublishedForm) {
   EXPECT_EQ(FindServerPlace(array, "128.116.2.33"), "Atlanta, US");
 }
 
+TEST(ServerLocationsTest, CoreDecidesRefreshAndRetryWithoutIo) {
+  using nightcap::servers::RefreshOutcome;
+  nightcap::servers::ServerLocationCore core;
+  EXPECT_TRUE(core.BeginRefresh(1000, 24 * 3600));
+  EXPECT_FALSE(core.BeginRefresh(1000, 24 * 3600))
+      << "one authorized fetch consumes the retry slot";
+  EXPECT_EQ(core.CompleteRefresh(1000, std::nullopt), RefreshOutcome::kRejected);
+  EXPECT_TRUE(core.empty());
+  EXPECT_FALSE(core.BeginRefresh(4599, 24 * 3600));
+  EXPECT_TRUE(core.BeginRefresh(4600, 24 * 3600)) << "retry after one hour";
+  EXPECT_EQ(core.CompleteRefresh(
+                4600, std::string_view(
+                          R"({"cdir":"128.116.2.0/24","city":"Atlanta","country":"United States"})")),
+            RefreshOutcome::kUpdated);
+  EXPECT_EQ(core.Find("128.116.2.33"), "Atlanta, US");
+  EXPECT_FALSE(core.BeginRefresh(5000, 24 * 3600)) << "fresh list";
+  EXPECT_FALSE(core.BeginRefresh(4600 + 24 * 3600 - 1, 24 * 3600));
+  EXPECT_TRUE(core.BeginRefresh(4600 + 24 * 3600, 24 * 3600));
+  EXPECT_EQ(core.CompleteRefresh(4600 + 24 * 3600, std::string_view("not json")),
+            RefreshOutcome::kRejected);
+  EXPECT_EQ(core.Find("128.116.2.33"), "Atlanta, US")
+      << "a rejected refresh keeps the last copy";
+}
+
+TEST(ServerLocationsTest, CoreCacheRoundTripHasNoFilesystemDependency) {
+  nightcap::servers::ServerLocationCore core;
+  ASSERT_TRUE(core.BeginRefresh(12345, 24 * 3600));
+  ASSERT_EQ(core.CompleteRefresh(
+                12345, std::string_view(R"([{"cidr":"128.116.53.0/24","city":"Ashburn",)"
+                                       R"("country":"United States","pop":"iad4"},"
+                                       R"({"cidr":"128.116.56.0/24","city":"Ashburn",)"
+                                       R"("country":"United States"}])")),
+            nightcap::servers::RefreshOutcome::kUpdated);
+  const std::string cache = core.SerializeCache(12345);
+  nightcap::servers::ServerLocationCore loaded;
+  ASSERT_TRUE(loaded.LoadCache(cache));
+  EXPECT_EQ(loaded.fetched_at(), 12345);
+  EXPECT_EQ(loaded.Find("128.116.56.33"), "Ashburn, US");
+  EXPECT_EQ(loaded.StunBlockFor("128.116.56.33"), 0x80743500u);
+  EXPECT_FALSE(loaded.LoadCache("{}"));
+  EXPECT_EQ(loaded.range_count(), 2U) << "invalid cache leaves state intact";
+}
+
 TEST(ServerLocationsTest, DownloadsWeeklyAndKeepsTheLastCopy) {
   char pattern[] = "/tmp/nightcap_server_locations_XXXXXX";
   const std::filesystem::path directory = mkdtemp(pattern);
