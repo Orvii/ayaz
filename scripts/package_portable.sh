@@ -430,6 +430,13 @@ QueueDependencies() {
     fi
     destination="${STAGING}/mocktail/lib/${soname}"
     if [[ -n "${COPIED_SOURCES[${soname}]+present}" ]]; then
+      # A private dependency selected from the build closure is authoritative.
+      # ldd can still report the host copy for a later runtime ELF when that
+      # ELF retains its build-tree RUNPATH; do not let that probe replace the
+      # pinned library already staged for publication.
+      if [[ "${COPIED_SOURCES[${soname}]}" == "${BUILD_DIR}/"* ]]; then
+        continue
+      fi
       existing_hash="$(sha256sum "${COPIED_SOURCES[${soname}]}" |
         awk '{print $1}')"
       new_hash="$(sha256sum "${canonical}" | awk '{print $1}')"
@@ -656,18 +663,30 @@ CollectDependencies() {
     AuditThinDependencies
     return 0
   fi
-  if [[ "${DRY_RUN}" == true ]]; then
-    for artifact in "${PROJECT_ARTIFACTS[@]}"; do
-      QueueDependencies "${BUILD_DIR}/${artifact}"
-    done
-  else
-    QueuePackagedRuntimeDependencies
-  fi
+  # Seed the closure from Mocktail's own artifacts before inspecting copied
+  # support/runtime files.  Their RPATHs may point at private build outputs
+  # (notably the pinned libplacebo), while a host-packaged runtime can expose a
+  # different library with the same SONAME.  Copying the owned closure first
+  # makes every subsequent ldd probe resolve to the exact artifact we publish
+  # and prevents false basename-collision failures.
+  for artifact in "${PROJECT_ARTIFACTS[@]}"; do
+    QueueDependencies "${BUILD_DIR}/${artifact}"
+  done
+  # Resolve this seed completely before probing the support/runtime tree, so
+  # ldd sees the already-selected private libraries through the staging path.
   while (( queue_index < ${#DEPENDENCY_QUEUE[@]} )); do
     source="${DEPENDENCY_QUEUE[queue_index]}"
     ((queue_index += 1))
     QueueDependencies "${source}"
   done
+  if [[ "${DRY_RUN}" == false ]]; then
+    QueuePackagedRuntimeDependencies
+    while (( queue_index < ${#DEPENDENCY_QUEUE[@]} )); do
+      source="${DEPENDENCY_QUEUE[queue_index]}"
+      ((queue_index += 1))
+      QueueDependencies "${source}"
+    done
+  fi
 }
 
 WriteDependencyManifest() {
@@ -734,6 +753,8 @@ PatchRuntimePaths() {
   fi
 
   local elf directory relative_to_lib central_path existing_path new_path
+  local entry
+  local -a existing_entries filtered_entries
   while IFS= read -r -d '' elf; do
     IsElfFile "${elf}" || continue
     LC_ALL=C readelf -d "${elf}" 2>/dev/null |
@@ -750,6 +771,23 @@ PatchRuntimePaths() {
       central_path="\$ORIGIN/${relative_to_lib}"
     fi
     existing_path="$(patchelf --print-rpath "${elf}" 2>/dev/null || true)"
+    # Build-tree RUNPATH entries are useful while linking, but publishing them
+    # leaks the local checkout and makes the bundle non-relocatable.  In
+    # particular, the pinned libplacebo-backed libvulkan.so carries its private
+    # ExternalProject install directory here.
+    filtered_entries=()
+    if [[ -n "${existing_path}" ]]; then
+      IFS=: read -r -a existing_entries <<<"${existing_path}"
+      for entry in "${existing_entries[@]}"; do
+        [[ -n "${entry}" && "${entry}" != "${BUILD_DIR}"/* ]] || continue
+        filtered_entries+=("${entry}")
+      done
+      if (( ${#filtered_entries[@]} > 0 )); then
+        existing_path="$(IFS=:; printf '%s' "${filtered_entries[*]}")"
+      else
+        existing_path=""
+      fi
+    fi
     new_path="\$ORIGIN:${central_path}"
     if [[ -n "${existing_path}" ]]; then
       new_path+=":${existing_path}"
