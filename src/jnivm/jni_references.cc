@@ -1,5 +1,7 @@
 #include "jni_references.h"
 
+#include "jnivm/jni_core.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -25,12 +27,14 @@ enum class SegmentType : uint8_t {
 // to the same runtime class object, and class handles are never released, so
 // every FindClass/GetObjectClass used to consume a fresh permanent segment
 // slot and exhaust the table during long sessions.
-// Each frame counts how many local references it holds per handle, so
-// DeleteLocalRef costs one hash lookup per open frame.
-using LocalFrame = std::unordered_map<jobject, uint32_t>;
-// A plain pointer, because a guest thread may detach from a pthread key
-// destructor, after C++ has destroyed this thread's other thread_locals.
-thread_local std::vector<LocalFrame>* g_local_frames = nullptr;
+// The frame stack and release scratch live in one heap-owned state because a
+// guest thread may detach from a pthread key destructor, after C++ has
+// destroyed this thread's other thread_locals.
+struct LocalFrameState {
+  JniLocalFrameCore core;
+  std::vector<JniLocalFrameCore::Entry> released;
+};
+thread_local LocalFrameState* g_local_frames = nullptr;
 std::recursive_mutex g_jni_state_mutex;
 std::unordered_map<jobject, std::unique_ptr<Object>> g_object_storage;
 std::unordered_map<jobject, uint32_t> g_jni_ref_counts;
@@ -73,7 +77,8 @@ uint32_t JniIndexFromHandle(jobject obj) {
 
 void EnsureLocalFrame() {
   if (g_local_frames == nullptr) {
-    g_local_frames = new std::vector<LocalFrame>(1);
+    g_local_frames = new LocalFrameState();
+    g_local_frames->core.Push();
   }
 }
 
@@ -82,38 +87,28 @@ void RegisterLocalRef(jobject obj) {
     return;
   }
   EnsureLocalFrame();
-  ++g_local_frames->back()[obj];
+  g_local_frames->core.Register(obj);
 }
 
 void UnregisterLocalRef(jobject obj) {
   if (obj == nullptr || g_local_frames == nullptr) {
     return;
   }
-  for (auto frame = g_local_frames->rbegin(); frame != g_local_frames->rend();
-       ++frame) {
-    auto it = frame->find(obj);
-    if (it != frame->end()) {
-      if (--it->second == 0) {
-        frame->erase(it);
-      }
-      return;
-    }
-  }
+  g_local_frames->core.Unregister(obj);
 }
 
 // A detached thread can no longer use its local references, so they go the
 // way ART drops them on detach.
 void ReleaseThreadLocalRefs() {
-  const std::unique_ptr<std::vector<LocalFrame>> frames(
+  const std::unique_ptr<LocalFrameState> frames(
       std::exchange(g_local_frames, nullptr));
   if (frames == nullptr) {
     return;
   }
-  for (const LocalFrame& frame : *frames) {
-    for (const auto& [obj, count] : frame) {
-      for (uint32_t i = 0; i < count; ++i) {
-        ReleaseJniReference(obj);
-      }
+  frames->core.Drain(&frames->released);
+  for (const JniLocalFrameCore::Entry& entry : frames->released) {
+    for (uint32_t i = 0; i < entry.count; ++i) {
+      ReleaseJniReference(static_cast<jobject>(entry.ref));
     }
   }
 }
@@ -460,20 +455,16 @@ void DeleteLocalJniReference(jobject obj) {
 
 void PushLocalJniFrame() {
   EnsureLocalFrame();
-  g_local_frames->emplace_back();
+  g_local_frames->core.Push();
 }
 
 jobject PopLocalJniFrame(jobject result) {
   EnsureLocalFrame();
   RetainJniReference(result);
-  LocalFrame frame = std::move(g_local_frames->back());
-  if (g_local_frames->size() > 1)
-    g_local_frames->pop_back();
-  else
-    g_local_frames->back().clear();
-  for (const auto& [obj, count] : frame) {
-    for (uint32_t i = 0; i < count; ++i) {
-      ReleaseJniReference(obj);
+  g_local_frames->core.Pop(&g_local_frames->released);
+  for (const JniLocalFrameCore::Entry& entry : g_local_frames->released) {
+    for (uint32_t i = 0; i < entry.count; ++i) {
+      ReleaseJniReference(static_cast<jobject>(entry.ref));
     }
   }
   RegisterLocalRef(result);

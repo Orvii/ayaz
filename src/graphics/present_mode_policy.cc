@@ -33,20 +33,58 @@ PresentModePolicy CachedPresentModePolicy() {
   return policy;
 }
 
-std::vector<VkPresentModeKHR>
-FilterPresentModes(PresentModePolicy policy,
-                   const std::vector<VkPresentModeKHR> &host_modes) {
-  if (policy == PresentModePolicy::kHostDefault || host_modes.empty()) {
-    return host_modes;
+namespace {
+
+bool ContainsMode(const VkPresentModeKHR *modes, std::size_t count,
+                  VkPresentModeKHR mode) {
+  for (std::size_t index = 0; index < count; ++index) {
+    if (modes[index] == mode) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::size_t EmitMode(VkPresentModeKHR mode, VkPresentModeKHR *output,
+                     std::size_t output_capacity) {
+  if (output != nullptr && output_capacity != 0) {
+    output[0] = mode;
+  }
+  return 1;
+}
+
+std::size_t CopyModes(const VkPresentModeKHR *modes, std::size_t count,
+                      VkPresentModeKHR *output, std::size_t output_capacity) {
+  if (output != nullptr && output_capacity != 0 && modes != nullptr) {
+    const std::size_t copied =
+        count < output_capacity ? count : output_capacity;
+    std::copy_n(modes, copied, output);
+  }
+  return count;
+}
+
+} // namespace
+
+std::size_t FilterPresentModesInto(PresentModePolicy policy,
+                                   const VkPresentModeKHR *host_modes,
+                                   std::size_t host_mode_count,
+                                   VkPresentModeKHR *output,
+                                   std::size_t output_capacity) {
+  if (host_modes == nullptr || host_mode_count == 0) {
+    return 0;
+  }
+  if (policy == PresentModePolicy::kHostDefault) {
+    return CopyModes(host_modes, host_mode_count, output, output_capacity);
   }
   if (const auto explicit_mode = ExplicitPresentMode(policy)) {
-    const auto supported = [&](VkPresentModeKHR mode) {
-      return std::find(host_modes.begin(), host_modes.end(), mode) !=
-             host_modes.end();
-    };
-    if (supported(*explicit_mode)) return {*explicit_mode};
-    if (supported(VK_PRESENT_MODE_FIFO_KHR)) return {VK_PRESENT_MODE_FIFO_KHR};
-    return {};
+    if (ContainsMode(host_modes, host_mode_count, *explicit_mode)) {
+      return EmitMode(*explicit_mode, output, output_capacity);
+    }
+    if (ContainsMode(host_modes, host_mode_count,
+                     VK_PRESENT_MODE_FIFO_KHR)) {
+      return EmitMode(VK_PRESENT_MODE_FIFO_KHR, output, output_capacity);
+    }
+    return 0;
   }
   // Late frames: FIFO waits for the next vblank. FIFO_LATEST_READY and
   // MAILBOX present the newest image instead. FIFO_RELAXED only tears if
@@ -64,12 +102,24 @@ FilterPresentModes(PresentModePolicy policy,
           ? sizeof(vsync_modes) / sizeof(vsync_modes[0])
           : sizeof(unthrottled_modes) / sizeof(unthrottled_modes[0]);
   for (std::size_t i = 0; i < preferred_count; ++i) {
-    if (std::find(host_modes.begin(), host_modes.end(), preferred[i]) !=
-        host_modes.end()) {
-      return {preferred[i]};
+    if (ContainsMode(host_modes, host_mode_count, preferred[i])) {
+      return EmitMode(preferred[i], output, output_capacity);
     }
   }
-  return host_modes;
+  return CopyModes(host_modes, host_mode_count, output, output_capacity);
+}
+
+std::vector<VkPresentModeKHR>
+FilterPresentModes(PresentModePolicy policy,
+                   const std::vector<VkPresentModeKHR> &host_modes) {
+  const std::size_t count = FilterPresentModesInto(
+      policy, host_modes.data(), host_modes.size(), nullptr, 0);
+  std::vector<VkPresentModeKHR> filtered(count);
+  if (count != 0) {
+    FilterPresentModesInto(policy, host_modes.data(), host_modes.size(),
+                           filtered.data(), filtered.size());
+  }
+  return filtered;
 }
 
 std::optional<VkPresentModeKHR> ExplicitPresentMode(PresentModePolicy policy) {

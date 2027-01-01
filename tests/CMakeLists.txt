@@ -154,6 +154,13 @@ target_link_libraries(jnivm_fmod_write_allocation_test PRIVATE
   GTest::gtest_main
 )
 
+add_executable(jnivm_core_test jnivm_core_test.cc)
+target_link_libraries(jnivm_core_test PRIVATE
+  Mocktail::LegacyJni
+  Mocktail::SdlVulkanWsi
+  GTest::gtest_main
+)
+
 add_executable(jnivm_fields_test jnivm_fields_test.cc)
 target_link_libraries(jnivm_fields_test PRIVATE
   Mocktail::LegacyJni
@@ -1888,6 +1895,7 @@ gtest_discover_tests(vr_pose_math_test)
 gtest_discover_tests(xr_controller_test)
 gtest_discover_tests(virtual_keyboard_test)
 gtest_discover_tests(jnivm_test)
+gtest_discover_tests(jnivm_core_test)
 gtest_discover_tests(jnivm_fields_test)
 gtest_discover_tests(jnivm_fmod_write_allocation_test)
 gtest_discover_tests(runtime_config_test)

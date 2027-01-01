@@ -92,3 +92,19 @@ and keep every decision on this side of it.
   `SwapchainRetirement` and `SharedWindowSurface` are the thread-safe shells
   used by the Vulkan adapter. `KeptVulkanObject` is already a pure reuse
   policy.
+- `jnivm::JniMethodRegistryCore`, `jnivm::JniLocalFrameCore`, and the JNI
+  string/cookie codecs in `include/jnivm/jni_core.h` contain method-id
+  interning, local-reference frame accounting, modified-UTF-8/UTF-16
+  conversion, and cookie header parsing without JNI, locks, or IO. JNI native
+  entry points stay in `jnivm.cc`/`jni_references.cc`/`jni_strings.cc`; file and
+  environment reads moved behind `src/jnivm/jni_host.cc`.
+- `mocktail::graphics::FilterPresentModesInto`
+  (`include/mocktail/graphics/present_mode_policy.h`) is the allocation-free
+  present-mode decision core. The Vulkan adapter uses stack/inline scratch for
+  present-mode queries, submit rewrites, pool release lists, and image
+  barriers instead of per-call heap vectors.
+- Steady-state audio and ABI hot paths avoid per-call heap storage: SDL
+  playback reuses held-buffer vectors and a fixed release-context pool; the
+  socket compat path parses control messages and slices iovecs inline.
+  Allocation-counting coverage lives in `tests/jnivm_core_test.cc` and
+  `tests/jnivm_fmod_write_allocation_test.cc`.

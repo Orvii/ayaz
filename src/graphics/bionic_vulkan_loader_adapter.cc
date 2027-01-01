@@ -1804,19 +1804,37 @@ void ReleaseEtc2PoolCommandBuffers(VkDevice device,
   if (!State().etc2.HasCommands()) {
     return;
   }
-  std::vector<VkCommandBuffer> command_buffers;
+  std::array<VkCommandBuffer, 16> inline_buffers{};
+  std::vector<VkCommandBuffer> overflow;
+  std::size_t inline_count = 0;
+  auto append = [&](VkCommandBuffer command_buffer) {
+    if (inline_count < inline_buffers.size()) {
+      inline_buffers[inline_count++] = command_buffer;
+      return;
+    }
+    if (overflow.empty()) {
+      overflow.assign(inline_buffers.begin(), inline_buffers.end());
+    }
+    overflow.push_back(command_buffer);
+  };
   {
     AdapterState& state = State();
     std::lock_guard<std::mutex> lock(state.mutex);
     for (const auto& [command_buffer, binding] :
          state.command_buffer_bindings) {
       if (binding.device == device && binding.command_pool == command_pool) {
-        command_buffers.push_back(command_buffer);
+        append(command_buffer);
       }
     }
   }
-  for (VkCommandBuffer command_buffer : command_buffers) {
-    State().etc2.ReleaseCommandBuffer(command_buffer);
+  if (overflow.empty()) {
+    for (std::size_t index = 0; index < inline_count; ++index) {
+      State().etc2.ReleaseCommandBuffer(inline_buffers[index]);
+    }
+  } else {
+    for (VkCommandBuffer command_buffer : overflow) {
+      State().etc2.ReleaseCommandBuffer(command_buffer);
+    }
   }
 }
 
@@ -1827,18 +1845,84 @@ constexpr VkPipelineStageFlags kEtc2WaitStage =
     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 
 // Holds the arrays a rewritten submit points at, so they outlive the call.
-// Deques keep earlier elements addressable as later ones are appended.
+// Storage lives in a reusable slot per submit index, keeping vector capacity
+// warm across frames on the submitting thread.
 struct Etc2SubmitRewrite {
-  std::deque<std::vector<VkSemaphore>> wait_semaphores;
-  std::deque<std::vector<VkPipelineStageFlags>> wait_stages;
-  std::deque<std::vector<std::uint64_t>> wait_values;
-  std::deque<std::vector<std::uint64_t>> signal_values;
-  std::deque<VkTimelineSemaphoreSubmitInfo> timelines;
-  std::deque<std::vector<VkSemaphoreSubmitInfo>> wait_infos;
-  std::deque<std::vector<VkCommandBuffer>> command_buffers;
-  std::deque<std::vector<VkCommandBufferSubmitInfo>> command_infos;
+  struct Slot {
+    std::vector<VkSemaphore> wait_semaphores;
+    std::vector<VkPipelineStageFlags> wait_stages;
+    std::vector<std::uint64_t> wait_values;
+    std::vector<std::uint64_t> signal_values;
+    VkTimelineSemaphoreSubmitInfo timeline{};
+    std::vector<VkSemaphoreSubmitInfo> wait_infos;
+    std::vector<VkCommandBuffer> command_buffers;
+    std::vector<VkCommandBufferSubmitInfo> command_infos;
+
+    void Clear() {
+      wait_semaphores.clear();
+      wait_stages.clear();
+      wait_values.clear();
+      signal_values.clear();
+      timeline = {};
+      wait_infos.clear();
+      command_buffers.clear();
+      command_infos.clear();
+    }
+  };
+
+  std::vector<Slot> slots;
+  std::vector<VkCommandBuffer> command_buffer_scratch;
   std::vector<VkSubmitInfo> rewritten;
   std::vector<VkSubmitInfo2> rewritten2;
+
+  void Reset(std::uint32_t submit_count) {
+    rewritten.clear();
+    rewritten2.clear();
+    command_buffer_scratch.clear();
+    if (slots.size() < submit_count) {
+      slots.resize(submit_count);
+    }
+    for (std::uint32_t index = 0; index < submit_count; ++index) {
+      slots[index].Clear();
+    }
+  }
+};
+
+Etc2SubmitRewrite& ReusableEtc2SubmitRewrite() {
+  thread_local Etc2SubmitRewrite rewrite;
+  return rewrite;
+}
+
+thread_local bool t_etc2_submit_rewrite_active = false;
+
+// Nested submits (for example a callback submitting while another submit is
+// being prepared) fall back to a stack-local rewrite instead of corrupting the
+// thread-local scratch.
+class Etc2SubmitRewriteScope {
+ public:
+  Etc2SubmitRewriteScope()
+      : rewrite_(t_etc2_submit_rewrite_active
+                     ? &local_
+                     : &ReusableEtc2SubmitRewrite()),
+        owns_reusable_(!t_etc2_submit_rewrite_active) {
+    if (owns_reusable_) {
+      t_etc2_submit_rewrite_active = true;
+    }
+  }
+  ~Etc2SubmitRewriteScope() {
+    if (owns_reusable_) {
+      t_etc2_submit_rewrite_active = false;
+    }
+  }
+  Etc2SubmitRewriteScope(const Etc2SubmitRewriteScope&) = delete;
+  Etc2SubmitRewriteScope& operator=(const Etc2SubmitRewriteScope&) = delete;
+
+  Etc2SubmitRewrite* get() { return rewrite_; }
+
+ private:
+  Etc2SubmitRewrite local_;
+  Etc2SubmitRewrite* rewrite_;
+  bool owns_reusable_;
 };
 
 // Adds each submit's decode wait to its wait list. A submit whose pNext chain
@@ -1859,6 +1943,7 @@ const VkSubmitInfo* PrepareEtc2Submit(VkQueue queue, std::uint32_t submit_count,
   if (submits == nullptr || submit_count == 0) {
     return submits;
   }
+  rewrite->Reset(submit_count);
   bool rewritten_any = false;
   for (std::uint32_t index = 0; index < submit_count; ++index) {
     const VkSubmitInfo& original = submits[index];
@@ -1878,6 +1963,7 @@ const VkSubmitInfo* PrepareEtc2Submit(VkQueue queue, std::uint32_t submit_count,
       rewrite->rewritten.assign(submits, submits + submit_count);
       rewritten_any = true;
     }
+    Etc2SubmitRewrite::Slot& slot = rewrite->slots[index];
     if (!wait.decode_commands.empty()) {
       if (FindFeature(original.pNext,
                       VK_STRUCTURE_TYPE_DEVICE_GROUP_SUBMIT_INFO) != nullptr) {
@@ -1885,51 +1971,66 @@ const VkSubmitInfo* PrepareEtc2Submit(VkQueue queue, std::uint32_t submit_count,
                      "  [vulkan] ETC2 GPU decode skipped for a device-group "
                      "submit\n");
       } else {
-        std::vector<VkCommandBuffer>& buffers =
-            rewrite->command_buffers.emplace_back(wait.decode_commands);
-        buffers.insert(buffers.end(), original.pCommandBuffers,
-                       original.pCommandBuffers + original.commandBufferCount);
+        slot.command_buffers.assign(wait.decode_commands.begin(),
+                                    wait.decode_commands.end());
+        if (original.commandBufferCount != 0 &&
+            original.pCommandBuffers != nullptr) {
+          slot.command_buffers.insert(slot.command_buffers.end(),
+                                      original.pCommandBuffers,
+                                      original.pCommandBuffers +
+                                          original.commandBufferCount);
+        }
         rewrite->rewritten[index].commandBufferCount =
-            static_cast<std::uint32_t>(buffers.size());
-        rewrite->rewritten[index].pCommandBuffers = buffers.data();
+            static_cast<std::uint32_t>(slot.command_buffers.size());
+        rewrite->rewritten[index].pCommandBuffers =
+            slot.command_buffers.data();
       }
     }
     if (wait.semaphore == VK_NULL_HANDLE) {
       continue;
     }
-    std::vector<VkSemaphore>& semaphores = rewrite->wait_semaphores.emplace_back(
-        original.pWaitSemaphores,
-        original.pWaitSemaphores + original.waitSemaphoreCount);
-    semaphores.push_back(wait.semaphore);
-    std::vector<VkPipelineStageFlags>& stages =
-        rewrite->wait_stages.emplace_back(
-            original.pWaitDstStageMask,
-            original.pWaitDstStageMask + original.waitSemaphoreCount);
-    stages.push_back(kEtc2WaitStage);
+    if (original.waitSemaphoreCount != 0 &&
+        original.pWaitSemaphores != nullptr) {
+      slot.wait_semaphores.assign(
+          original.pWaitSemaphores,
+          original.pWaitSemaphores + original.waitSemaphoreCount);
+    } else {
+      slot.wait_semaphores.clear();
+    }
+    slot.wait_semaphores.push_back(wait.semaphore);
+    if (original.waitSemaphoreCount != 0 &&
+        original.pWaitDstStageMask != nullptr) {
+      slot.wait_stages.assign(
+          original.pWaitDstStageMask,
+          original.pWaitDstStageMask + original.waitSemaphoreCount);
+    } else {
+      slot.wait_stages.clear();
+    }
+    slot.wait_stages.push_back(kEtc2WaitStage);
     // Binary semaphores ignore their value; only the appended entry is read.
-    std::vector<std::uint64_t>& values = rewrite->wait_values.emplace_back(
-        original.waitSemaphoreCount, 0);
-    values.push_back(wait.value);
+    slot.wait_values.assign(original.waitSemaphoreCount, 0);
+    slot.wait_values.push_back(wait.value);
 
-    VkTimelineSemaphoreSubmitInfo& timeline =
-        rewrite->timelines.emplace_back();
+    VkTimelineSemaphoreSubmitInfo& timeline = slot.timeline;
+    timeline = {};
     timeline.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
     timeline.pNext = original.pNext;
-    timeline.waitSemaphoreValueCount = static_cast<std::uint32_t>(values.size());
-    timeline.pWaitSemaphoreValues = values.data();
+    timeline.waitSemaphoreValueCount =
+        static_cast<std::uint32_t>(slot.wait_values.size());
+    timeline.pWaitSemaphoreValues = slot.wait_values.data();
     if (original.signalSemaphoreCount != 0) {
-      std::vector<std::uint64_t>& signals =
-          rewrite->signal_values.emplace_back(original.signalSemaphoreCount, 0);
+      slot.signal_values.assign(original.signalSemaphoreCount, 0);
       timeline.signalSemaphoreValueCount =
-          static_cast<std::uint32_t>(signals.size());
-      timeline.pSignalSemaphoreValues = signals.data();
+          static_cast<std::uint32_t>(slot.signal_values.size());
+      timeline.pSignalSemaphoreValues = slot.signal_values.data();
     }
 
     VkSubmitInfo& target = rewrite->rewritten[index];
     target.pNext = &timeline;
-    target.waitSemaphoreCount = static_cast<std::uint32_t>(semaphores.size());
-    target.pWaitSemaphores = semaphores.data();
-    target.pWaitDstStageMask = stages.data();
+    target.waitSemaphoreCount =
+        static_cast<std::uint32_t>(slot.wait_semaphores.size());
+    target.pWaitSemaphores = slot.wait_semaphores.data();
+    target.pWaitDstStageMask = slot.wait_stages.data();
   }
   return rewritten_any ? rewrite->rewritten.data() : submits;
 }
@@ -1941,18 +2042,18 @@ const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
   if (submits == nullptr || submit_count == 0) {
     return submits;
   }
+  rewrite->Reset(submit_count);
   bool rewritten_any = false;
   // Most submits fit inline. Larger submits share one call-local buffer;
   // PrepareSubmit only reads these handles during the call.
   std::array<VkCommandBuffer, 8> inline_buffers;
-  std::vector<VkCommandBuffer> overflow;
   for (std::uint32_t index = 0; index < submit_count; ++index) {
     const VkSubmitInfo2& original = submits[index];
     const auto count = original.commandBufferInfoCount;
     VkCommandBuffer* command_buffers = inline_buffers.data();
     if (count > inline_buffers.size()) {
-      overflow.resize(count);
-      command_buffers = overflow.data();
+      rewrite->command_buffer_scratch.resize(count);
+      command_buffers = rewrite->command_buffer_scratch.data();
     }
     for (std::uint32_t info = 0; info < count; ++info) {
       command_buffers[info] = original.pCommandBufferInfos[info].commandBuffer;
@@ -1966,9 +2067,10 @@ const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
       rewrite->rewritten2.assign(submits, submits + submit_count);
       rewritten_any = true;
     }
+    Etc2SubmitRewrite::Slot& slot = rewrite->slots[index];
     if (!wait.decode_commands.empty()) {
-      std::vector<VkCommandBufferSubmitInfo>& infos =
-          rewrite->command_infos.emplace_back();
+      std::vector<VkCommandBufferSubmitInfo>& infos = slot.command_infos;
+      infos.clear();
       infos.reserve(wait.decode_commands.size() + count);
       for (VkCommandBuffer decode : wait.decode_commands) {
         VkCommandBufferSubmitInfo info{};
@@ -1976,9 +2078,10 @@ const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
         info.commandBuffer = decode;
         infos.push_back(info);
       }
-      infos.insert(infos.end(), original.pCommandBufferInfos,
-                   original.pCommandBufferInfos +
-                       original.commandBufferInfoCount);
+      if (count != 0 && original.pCommandBufferInfos != nullptr) {
+        infos.insert(infos.end(), original.pCommandBufferInfos,
+                     original.pCommandBufferInfos + count);
+      }
       rewrite->rewritten2[index].commandBufferInfoCount =
           static_cast<std::uint32_t>(infos.size());
       rewrite->rewritten2[index].pCommandBufferInfos = infos.data();
@@ -1986,9 +2089,14 @@ const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
     if (wait.semaphore == VK_NULL_HANDLE) {
       continue;
     }
-    std::vector<VkSemaphoreSubmitInfo>& waits = rewrite->wait_infos.emplace_back(
-        original.pWaitSemaphoreInfos,
-        original.pWaitSemaphoreInfos + original.waitSemaphoreInfoCount);
+    if (original.waitSemaphoreInfoCount != 0 &&
+        original.pWaitSemaphoreInfos != nullptr) {
+      slot.wait_infos.assign(
+          original.pWaitSemaphoreInfos,
+          original.pWaitSemaphoreInfos + original.waitSemaphoreInfoCount);
+    } else {
+      slot.wait_infos.clear();
+    }
     VkSemaphoreSubmitInfo decoded{};
     decoded.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
     decoded.semaphore = wait.semaphore;
@@ -1996,11 +2104,12 @@ const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
     // Matches kEtc2WaitStage: the staging bytes are read by transfer
     // commands, which includes the blits an upscaled upload records.
     decoded.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    waits.push_back(decoded);
+    slot.wait_infos.push_back(decoded);
 
     VkSubmitInfo2& target = rewrite->rewritten2[index];
-    target.waitSemaphoreInfoCount = static_cast<std::uint32_t>(waits.size());
-    target.pWaitSemaphoreInfos = waits.data();
+    target.waitSemaphoreInfoCount =
+        static_cast<std::uint32_t>(slot.wait_infos.size());
+    target.pWaitSemaphoreInfos = slot.wait_infos.data();
   }
   return rewritten_any ? rewrite->rewritten2.data() : submits;
 }
@@ -2235,6 +2344,27 @@ void NoteAcquireResult(VkSwapchainKHR swapchain, VkResult result,
   }
   Retirement().NoteResult(swapchain, result);
 }
+
+template <typename T, std::size_t N>
+class InlineBarrierArray {
+ public:
+  T* Assign(const T* source, std::size_t count) {
+    if (count <= N) {
+      std::copy_n(source, count, inline_.begin());
+      size_ = count;
+      return inline_.data();
+    }
+    overflow_.assign(source, source + count);
+    size_ = count;
+    return overflow_.data();
+  }
+  std::size_t size() const { return size_; }
+
+ private:
+  std::array<T, N> inline_{};
+  std::vector<T> overflow_;
+  std::size_t size_ = 0;
+};
 
 }  // namespace
 
@@ -3167,6 +3297,75 @@ VKAPI_ATTR void VKAPI_CALL vkGetDeviceQueue2(
   }
 }
 
+struct PresentModeScratch {
+  std::array<VkPresentModeKHR, 16> host_inline{};
+  std::array<VkPresentModeKHR, 16> visible_inline{};
+  std::vector<VkPresentModeKHR> host_overflow;
+  std::vector<VkPresentModeKHR> visible_overflow;
+};
+
+bool QueryHostPresentModes(
+    PFN_vkGetPhysicalDeviceSurfacePresentModesKHR query,
+    VkPhysicalDevice physical_device, VkSurfaceKHR surface,
+    PresentModeScratch* scratch, VkPresentModeKHR** modes_out,
+    std::uint32_t* count_out, VkResult* result_out) {
+  std::uint32_t host_count = 0;
+  VkResult result = query(physical_device, surface, &host_count, nullptr);
+  if (result != VK_SUCCESS) {
+    *result_out = result;
+    return false;
+  }
+  VkPresentModeKHR* modes = scratch->host_inline.data();
+  std::size_t capacity = scratch->host_inline.size();
+  if (host_count > capacity) {
+    scratch->host_overflow.resize(host_count);
+    modes = scratch->host_overflow.data();
+    capacity = scratch->host_overflow.size();
+  }
+  if (host_count != 0) {
+    result = query(physical_device, surface, &host_count, modes);
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+      *result_out = result;
+      return false;
+    }
+    if (host_count > capacity) {
+      // The driver added modes between the count and fill calls. Grow once
+      // and fetch the complete list again.
+      scratch->host_overflow.resize(host_count);
+      modes = scratch->host_overflow.data();
+      capacity = scratch->host_overflow.size();
+      result = query(physical_device, surface, &host_count, modes);
+      if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+        *result_out = result;
+        return false;
+      }
+      if (host_count > capacity) {
+        host_count = static_cast<std::uint32_t>(capacity);
+      }
+    }
+  }
+  *modes_out = modes;
+  *count_out = host_count;
+  *result_out = result;
+  return true;
+}
+
+VkPresentModeKHR* FilterVisiblePresentModes(
+    mocktail::graphics::PresentModePolicy policy,
+    const VkPresentModeKHR* host_modes, std::uint32_t host_count,
+    PresentModeScratch* scratch, std::size_t* visible_count) {
+  VkPresentModeKHR* visible = scratch->visible_inline.data();
+  std::size_t capacity = scratch->visible_inline.size();
+  if (host_count > capacity) {
+    scratch->visible_overflow.resize(host_count);
+    visible = scratch->visible_overflow.data();
+    capacity = scratch->visible_overflow.size();
+  }
+  *visible_count = mocktail::graphics::FilterPresentModesInto(
+      policy, host_modes, host_count, visible, capacity);
+  return visible;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
     VkDevice device, const VkSwapchainCreateInfoKHR* create_info,
     const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain) {
@@ -3223,37 +3422,37 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
     const VkPhysicalDevice physical_device =
         HostDispatchForDevice(device).physical_device;
     if (host_modes_query != nullptr && physical_device != VK_NULL_HANDLE) {
+      PresentModeScratch scratch;
+      VkPresentModeKHR* host_modes = nullptr;
       std::uint32_t host_count = 0;
-      if (host_modes_query(physical_device, create_info->surface, &host_count,
-                           nullptr) == VK_SUCCESS &&
+      VkResult modes_result = VK_SUCCESS;
+      if (QueryHostPresentModes(host_modes_query, physical_device,
+                                create_info->surface, &scratch, &host_modes,
+                                &host_count, &modes_result) &&
+          (modes_result == VK_SUCCESS ||
+           modes_result == VK_INCOMPLETE) &&
           host_count != 0) {
-        std::vector<VkPresentModeKHR> host_modes(host_count);
-        const VkResult modes_result = host_modes_query(
-            physical_device, create_info->surface, &host_count,
-            host_modes.data());
-        if (modes_result == VK_SUCCESS || modes_result == VK_INCOMPLETE) {
-          host_modes.resize(host_count);
-          const std::vector<VkPresentModeKHR> selected =
-              mocktail::graphics::FilterPresentModes(present_policy,
-                                                     host_modes);
-          if (!selected.empty()) {
-            static std::atomic<bool> mode_logged{false};
-            if (!mode_logged.exchange(true, std::memory_order_relaxed)) {
-              std::fprintf(
-                  stderr,
-                  "  [vulkan] present_mode=%s requested=%s applied=%s%s\n",
-                  mocktail::graphics::PresentModePolicyName(present_policy),
-                  mocktail::graphics::PresentModeKhrName(
-                      create_info->presentMode),
-                  mocktail::graphics::PresentModeKhrName(selected.front()),
-                  explicit_mode && selected.front() != *explicit_mode
-                      ? " (requested mode unsupported; using FIFO)" : "");
-            }
-            host_info.presentMode = selected.front();
-            mode_selected = true;
-            if (explicit_mode && selected.front() != *explicit_mode) {
-              image_count_policy = mocktail::graphics::PresentModePolicy::kFifo;
-            }
+        std::size_t visible_count = 0;
+        VkPresentModeKHR* visible = FilterVisiblePresentModes(
+            present_policy, host_modes, host_count, &scratch, &visible_count);
+        if (visible_count != 0) {
+          const VkPresentModeKHR selected = visible[0];
+          static std::atomic<bool> mode_logged{false};
+          if (!mode_logged.exchange(true, std::memory_order_relaxed)) {
+            std::fprintf(
+                stderr,
+                "  [vulkan] present_mode=%s requested=%s applied=%s%s\n",
+                mocktail::graphics::PresentModePolicyName(present_policy),
+                mocktail::graphics::PresentModeKhrName(
+                    create_info->presentMode),
+                mocktail::graphics::PresentModeKhrName(selected),
+                explicit_mode && selected != *explicit_mode
+                    ? " (requested mode unsupported; using FIFO)" : "");
+          }
+          host_info.presentMode = selected;
+          mode_selected = true;
+          if (explicit_mode && selected != *explicit_mode) {
+            image_count_policy = mocktail::graphics::PresentModePolicy::kFifo;
           }
         }
       }
@@ -3670,9 +3869,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
                                        "vkQueueSubmit", "submit");
   scope.Arg("submits", submit_count);
   FinishEtc2Encoder(queue);
-  Etc2SubmitRewrite rewrite;
-  const VkSubmitInfo* prepared =
-      PrepareEtc2Submit(queue, submit_count, submits, &rewrite);
+  Etc2SubmitRewriteScope rewrite_scope;
+  const VkSubmitInfo* prepared = PrepareEtc2Submit(
+      queue, submit_count, submits, rewrite_scope.get());
   const VkResult result = State().text_overlay.QueueSubmit(
       queue, submit_count, prepared, fence, LockedHostSubmit);
   if (result == VK_SUCCESS) {
@@ -3697,9 +3896,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
                                        "vkQueueSubmit2", "submit");
   scope.Arg("submits", submit_count);
   FinishEtc2Encoder(queue);
-  Etc2SubmitRewrite rewrite;
-  const VkSubmitInfo2* prepared =
-      PrepareEtc2Submit2(queue, submit_count, submits, &rewrite);
+  Etc2SubmitRewriteScope rewrite_scope;
+  const VkSubmitInfo2* prepared = PrepareEtc2Submit2(
+      queue, submit_count, submits, rewrite_scope.get());
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2);
   if (result == VK_SUCCESS) {
@@ -3724,9 +3923,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
                                        "vkQueueSubmit2KHR", "submit");
   scope.Arg("submits", submit_count);
   FinishEtc2Encoder(queue);
-  Etc2SubmitRewrite rewrite;
-  const VkSubmitInfo2* prepared =
-      PrepareEtc2Submit2(queue, submit_count, submits, &rewrite);
+  Etc2SubmitRewriteScope rewrite_scope;
+  const VkSubmitInfo2* prepared = PrepareEtc2Submit2(
+      queue, submit_count, submits, rewrite_scope.get());
   const VkResult result = State().text_overlay.QueueSubmit2(
       queue, submit_count, prepared, fence, LockedHostSubmit2KHR);
   if (result == VK_SUCCESS) {
@@ -3855,23 +4054,19 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
   if (host_query == nullptr) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  PresentModeScratch scratch;
+  VkPresentModeKHR* host_modes = nullptr;
   std::uint32_t host_count = 0;
-  VkResult result = host_query(physical_device, surface, &host_count, nullptr);
-  if (result != VK_SUCCESS) {
+  VkResult result = VK_SUCCESS;
+  if (!QueryHostPresentModes(host_query, physical_device, surface, &scratch,
+                             &host_modes, &host_count, &result)) {
     return result;
   }
-  std::vector<VkPresentModeKHR> host_modes(host_count);
-  if (host_count != 0) {
-    result =
-        host_query(physical_device, surface, &host_count, host_modes.data());
-    if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
-      return result;
-    }
-    host_modes.resize(host_count);
-  }
-  const mocktail::graphics::PresentModePolicy policy = mocktail::graphics::CachedPresentModePolicy();
-  const std::vector<VkPresentModeKHR> visible =
-      mocktail::graphics::FilterPresentModes(policy, host_modes);
+  const mocktail::graphics::PresentModePolicy policy =
+      mocktail::graphics::CachedPresentModePolicy();
+  std::size_t visible_count = 0;
+  VkPresentModeKHR* visible = FilterVisiblePresentModes(
+      policy, host_modes, host_count, &scratch, &visible_count);
   {
     AdapterState& state = State();
     std::lock_guard<std::mutex> lock(state.mutex);
@@ -3879,19 +4074,21 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
       state.present_policy_logged = true;
       std::fprintf(stderr, "  [vulkan] present policy=%s modes=%zu\n",
                    mocktail::graphics::PresentModePolicyName(policy),
-                   visible.size());
+                   visible_count);
     }
   }
   if (present_modes == nullptr) {
-    *present_mode_count = static_cast<std::uint32_t>(visible.size());
+    *present_mode_count = static_cast<std::uint32_t>(visible_count);
     return VK_SUCCESS;
   }
   const std::uint32_t capacity = *present_mode_count;
   const std::uint32_t copied =
-      std::min(capacity, static_cast<std::uint32_t>(visible.size()));
-  std::copy_n(visible.begin(), copied, present_modes);
+      std::min(capacity, static_cast<std::uint32_t>(visible_count));
+  if (copied != 0) {
+    std::copy_n(visible, copied, present_modes);
+  }
   *present_mode_count = copied;
-  return copied < visible.size() ? VK_INCOMPLETE : VK_SUCCESS;
+  return copied < visible_count ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -4455,14 +4652,17 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
   static const auto normalize = ResolveProcessFunction<VkImageLayout (*)(
       VkCommandBuffer, VkImage, unsigned *, unsigned *, VkImageLayout *,
       VkImageLayout)>("mocktail_vr_xr_desktop_barrier");
-  std::vector<VkImageMemoryBarrier> adjusted;
+  InlineBarrierArray<VkImageMemoryBarrier, 8> adjusted;
   if (normalize && images && image_count) {
-    adjusted.assign(images, images + image_count);
-    for (auto &image : adjusted)
-      image.newLayout = normalize(
-          command, image.image, &image.srcQueueFamilyIndex,
-          &image.dstQueueFamilyIndex, &image.oldLayout, image.newLayout);
-    images = adjusted.data();
+    VkImageMemoryBarrier* barriers = adjusted.Assign(images, image_count);
+    for (std::size_t index = 0; index < adjusted.size(); ++index) {
+      barriers[index].newLayout = normalize(
+          command, barriers[index].image,
+          &barriers[index].srcQueueFamilyIndex,
+          &barriers[index].dstQueueFamilyIndex,
+          &barriers[index].oldLayout, barriers[index].newLayout);
+    }
+    images = barriers;
   }
   State().etc2.CmdPipelineBarrier(HostDispatchForCommandBuffer(command).device,
                                   command, src, dst, flags, memory_count,
@@ -4476,17 +4676,20 @@ static void ForwardVrBarrier2(VkCommandBuffer command,
       VkCommandBuffer, VkImage, unsigned *, unsigned *, VkImageLayout *,
       VkImageLayout)>("mocktail_vr_xr_desktop_barrier");
   VkDependencyInfo adjusted_info{};
-  std::vector<VkImageMemoryBarrier2> adjusted;
+  InlineBarrierArray<VkImageMemoryBarrier2, 8> adjusted;
   if (normalize && info && info->pImageMemoryBarriers &&
       info->imageMemoryBarrierCount) {
     adjusted_info = *info;
-    adjusted.assign(info->pImageMemoryBarriers,
-                    info->pImageMemoryBarriers + info->imageMemoryBarrierCount);
-    for (auto &image : adjusted)
-      image.newLayout = normalize(
-          command, image.image, &image.srcQueueFamilyIndex,
-          &image.dstQueueFamilyIndex, &image.oldLayout, image.newLayout);
-    adjusted_info.pImageMemoryBarriers = adjusted.data();
+    VkImageMemoryBarrier2* barriers = adjusted.Assign(
+        info->pImageMemoryBarriers, info->imageMemoryBarrierCount);
+    for (std::size_t index = 0; index < adjusted.size(); ++index) {
+      barriers[index].newLayout = normalize(
+          command, barriers[index].image,
+          &barriers[index].srcQueueFamilyIndex,
+          &barriers[index].dstQueueFamilyIndex,
+          &barriers[index].oldLayout, barriers[index].newLayout);
+    }
+    adjusted_info.pImageMemoryBarriers = barriers;
     info = &adjusted_info;
   }
   State().etc2.CmdPipelineBarrier2(HostDispatchForCommandBuffer(command).device,

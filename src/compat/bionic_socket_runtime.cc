@@ -76,9 +76,44 @@ struct UdpSegmentControl {
   uint16_t segment_size = 0;
 };
 
+struct PassthroughControl {
+  std::array<unsigned char, 64> inline_data{};
+  std::vector<unsigned char> overflow;
+  std::size_t byte_size = 0;
+
+  unsigned char *data() {
+    return overflow.empty() ? inline_data.data() : overflow.data();
+  }
+  bool empty() const noexcept { return byte_size == 0; }
+
+  bool Append(const unsigned char *source, std::size_t length,
+              std::size_t aligned_length) {
+    if (aligned_length < length) return false;
+    if (overflow.empty() &&
+        byte_size + aligned_length <= inline_data.size()) {
+      std::memcpy(inline_data.data() + byte_size, source, length);
+      if (aligned_length > length) {
+        std::memset(inline_data.data() + byte_size + length, 0,
+                    aligned_length - length);
+      }
+      byte_size += aligned_length;
+      return true;
+    }
+    if (overflow.empty()) {
+      overflow.assign(inline_data.begin(), inline_data.begin() + byte_size);
+    }
+    if (aligned_length > overflow.max_size() - overflow.size()) return false;
+    const std::size_t old_size = overflow.size();
+    overflow.resize(old_size + aligned_length, 0);
+    std::memcpy(overflow.data() + old_size, source, length);
+    byte_size = overflow.size();
+    return true;
+  }
+};
+
 struct ParsedControlMessages {
   UdpSegmentControl udp_segment;
-  std::vector<unsigned char> passthrough;
+  PassthroughControl passthrough;
 };
 
 bool ParseControlMessages(const msghdr *message,
@@ -113,14 +148,8 @@ bool ParseControlMessages(const msghdr *message,
             result->udp_segment.segment_size != 0;
         udp_segment_seen = true;
       }
-    } else {
-      const std::size_t old_size = result->passthrough.size();
-      if (aligned_length > SIZE_MAX - old_size ||
-          aligned_length > result->passthrough.max_size() - old_size) {
-        return false;
-      }
-      result->passthrough.resize(old_size + aligned_length, 0);
-      std::memcpy(result->passthrough.data() + old_size, cursor, length);
+    } else if (!result->passthrough.Append(cursor, length, aligned_length)) {
+      return false;
     }
 
     const std::size_t consumed = std::min(aligned_length, remaining);
@@ -146,9 +175,35 @@ bool IovecByteCount(const msghdr *message, std::size_t *result) noexcept {
   return true;
 }
 
-std::vector<iovec> SliceIovecs(const msghdr *message, std::size_t offset,
-                               std::size_t length) {
-  std::vector<iovec> result;
+struct SlicedIovecs {
+  std::array<iovec, 8> inline_data{};
+  std::vector<iovec> overflow;
+  std::size_t count = 0;
+
+  void Clear() noexcept {
+    count = 0;
+    overflow.clear();
+  }
+  void Push(iovec value) {
+    if (count < inline_data.size()) {
+      inline_data[count] = value;
+    } else {
+      if (overflow.empty()) {
+        overflow.assign(inline_data.begin(), inline_data.end());
+      }
+      overflow.push_back(value);
+    }
+    ++count;
+  }
+  iovec *data() noexcept {
+    return overflow.empty() ? inline_data.data() : overflow.data();
+  }
+  std::size_t size() const noexcept { return count; }
+};
+
+void SliceIovecs(const msghdr *message, std::size_t offset, std::size_t length,
+                 SlicedIovecs *result) {
+  result->Clear();
   for (std::size_t index = 0;
        index < message->msg_iovlen && length != 0; ++index) {
     const iovec &source = message->msg_iov[index];
@@ -159,11 +214,10 @@ std::vector<iovec> SliceIovecs(const msghdr *message, std::size_t offset,
     const std::size_t available = source.iov_len - offset;
     const std::size_t selected = available < length ? available : length;
     auto *base = static_cast<unsigned char *>(source.iov_base) + offset;
-    result.push_back({base, selected});
+    result->Push({base, selected});
     length -= selected;
     offset = 0;
   }
-  return result;
 }
 
 bool DiscoveryModeUsesDontFragment(int mode, bool *enabled) noexcept {
@@ -339,13 +393,13 @@ ssize_t BionicSendmsg(int socket, const msghdr *message, int flags) noexcept {
   if (total == 0) return result;
 
   std::size_t sent_total = 0;
+  SlicedIovecs iovecs;
   while (sent_total < total) {
     const std::size_t segment_length =
         std::min<std::size_t>(control.udp_segment.segment_size,
                               total - sent_total);
-    std::vector<iovec> iovecs =
-        SliceIovecs(message, sent_total, segment_length);
-    if (iovecs.empty()) {
+    SliceIovecs(message, sent_total, segment_length, &iovecs);
+    if (iovecs.size() == 0) {
       errno = EINVAL;
       return -1;
     }
@@ -355,7 +409,7 @@ ssize_t BionicSendmsg(int socket, const msghdr *message, int flags) noexcept {
     segment.msg_iovlen = iovecs.size();
     segment.msg_control =
         control.passthrough.empty() ? nullptr : control.passthrough.data();
-    segment.msg_controllen = control.passthrough.size();
+    segment.msg_controllen = control.passthrough.byte_size;
     const ssize_t sent = ::sendmsg(socket, &segment, flags);
     if (sent < 0) return -1;
     if (static_cast<std::size_t>(sent) != segment_length) {

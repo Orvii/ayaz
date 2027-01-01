@@ -22,6 +22,14 @@ PresentModePolicy CachedPresentModePolicy();
 std::vector<VkPresentModeKHR>
 FilterPresentModes(PresentModePolicy policy,
                    const std::vector<VkPresentModeKHR> &host_modes);
+// Allocation-free form: writes at most `output_capacity` modes to `output`
+// (when non-null) and returns the total filtered count. Callers can pass a
+// stack array for typical swapchain mode lists.
+std::size_t FilterPresentModesInto(PresentModePolicy policy,
+                                   const VkPresentModeKHR *host_modes,
+                                   std::size_t host_mode_count,
+                                   VkPresentModeKHR *output,
+                                   std::size_t output_capacity);
 const char *PresentModePolicyName(PresentModePolicy policy);
 const char *PresentModeKhrName(VkPresentModeKHR mode);
 

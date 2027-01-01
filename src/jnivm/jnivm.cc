@@ -1,9 +1,11 @@
 // Modified by vii from komaruworld/mocktail. See README "About this fork".
 #include "jnivm/jnivm.h"
 
+#include "jnivm/jni_core.h"
 #include "jni_references.h"
 #include "jni_method_names.h"
 #include "jni_fields.h"
+#include "jni_host.h"
 #include "jni_strings.h"
 
 #include "mocktail/audio/fmod_thread_floating_point.h"
@@ -18,7 +20,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <list>
@@ -113,9 +114,13 @@ bool JniVmTraceEnabled() {
 
 VM* CurrentVM() { return LookupVm().current; }
 
-PlatformIdentity CurrentPlatformIdentity() {
+std::shared_ptr<const PlatformIdentity> CurrentPlatformIdentityShared() {
   VM* vm = CurrentVM();
-  return vm != nullptr ? vm->GetPlatformIdentitySnapshot() : PlatformIdentity{};
+  if (vm != nullptr) {
+    return vm->GetPlatformIdentityShared();
+  }
+  static const auto kDefault = std::make_shared<const PlatformIdentity>();
+  return kDefault;
 }
 
 bool IsThreadLocalEnvValid() {
@@ -124,9 +129,9 @@ bool IsThreadLocalEnvValid() {
          g_thread_local_env->functions != nullptr;
 }
 
-std::list<std::string> g_method_name_storage;
-std::list<std::string> g_method_signature_storage;
-std::unordered_map<std::string, jmethodID> g_method_ids;
+JniMethodRegistryCore g_method_registry;
+std::unordered_map<const JniMethodRegistryCore::MethodDescriptor*, jmethodID>
+    g_method_ids;
 std::unordered_map<jobject, jlong> g_direct_buffer_capacities;
 bool g_android_graph_ready = false;
 bool g_fmod_initialized = true;
@@ -158,8 +163,7 @@ void Trace(const char* name) {
 }
 
 struct JniMethodDescriptor {
-  const char* name = nullptr;
-  const char* signature = nullptr;
+  const JniMethodRegistryCore::MethodDescriptor* core = nullptr;
   JniMethod method = JniMethod::kUnknown;
 };
 
@@ -170,7 +174,9 @@ const char* MethodName(jmethodID method_id) {
     return "unknown";
   }
   const auto* desc = reinterpret_cast<const JniMethodDescriptor*>(method_id);
-  return desc->name != nullptr ? desc->name : "unknown";
+  return desc->core != nullptr && desc->core->name != nullptr
+             ? desc->core->name
+             : "unknown";
 }
 
 JniMethod MethodOf(jmethodID method_id) {
@@ -185,7 +191,9 @@ const char* MethodSignature(jmethodID method_id) {
     return "";
   }
   const auto* desc = reinterpret_cast<const JniMethodDescriptor*>(method_id);
-  return desc->signature != nullptr ? desc->signature : "";
+  return desc->core != nullptr && desc->core->signature != nullptr
+             ? desc->core->signature
+             : "";
 }
 
 thread_local bool t_call_unhandled = false;
@@ -259,48 +267,34 @@ class UnhandledCallScope {
 
 jmethodID StoreMethodId(const char* name, const char* sig) {
   std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
-  if (!name) {
+  const JniMethodRegistryCore::MethodDescriptor* descriptor =
+      g_method_registry.Intern(name, sig);
+  if (descriptor == nullptr) {
     return nullptr;
   }
-  std::string key = name;
-  key += ':';
-  key += sig ? sig : "";
-  auto it = g_method_ids.find(key);
-  if (it != g_method_ids.end()) {
-    return it->second;
+  const auto found = g_method_ids.find(descriptor);
+  if (found != g_method_ids.end()) {
+    return found->second;
   }
-  g_method_name_storage.emplace_back(name);
-  g_method_signature_storage.emplace_back(sig ? sig : "");
-  const char* stored_name = g_method_name_storage.back().c_str();
-  const char* stored_signature = g_method_signature_storage.back().c_str();
   g_method_descriptors.push_back(
-      {stored_name, stored_signature, LookupJniMethod(stored_name)});
+      {descriptor, LookupJniMethod(descriptor->name)});
   jmethodID method_id =
       reinterpret_cast<jmethodID>(&g_method_descriptors.back());
-  g_method_ids[key] = method_id;
+  g_method_ids.emplace(descriptor, method_id);
   return method_id;
 }
 
 jobject ObjectResultForMethod(jmethodID method_id);
 std::string CookieHeaderForJava();
 
-std::string GetterFieldName(const char* method_name) {
-  if (!method_name || method_name[0] == '\0') {
+const char* GetterFieldNameForMethod(jmethodID method_id) {
+  if (__builtin_expect(method_id == nullptr, 0)) {
     return "";
   }
-
-  std::string field_name = method_name;
-  if (field_name.rfind("get", 0) == 0 && field_name.size() > 3) {
-    field_name.erase(0, 3);
-  } else if (field_name.rfind("is", 0) == 0 && field_name.size() > 2) {
-    field_name.erase(0, 2);
-  }
-
-  if (!field_name.empty()) {
-    field_name[0] = static_cast<char>(
-        std::tolower(static_cast<unsigned char>(field_name[0])));
-  }
-  return field_name;
+  const auto* desc = reinterpret_cast<const JniMethodDescriptor*>(method_id);
+  return desc->core != nullptr && desc->core->getter_field != nullptr
+             ? desc->core->getter_field
+             : "";
 }
 
 bool ResolvedDarkTheme() {
@@ -612,109 +606,15 @@ bool IsJavaStringGetBytesMethod(jobject obj, jmethodID method_id) {
          g_known_strings.end();
 }
 
-std::string TrimString(const std::string& value) {
-  std::size_t begin = 0;
-  while (begin < value.size() &&
-         std::isspace(static_cast<unsigned char>(value[begin]))) {
-    ++begin;
-  }
-  std::size_t end = value.size();
-  while (end > begin &&
-         std::isspace(static_cast<unsigned char>(value[end - 1]))) {
-    --end;
-  }
-  return value.substr(begin, end - begin);
-}
-
-std::string ReadTextFile(const std::string& path) {
-  if (path.empty()) {
-    return {};
-  }
-  std::ifstream file(path);
-  if (!file) {
-    return {};
-  }
-  std::string content;
-  std::string line;
-  while (std::getline(file, line)) {
-    if (!content.empty()) {
-      content.push_back('\n');
-    }
-    content += line;
-  }
-  return content;
-}
-
-std::string HomePath(const char* suffix) {
-  const char* home = std::getenv("HOME");
-  if (!home || home[0] == '\0') {
-    return {};
-  }
-  std::string path = home;
-  path += suffix ? suffix : "";
-  return path;
-}
-
-std::string CookieValueAfterEquals(const std::string& text,
-                                   std::size_t name_pos) {
-  std::size_t equals = text.find('=', name_pos);
-  if (equals == std::string::npos) {
-    return {};
-  }
-  std::size_t start = equals + 1;
-  while (start < text.size() &&
-         std::isspace(static_cast<unsigned char>(text[start]))) {
-    ++start;
-  }
-  std::size_t end = text.find_first_of(";\r\n\t", start);
-  return TrimString(text.substr(start, end == std::string::npos
-                                           ? std::string::npos
-                                           : end - start));
-}
-
 std::string NormalizeCookieHeader(const std::string& content) {
-  constexpr const char* kCookieName = ".ROBLOSECURITY";
-  constexpr const char* kCookiePrefix = ".ROBLOSECURITY=";
-  const auto with_prefix = [](const std::string& value) {
-    return value.empty() ? std::string() : std::string(kCookiePrefix) + value;
-  };
-  std::string text = TrimString(content);
-  if (text.empty()) {
-    return {};
-  }
-  std::size_t prefixed_pos = text.find(kCookiePrefix);
-  if (prefixed_pos != std::string::npos) {
-    return with_prefix(CookieValueAfterEquals(text, prefixed_pos));
-  }
-  std::size_t name_pos = text.find(kCookieName);
-  if (name_pos != std::string::npos) {
-    const std::size_t after_name = name_pos + std::strlen(kCookieName);
-    if (after_name < text.size() && text[after_name] == '\t') {
-      std::size_t end = text.find_first_of(";\r\n\t", after_name + 1);
-      return with_prefix(TrimString(text.substr(
-          after_name + 1,
-          end == std::string::npos ? std::string::npos : end - after_name - 1)));
-    }
-    return with_prefix(CookieValueAfterEquals(text, name_pos));
-  }
-  if (text.find('=') == std::string::npos &&
-      text.find('\t') == std::string::npos &&
-      text.find(';') == std::string::npos) {
-    return std::string(kCookiePrefix) + text;
-  }
-  return {};
+  return NormalizeCookieHeaderCore(content);
 }
 
 constexpr jsize kMaximumCookieSetCount = 128;
 constexpr jsize kMaximumCookieSetBytes = 64 * 1024;
 
 std::string CookieValueFromHeader(const std::string& header) {
-  constexpr const char* kCookiePrefix = ".ROBLOSECURITY=";
-  std::size_t pos = header.find(kCookiePrefix);
-  if (pos == std::string::npos) {
-    return {};
-  }
-  return CookieValueAfterEquals(header, pos);
+  return CookieValueFromHeaderCore(header);
 }
 
 void ClearCookieString(std::string* value) {
@@ -734,32 +634,12 @@ void ClearLegacyCookieStore() {
   g_cookie_store_loaded = false;
 }
 
-std::string MocktailConfigRoot() {
-  const char* root = std::getenv("MOCKTAIL_CONFIG_ROOT");
-  if (root && root[0] != '\0') {
-    return root;
-  }
-  return HomePath("/.config/mocktail");
-}
-
 void EnsureCookieStoreLoadedLocked() {
   if (g_cookie_store_loaded) {
     return;
   }
   g_cookie_store_loaded = true;
-
-  const char* env_cookie = std::getenv("MOCKTAIL_ROBLOX_COOKIES");
-  g_cookie_header = NormalizeCookieHeader(env_cookie ? env_cookie : "");
-  if (g_cookie_header.empty()) {
-    const char* cookie_file = std::getenv("MOCKTAIL_COOKIE_FILE");
-    if (cookie_file && cookie_file[0] != '\0') {
-      g_cookie_header = NormalizeCookieHeader(ReadTextFile(cookie_file));
-    }
-  }
-  if (g_cookie_header.empty()) {
-    g_cookie_header =
-        NormalizeCookieHeader(ReadTextFile(MocktailConfigRoot() + "/cookie"));
-  }
+  g_cookie_header = HostLoadNormalizedCookieHeader();
   if (TraceEnabled()) {
     std::cout << "  [JNI] cookie store loaded bytes="
               << g_cookie_header.size() << '\n';
@@ -1298,7 +1178,6 @@ void HandleVoidMethod(jobject obj, jmethodID method_id, va_list args) {
   if (__builtin_expect(method_id == nullptr, 0)) {
     return;
   }
-  const auto *desc = reinterpret_cast<const JniMethodDescriptor *>(method_id);
   const JniMethod method = MethodOf(method_id);
 
   if (HandleAndroidSetWindowFlagsMethodV(obj, method_id, args)) {
@@ -1384,7 +1263,7 @@ void HandleVoidMethod(jobject obj, jmethodID method_id, va_list args) {
       break;
   }
 
-  const char *name = desc ? desc->name : MethodName(method_id);
+  const char *name = MethodName(method_id);
   const std::string_view class_name = ObjectClassName(obj);
   if (class_name == "com/roblox/engine/jni/EngineJavaCallback2" &&
       std::strlen(name) == 1 && name[0] >= 'a' && name[0] <= 'o') {
@@ -1613,19 +1492,20 @@ jobject MakeDeviceStaticParamsObject() {
       SingletonObject("com/roblox/engine/jni/model/DeviceStaticParams");
   auto* pseudo_object = PseudoObjectFromRef(object);
   if (pseudo_object) {
-    const PlatformIdentity identity = CurrentPlatformIdentity();
+    const std::shared_ptr<const PlatformIdentity> identity =
+        CurrentPlatformIdentityShared();
     SetStringFieldRaw(object, "osVersion", "Android 13");
-    SetStringFieldRaw(object, "deviceName", identity.device_name.c_str());
+    SetStringFieldRaw(object, "deviceName", identity->device_name.c_str());
     const char* app_version = std::getenv("MOCKTAIL_ROBLOX_VERSION");
     SetStringFieldRaw(object, "appVersion", app_version != nullptr ? app_version : "unknown");
-    SetStringFieldRaw(object, "manufacturer", identity.manufacturer.c_str());
-    SetStringFieldRaw(object, "model", identity.model.c_str());
-    SetStringFieldRaw(object, "brand", identity.brand.c_str());
-    SetStringFieldRaw(object, "device", identity.device_code.c_str());
-    SetStringFieldRaw(object, "deviceSku", identity.device_sku.c_str());
+    SetStringFieldRaw(object, "manufacturer", identity->manufacturer.c_str());
+    SetStringFieldRaw(object, "model", identity->model.c_str());
+    SetStringFieldRaw(object, "brand", identity->brand.c_str());
+    SetStringFieldRaw(object, "device", identity->device_code.c_str());
+    SetStringFieldRaw(object, "deviceSku", identity->device_sku.c_str());
     SetStringFieldRaw(object, "appBuildVariant", "headless");
-    SetStringFieldRaw(object, "socModel", identity.soc_model.c_str());
-    SetStringFieldRaw(object, "soc_model", identity.soc_model.c_str());
+    SetStringFieldRaw(object, "socModel", identity->soc_model.c_str());
+    SetStringFieldRaw(object, "soc_model", identity->soc_model.c_str());
     SetBooleanFieldRaw(object, "cpu64Bit", JNI_TRUE);
     const mocktail::runtime::DisplaySize host_display =
         mocktail::runtime::ParseDisplaySize(
@@ -1836,9 +1716,8 @@ void EnsureAndroidObjectGraph() {
   SetFloatFieldRaw(display_metrics, "scaledDensity", 1.0f);
   SetFloatFieldRaw(display_metrics, "xdpi", 160.0f);
   SetFloatFieldRaw(display_metrics, "ydpi", 160.0f);
-  const PlatformIdentity identity =
-      CurrentVM() != nullptr ? CurrentVM()->GetPlatformIdentitySnapshot()
-                             : PlatformIdentity{};
+  const std::shared_ptr<const PlatformIdentity> identity =
+      CurrentPlatformIdentityShared();
   SetIntFieldRaw(configuration, "orientation", 2);
   SetIntFieldRaw(configuration, "densityDpi", 160);
   // Density is 1.0, so dp equals window pixels.
@@ -1846,12 +1725,12 @@ void EnsureAndroidObjectGraph() {
   SetIntFieldRaw(configuration, "screenHeightDp", host_window.height);
   SetIntFieldRaw(configuration, "smallestScreenWidthDp",
                  std::min(host_window.width, host_window.height));
-  SetIntFieldRaw(configuration, "touchscreen", identity.touch_enabled ? 3 : 1);
-  SetIntFieldRaw(configuration, "keyboard", identity.keyboard_enabled ? 2 : 1);
+  SetIntFieldRaw(configuration, "touchscreen", identity->touch_enabled ? 3 : 1);
+  SetIntFieldRaw(configuration, "keyboard", identity->keyboard_enabled ? 2 : 1);
   SetIntFieldRaw(configuration, "keyboardHidden",
-                 identity.keyboard_enabled ? 1 : 2);
+                 identity->keyboard_enabled ? 1 : 2);
   SetIntFieldRaw(configuration, "hardKeyboardHidden",
-                 identity.keyboard_enabled ? 1 : 2);
+                 identity->keyboard_enabled ? 1 : 2);
 }
 
 jobject SystemServiceObject(const std::string& service_name) {
@@ -2091,9 +1970,9 @@ jobject ObjectResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (jobject value = ObjectFieldValue(obj, name)) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
-  if (!field_name.empty()) {
-    if (jobject value = ObjectFieldValue(obj, field_name.c_str())) {
+  const char* field_name = GetterFieldNameForMethod(method_id);
+  if (field_name[0] != '\0') {
+    if (jobject value = ObjectFieldValue(obj, field_name)) {
       return value;
     }
   }
@@ -2200,9 +2079,9 @@ jboolean BooleanResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (value) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
-  value = field_name.empty() ? JNI_FALSE
-                             : BooleanFieldValue(obj, field_name.c_str());
+  const char* field_name = GetterFieldNameForMethod(method_id);
+  value = field_name[0] == '\0' ? JNI_FALSE
+                                 : BooleanFieldValue(obj, field_name);
   if (!value) {
     MarkCallUnhandled();
   }
@@ -2217,17 +2096,18 @@ bool PackageManagerBooleanResultForMethodV(jobject obj, jmethodID method_id,
     return false;
   }
   const jstring feature = va_arg(args, jstring);
-  const std::string feature_name = StringFromJString(feature);
-  const PlatformIdentity identity = CurrentPlatformIdentity();
+  const std::string_view feature_name = StringViewFromJString(feature);
+  const std::shared_ptr<const PlatformIdentity> identity =
+      CurrentPlatformIdentityShared();
   if (feature_name == "android.hardware.type.pc") {
-    *result = identity.pc_hardware ? JNI_TRUE : JNI_FALSE;
+    *result = identity->pc_hardware ? JNI_TRUE : JNI_FALSE;
   } else if (feature_name == "android.hardware.touchscreen" ||
              feature_name == "android.hardware.touchscreen.multitouch" ||
              feature_name ==
                  "android.hardware.touchscreen.multitouch.distinct" ||
              feature_name ==
                  "android.hardware.touchscreen.multitouch.jazzhand") {
-    *result = identity.touch_enabled ? JNI_TRUE : JNI_FALSE;
+    *result = identity->touch_enabled ? JNI_TRUE : JNI_FALSE;
   } else {
     *result = JNI_FALSE;
   }
@@ -2242,14 +2122,16 @@ bool PackageManagerBooleanResultForMethodA(jobject obj, jmethodID method_id,
       ObjectClassName(obj) != "android/content/pm/PackageManager") {
     return false;
   }
-  const std::string feature_name =
-      args != nullptr ? StringFromJString(reinterpret_cast<jstring>(args[0].l))
-                      : std::string();
-  const PlatformIdentity identity = CurrentPlatformIdentity();
+  const std::string_view feature_name =
+      args != nullptr
+          ? StringViewFromJString(reinterpret_cast<jstring>(args[0].l))
+          : std::string_view();
+  const std::shared_ptr<const PlatformIdentity> identity =
+      CurrentPlatformIdentityShared();
   if (feature_name == "android.hardware.type.pc") {
-    *result = identity.pc_hardware ? JNI_TRUE : JNI_FALSE;
+    *result = identity->pc_hardware ? JNI_TRUE : JNI_FALSE;
   } else if (feature_name.rfind("android.hardware.touchscreen", 0) == 0) {
-    *result = identity.touch_enabled ? JNI_TRUE : JNI_FALSE;
+    *result = identity->touch_enabled ? JNI_TRUE : JNI_FALSE;
   } else {
     *result = JNI_FALSE;
   }
@@ -2267,9 +2149,9 @@ jint IntResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (value != 0) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
-  if (!field_name.empty()) {
-    value = IntFieldValue(obj, field_name.c_str());
+  const char* field_name = GetterFieldNameForMethod(method_id);
+  if (field_name[0] != '\0') {
+    value = IntFieldValue(obj, field_name);
     if (value != 0) {
       return value;
     }
@@ -2994,7 +2876,7 @@ jobject StaticObjectResultForMethod(jmethodID method_id) {
     return MakeString(RobloxIdentityForJava().display_name.c_str());
   }
   if (method == JniMethod::kGetPlatformName) {
-    return MakeString(CurrentPlatformIdentity().platform_name.c_str());
+    return MakeString(CurrentPlatformIdentityShared()->platform_name.c_str());
   }
   if (method == JniMethod::kGetBaseUrl ||
       method == JniMethod::kGetBaseURL ||
@@ -3067,7 +2949,8 @@ jobject StaticObjectResultForMethod(jmethodID method_id) {
 
 jobject ObjectResultForMethod(jmethodID method_id) {
   const JniMethod method = MethodOf(method_id);
-  const PlatformIdentity identity = CurrentPlatformIdentity();
+  const std::shared_ptr<const PlatformIdentity> identity =
+      CurrentPlatformIdentityShared();
   jobject android_object = AndroidObjectForMethod(method_id);
   if (android_object) {
     return android_object;
@@ -3076,17 +2959,17 @@ jobject ObjectResultForMethod(jmethodID method_id) {
     return MakeString("com.roblox.client");
   }
   if (method == JniMethod::kGetDevice) {
-    return MakeString(identity.device_code.c_str());
+    return MakeString(identity->device_code.c_str());
   }
   if (method == JniMethod::kGetBrand) {
-    return MakeString(identity.brand.c_str());
+    return MakeString(identity->brand.c_str());
   }
   if (method == JniMethod::kGetDeviceModel ||
       method == JniMethod::kGetModel) {
-    return MakeString(identity.model.c_str());
+    return MakeString(identity->model.c_str());
   }
   if (method == JniMethod::kGetProduct) {
-    return MakeString(identity.device_code.c_str());
+    return MakeString(identity->device_code.c_str());
   }
   if (method == JniMethod::kGetBuildId) {
     return MakeString("MOCKTAIL");
@@ -3099,7 +2982,7 @@ jobject ObjectResultForMethod(jmethodID method_id) {
   }
   if (method == JniMethod::kGetDeviceManufacturer ||
       method == JniMethod::kGetManufacturer) {
-    return MakeString(identity.manufacturer.c_str());
+    return MakeString(identity->manufacturer.c_str());
   }
   if (method == JniMethod::kGetInstallerPackageName) {
     return MakeString("com.android.vending");
@@ -3655,9 +3538,9 @@ jlong LongResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (value != 0) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
-  if (!field_name.empty()) {
-    value = LongFieldValue(obj, field_name.c_str());
+  const char* field_name = GetterFieldNameForMethod(method_id);
+  if (field_name[0] != '\0') {
+    value = LongFieldValue(obj, field_name);
     if (value != 0) {
       return value;
     }
@@ -4074,9 +3957,8 @@ jfloat FloatResultForReceiverMethod(jobject obj, jmethodID method_id) {
   if (value != 0.0f) {
     return value;
   }
-  std::string field_name = GetterFieldName(name);
-  value = field_name.empty() ? 0.0f
-                             : FloatFieldValue(obj, field_name.c_str());
+  const char* field_name = GetterFieldNameForMethod(method_id);
+  value = field_name[0] == '\0' ? 0.0f : FloatFieldValue(obj, field_name);
   if (value == 0.0f) {
     MarkCallUnhandled();
   }
@@ -4115,17 +3997,16 @@ jobject CreateAndroidConfiguration(JNIEnv* env) {
   if (configuration == nullptr) {
     return nullptr;
   }
-  const PlatformIdentity identity =
-      CurrentVM() != nullptr ? CurrentVM()->GetPlatformIdentitySnapshot()
-                             : PlatformIdentity{};
+  const std::shared_ptr<const PlatformIdentity> identity =
+      CurrentPlatformIdentityShared();
   SetIntFieldRaw(configuration, "colorMode", 0);
   SetIntFieldRaw(configuration, "densityDpi", 160);
   SetIntFieldRaw(configuration, "fontWeightAdjustment", 0);
   SetIntFieldRaw(configuration, "hardKeyboardHidden",
-                 identity.keyboard_enabled ? 1 : 2);
-  SetIntFieldRaw(configuration, "keyboard", identity.keyboard_enabled ? 2 : 1);
+                 identity->keyboard_enabled ? 1 : 2);
+  SetIntFieldRaw(configuration, "keyboard", identity->keyboard_enabled ? 2 : 1);
   SetIntFieldRaw(configuration, "keyboardHidden",
-                 identity.keyboard_enabled ? 1 : 2);
+                 identity->keyboard_enabled ? 1 : 2);
   SetIntFieldRaw(configuration, "mcc", 0);
   SetIntFieldRaw(configuration, "mnc", 0);
   SetIntFieldRaw(configuration, "navigation", 1);
@@ -4140,7 +4021,7 @@ jobject CreateAndroidConfiguration(JNIEnv* env) {
   SetIntFieldRaw(configuration, "screenWidthDp", config_window.width);
   SetIntFieldRaw(configuration, "smallestScreenWidthDp",
                  std::min(config_window.width, config_window.height));
-  SetIntFieldRaw(configuration, "touchscreen", identity.touch_enabled ? 3 : 1);
+  SetIntFieldRaw(configuration, "touchscreen", identity->touch_enabled ? 3 : 1);
   SetIntFieldRaw(configuration, "uiMode", 0);
   return configuration;
 }
@@ -5328,13 +5209,20 @@ RobloxAuthIdentity VM::GetRobloxAuthIdentitySnapshot() const {
 }
 
 void VM::SetPlatformIdentity(const PlatformIdentity& identity) {
+  auto updated = std::make_shared<const PlatformIdentity>(identity);
   std::lock_guard<std::mutex> lock(platform_identity_mutex_);
-  platform_identity_ = identity;
+  platform_identity_ = std::move(updated);
 }
 
 PlatformIdentity VM::GetPlatformIdentitySnapshot() const {
+  return *GetPlatformIdentityShared();
+}
+
+std::shared_ptr<const PlatformIdentity> VM::GetPlatformIdentityShared() const {
   std::lock_guard<std::mutex> lock(platform_identity_mutex_);
-  return platform_identity_;
+  return platform_identity_ != nullptr
+             ? platform_identity_
+             : std::make_shared<const PlatformIdentity>();
 }
 
 void VM::SetRobloxCredentialProvider(const void* context,

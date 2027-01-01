@@ -432,6 +432,8 @@ target_compile_definitions(mocktail_updater PRIVATE
 mocktail_apply_compile_options(mocktail_updater)
 
 add_library(mocktail_legacy_jnivm STATIC
+  src/jnivm/jni_core.cc
+  src/jnivm/jni_host.cc
   src/jnivm/jnivm.cc
   src/jnivm/jni_references.cc
   src/jnivm/jni_fields.cc

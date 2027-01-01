@@ -5,159 +5,30 @@
 #include <cstring>
 #include <limits>
 
+#include "jnivm/jni_core.h"
 #include "jni_references.h"
 
 namespace jnivm::internal {
 namespace {
 constexpr jchar kEmptyUtf16[] = {0};
 
-void AppendUtf8CodePoint(std::uint32_t code_point, std::string* output) {
-  if (code_point <= 0x7f) {
-    output->push_back(static_cast<char>(code_point));
-  } else if (code_point <= 0x7ff) {
-    output->push_back(static_cast<char>(0xc0 | (code_point >> 6)));
-    output->push_back(static_cast<char>(0x80 | (code_point & 0x3f)));
-  } else if (code_point <= 0xffff) {
-    output->push_back(static_cast<char>(0xe0 | (code_point >> 12)));
-    output->push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3f)));
-    output->push_back(static_cast<char>(0x80 | (code_point & 0x3f)));
-  } else {
-    output->push_back(static_cast<char>(0xf0 | (code_point >> 18)));
-    output->push_back(static_cast<char>(0x80 | ((code_point >> 12) & 0x3f)));
-    output->push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3f)));
-    output->push_back(static_cast<char>(0x80 | (code_point & 0x3f)));
-  }
-}
-
-std::string Utf16ToUtf8(const std::vector<jchar>& utf16, bool* distinct) {
-  std::string output;
-  output.reserve(utf16.size());
-  for (std::size_t index = 0; index < utf16.size(); ++index) {
-    std::uint32_t code_point = utf16[index];
-    if (code_point == 0 || (code_point >= 0xd800 && code_point <= 0xdfff)) {
-      *distinct = true;
-    }
-    if (code_point >= 0xd800 && code_point <= 0xdbff &&
-        index + 1 < utf16.size() && utf16[index + 1] >= 0xdc00 &&
-        utf16[index + 1] <= 0xdfff) {
-      code_point =
-          0x10000 + ((code_point - 0xd800) << 10) + (utf16[++index] - 0xdc00);
-    } else if (code_point >= 0xd800 && code_point <= 0xdfff) {
-      code_point = 0xfffd;
-    }
-    AppendUtf8CodePoint(code_point, &output);
-  }
-  return output;
-}
-
-std::string Utf16ToModifiedUtf8(const std::vector<jchar>& utf16,
-                                std::size_t begin = 0,
-                                std::size_t count = std::string::npos) {
-  std::string output;
-  if (begin >= utf16.size()) {
-    return output;
-  }
-  const std::size_t end =
-      std::min(utf16.size(), begin + std::min(count, utf16.size() - begin));
-  output.reserve((end - begin) * 3);
-  for (std::size_t index = begin; index < end; ++index) {
-    const std::uint32_t code_unit = utf16[index];
-    if (code_unit == 0) {
-      output.push_back(static_cast<char>(0xc0));
-      output.push_back(static_cast<char>(0x80));
-    } else if (code_unit <= 0x7f) {
-      output.push_back(static_cast<char>(code_unit));
-    } else if (code_unit <= 0x7ff) {
-      output.push_back(static_cast<char>(0xc0 | (code_unit >> 6)));
-      output.push_back(static_cast<char>(0x80 | (code_unit & 0x3f)));
-    } else {
-      output.push_back(static_cast<char>(0xe0 | (code_unit >> 12)));
-      output.push_back(static_cast<char>(0x80 | ((code_unit >> 6) & 0x3f)));
-      output.push_back(static_cast<char>(0x80 | (code_unit & 0x3f)));
-    }
-  }
-  return output;
-}
-
-std::vector<jchar> ModifiedUtf8ToUtf16(const char* input) {
-  std::vector<jchar> output;
-  if (input == nullptr) {
-    return output;
-  }
-  const auto* bytes = reinterpret_cast<const std::uint8_t*>(input);
-  const std::size_t size = std::strlen(input);
-  // Each byte yields at most one UTF-16 unit.
-  output.reserve(size);
-  for (std::size_t index = 0; index < size;) {
-    const std::uint8_t first = bytes[index];
-    std::uint32_t code_point = 0xfffd;
-    std::size_t consumed = 1;
-    if (first != 0 && first <= 0x7f) {
-      code_point = first;
-    } else if ((first & 0xe0) == 0xc0 && index + 1 < size &&
-               (bytes[index + 1] & 0xc0) == 0x80) {
-      code_point = ((first & 0x1f) << 6) | (bytes[index + 1] & 0x3f);
-      if (code_point == 0 || code_point >= 0x80) {
-        consumed = 2;
-      } else {
-        code_point = 0xfffd;
-      }
-    } else if ((first & 0xf0) == 0xe0 && index + 2 < size &&
-               (bytes[index + 1] & 0xc0) == 0x80 &&
-               (bytes[index + 2] & 0xc0) == 0x80) {
-      code_point = ((first & 0x0f) << 12) | ((bytes[index + 1] & 0x3f) << 6) |
-                   (bytes[index + 2] & 0x3f);
-      if (code_point >= 0x800) {
-        consumed = 3;
-      } else {
-        code_point = 0xfffd;
-      }
-    } else if ((first & 0xf8) == 0xf0 && index + 3 < size &&
-               (bytes[index + 1] & 0xc0) == 0x80 &&
-               (bytes[index + 2] & 0xc0) == 0x80 &&
-               (bytes[index + 3] & 0xc0) == 0x80) {
-      code_point = ((first & 0x07) << 18) | ((bytes[index + 1] & 0x3f) << 12) |
-                   ((bytes[index + 2] & 0x3f) << 6) | (bytes[index + 3] & 0x3f);
-      if (code_point >= 0x10000 && code_point <= 0x10ffff) {
-        consumed = 4;
-      } else {
-        code_point = 0xfffd;
-      }
-    }
-    if (code_point <= 0xffff) {
-      output.push_back(static_cast<jchar>(code_point));
-    } else {
-      code_point -= 0x10000;
-      output.push_back(static_cast<jchar>(0xd800 + (code_point >> 10)));
-      output.push_back(static_cast<jchar>(0xdc00 + (code_point & 0x3ff)));
-    }
-    index += consumed;
-  }
-  return output;
-}
-
-std::vector<jchar> MakeUtf16Vector(const jchar* utf16, jsize length) {
-  if (utf16 != nullptr && length > 0) {
-    return std::vector<jchar>(utf16, utf16 + length);
-  }
-  return {};
-}
-
 struct PseudoStringObject : PseudoJavaObject {
-  PseudoStringObject(std::shared_ptr<Class> cls, std::vector<jchar> text)
+  PseudoStringObject(std::shared_ptr<Class> cls, std::vector<std::uint16_t> text)
       : PseudoJavaObject(std::move(cls)), chars(std::move(text)) {
     // Modified UTF-8 differs only for NUL and surrogate code units. Keep a
     // single immutable buffer for the common case, including non-ASCII BMP.
     bool distinct = false;
-    value = Utf16ToUtf8(chars, &distinct);
-    if (distinct) modified_utf8 = Utf16ToModifiedUtf8(chars);
+    value = Utf16ToUtf8Core(chars.data(), chars.size(), &distinct);
+    if (distinct) {
+      modified_utf8 = Utf16ToModifiedUtf8Core(chars.data(), chars.size());
+    }
   }
 
   const std::string& ModifiedUtf8() const {
     return modified_utf8.empty() ? value : modified_utf8;
   }
 
-  std::vector<jchar> chars;
+  std::vector<std::uint16_t> chars;
   std::string value;
   std::string modified_utf8;
 };
@@ -185,7 +56,7 @@ static std::shared_ptr<Class> StringClass() {
 jstring MakeString(const char* utf) {
   std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
   auto object = std::make_unique<PseudoStringObject>(
-      StringClass(), ModifiedUtf8ToUtf16(utf));
+      StringClass(), ModifiedUtf8ToUtf16Core(utf));
   jobject handle = StoreObject(std::move(object));
   jstring str = reinterpret_cast<jstring>(handle);
   g_known_strings.insert(str);
@@ -195,7 +66,7 @@ jstring MakeString(const char* utf) {
 jstring MakeUtf16String(const jchar* utf16, jsize length) {
   std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
   auto object = std::make_unique<PseudoStringObject>(
-      StringClass(), MakeUtf16Vector(utf16, length));
+      StringClass(), Utf16SliceCore(utf16, length > 0 ? length : 0));
   jobject handle = StoreObject(std::move(object));
   jstring str = reinterpret_cast<jstring>(handle);
   g_known_strings.insert(str);
@@ -224,34 +95,7 @@ std::string StringFromJString(jstring str) {
 }
 
 bool IsUtf8CharsetName(jstring charset_name) {
-  std::string normalized = StringFromJString(charset_name);
-  for (char& character : normalized) {
-    if (character >= 'A' && character <= 'Z') {
-      character = static_cast<char>(character - 'A' + 'a');
-    }
-  }
-  return normalized == "utf-8" || normalized == "utf8" ||
-         normalized == "unicode-1-1-utf-8";
-}
-
-std::string JavaStringUtf8Bytes(const std::vector<jchar>& utf16) {
-  std::string output;
-  output.reserve(utf16.size());
-  for (std::size_t index = 0; index < utf16.size(); ++index) {
-    std::uint32_t code_point = utf16[index];
-    if (code_point >= 0xd800 && code_point <= 0xdbff &&
-        index + 1 < utf16.size() && utf16[index + 1] >= 0xdc00 &&
-        utf16[index + 1] <= 0xdfff) {
-      code_point =
-          0x10000 + ((code_point - 0xd800) << 10) + (utf16[++index] - 0xdc00);
-    } else if (code_point >= 0xd800 && code_point <= 0xdfff) {
-      // CharsetEncoder replaces each malformed UTF-16 unit with '?'.
-      output.push_back('?');
-      continue;
-    }
-    AppendUtf8CodePoint(code_point, &output);
-  }
-  return output;
+  return IsUtf8CharsetNameCore(StringViewFromJString(charset_name));
 }
 
 jbyteArray JavaStringGetUtf8Bytes(jobject obj, jstring charset_name) {
@@ -264,28 +108,29 @@ jbyteArray JavaStringGetUtf8Bytes(jobject obj, jstring charset_name) {
     return nullptr;
   }
 
-  std::string bytes;
-  {
-    std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
-    auto* string_object =
-        dynamic_cast<PseudoStringObject*>(PseudoObjectFromRef(obj));
-    if (string_object == nullptr) {
-      return nullptr;
-    }
-    bytes = JavaStringUtf8Bytes(string_object->chars);
+  std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
+  auto* string_object =
+      dynamic_cast<PseudoStringObject*>(PseudoObjectFromRef(obj));
+  if (string_object == nullptr) {
+    return nullptr;
   }
-  if (bytes.size() >
+  const std::size_t byte_length =
+      JavaStringUtf8LengthCore(string_object->chars.data(),
+                               string_object->chars.size());
+  if (byte_length >
       static_cast<std::size_t>(std::numeric_limits<jsize>::max())) {
     return nullptr;
   }
 
-  jbyteArray result = MakeByteArray(static_cast<jsize>(bytes.size()));
+  jbyteArray result = MakeByteArray(static_cast<jsize>(byte_length));
   PseudoArray* array = ArrayFromRef(result);
-  if (array == nullptr || array->bytes.size() != bytes.size()) {
+  if (array == nullptr || array->bytes.size() != byte_length) {
     return nullptr;
   }
-  if (!bytes.empty()) {
-    std::memcpy(array->bytes.data(), bytes.data(), bytes.size());
+  if (byte_length != 0) {
+    EncodeJavaStringUtf8Core(
+        string_object->chars.data(), string_object->chars.size(),
+        reinterpret_cast<char*>(array->bytes.data()));
   }
   return result;
 }
@@ -315,7 +160,7 @@ const jchar* StringUtf16Chars(jstring str) {
     auto* string_object = static_cast<PseudoStringObject*>(
         PseudoObjectFromRef(reinterpret_cast<jobject>(str)));
     return string_object && !string_object->chars.empty()
-               ? string_object->chars.data()
+               ? reinterpret_cast<const jchar*>(string_object->chars.data())
                : kEmptyUtf16;
   }
   if (!IsRawStringPointer(str)) {
@@ -370,7 +215,9 @@ void CopyStringRegion(jstring str, jsize start, jsize length, jchar* output) {
   const std::size_t count =
       std::min(static_cast<std::size_t>(length),
                string_object->chars.size() - static_cast<std::size_t>(start));
-  std::copy_n(string_object->chars.data() + start, count, output);
+  std::copy_n(reinterpret_cast<const jchar*>(string_object->chars.data()) +
+                  start,
+              count, output);
 }
 
 void CopyStringModifiedUtf8Region(jstring str, jsize start, jsize length,
@@ -388,11 +235,16 @@ void CopyStringModifiedUtf8Region(jstring str, jsize start, jsize length,
   const std::size_t count =
       std::min(static_cast<std::size_t>(length),
                string_object->chars.size() - static_cast<std::size_t>(start));
-  const std::string encoded = Utf16ToModifiedUtf8(
-      string_object->chars, static_cast<std::size_t>(start), count);
+  const std::size_t written = ModifiedUtf8LengthCore(
+      string_object->chars.data(), string_object->chars.size(),
+      static_cast<std::size_t>(start), count);
+  if (count != 0) {
+    EncodeModifiedUtf8Core(
+        string_object->chars.data() + static_cast<std::size_t>(start), count,
+        output);
+  }
   // ART terminates the region, including an empty one at the end.
-  std::memcpy(output, encoded.data(), encoded.size());
-  output[encoded.size()] = '\0';
+  output[written] = '\0';
 }
 
 }  // namespace jnivm::internal

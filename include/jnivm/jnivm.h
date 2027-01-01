@@ -299,6 +299,9 @@ public:
 
   void SetPlatformIdentity(const PlatformIdentity &identity);
   PlatformIdentity GetPlatformIdentitySnapshot() const;
+  // Allocation-free snapshot for hot JNI dispatch. The returned identity is
+  // immutable until the next SetPlatformIdentity call.
+  std::shared_ptr<const PlatformIdentity> GetPlatformIdentityShared() const;
 
   // Installs a non-owning production credential provider. A configured
   // provider returning an empty view blocks legacy env/disk
@@ -490,7 +493,8 @@ private:
   RobloxAuthIdentity roblox_auth_identity_;
 
   mutable std::mutex platform_identity_mutex_;
-  PlatformIdentity platform_identity_;
+  std::shared_ptr<const PlatformIdentity> platform_identity_ =
+      std::make_shared<const PlatformIdentity>();
 
   mutable std::mutex roblox_credential_provider_mutex_;
   const void *roblox_credential_provider_context_ = nullptr;
