@@ -230,13 +230,13 @@ thread_local const CaptureDelivery* CaptureDelivery::t_running_delivery =
 class SdlAudioCapture final : public AudioCapture {
  public:
   SdlAudioCapture(PcmSpec spec, std::size_t frames_per_buffer,
-                  std::vector<std::uint8_t> buffer, SDL_AudioStream* stream,
+                  std::size_t frame_bytes, SDL_AudioStream* stream,
                   AudioCaptureDataCallback callback, void* callback_context,
                   bool short_period)
       : output_spec_(spec),
         frames_per_buffer_(frames_per_buffer),
         short_period_(short_period),
-        delivery_(std::make_shared<CaptureDelivery>(buffer.size(), callback,
+        delivery_(std::make_shared<CaptureDelivery>(frame_bytes, callback,
                                                     callback_context)),
         stream_(stream) {}
 
@@ -638,9 +638,9 @@ Status CreateSdlAudioCapture(const SdlAudioCaptureOptions& options,
   spec.channels = options.output_spec.channels;
   spec.freq = options.output_spec.sample_rate_hz;
 
-  std::vector<std::uint8_t> buffer(static_cast<std::size_t>(buffer_bytes));
   auto* implementation = new (std::nothrow) SdlAudioCapture(
-      options.output_spec, static_cast<std::size_t>(frames), std::move(buffer),
+      options.output_spec, static_cast<std::size_t>(frames),
+      static_cast<std::size_t>(buffer_bytes),
       nullptr, options.data_callback, options.data_context,
       options.short_device_period);
   if (implementation == nullptr) {

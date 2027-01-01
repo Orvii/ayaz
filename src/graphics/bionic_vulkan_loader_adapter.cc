@@ -1875,16 +1875,12 @@ struct Etc2SubmitRewrite {
   std::vector<VkSubmitInfo> rewritten;
   std::vector<VkSubmitInfo2> rewritten2;
 
-  void Reset(std::uint32_t submit_count) {
+  void Reset(std::uint32_t /*submit_count*/) {
+    // Do not grow or clear one slot per submit on the common no-rewrite path.
+    // A slot is resized and cleared immediately before its first use below.
     rewritten.clear();
     rewritten2.clear();
     command_buffer_scratch.clear();
-    if (slots.size() < submit_count) {
-      slots.resize(submit_count);
-    }
-    for (std::uint32_t index = 0; index < submit_count; ++index) {
-      slots[index].Clear();
-    }
   }
 };
 
@@ -1963,7 +1959,11 @@ const VkSubmitInfo* PrepareEtc2Submit(VkQueue queue, std::uint32_t submit_count,
       rewrite->rewritten.assign(submits, submits + submit_count);
       rewritten_any = true;
     }
+    if (rewrite->slots.size() < submit_count) {
+      rewrite->slots.resize(submit_count);
+    }
     Etc2SubmitRewrite::Slot& slot = rewrite->slots[index];
+    slot.Clear();
     if (!wait.decode_commands.empty()) {
       if (FindFeature(original.pNext,
                       VK_STRUCTURE_TYPE_DEVICE_GROUP_SUBMIT_INFO) != nullptr) {
@@ -2067,7 +2067,11 @@ const VkSubmitInfo2* PrepareEtc2Submit2(VkQueue queue,
       rewrite->rewritten2.assign(submits, submits + submit_count);
       rewritten_any = true;
     }
+    if (rewrite->slots.size() < submit_count) {
+      rewrite->slots.resize(submit_count);
+    }
     Etc2SubmitRewrite::Slot& slot = rewrite->slots[index];
+    slot.Clear();
     if (!wait.decode_commands.empty()) {
       std::vector<VkCommandBufferSubmitInfo>& infos = slot.command_infos;
       infos.clear();

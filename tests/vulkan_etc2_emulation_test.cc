@@ -3148,7 +3148,13 @@ TEST(VulkanEtc2EmulationTest, GuardsStagedCopiesWithAHostWriteBarrier) {
 
   // An asynchronous decode writes the staging after the submit that reads it,
   // so the queue submission's host-to-device domain operation does not cover
-  // those writes; the copy must be preceded by an explicit barrier.
+  // those writes; the copy must be preceded by an explicit barrier. The
+  // barrier is emitted by the dispatcher, so wait for the decode before
+  // checking the recorded command sequence.
+  const Etc2SubmitWait wait =
+      emulation.PrepareSubmit(&command_buffer, 1, true);
+  ASSERT_NE(wait.semaphore, VK_NULL_HANDLE);
+  ASSERT_TRUE(WaitForSignalled(wait.value));
   EXPECT_EQ(g_barriers_before_copy, 1U);
   EXPECT_EQ(g_barrier_src_stage,
             static_cast<VkPipelineStageFlags>(VK_PIPELINE_STAGE_HOST_BIT));
@@ -3160,7 +3166,6 @@ TEST(VulkanEtc2EmulationTest, GuardsStagedCopiesWithAHostWriteBarrier) {
   EXPECT_NE(g_barrier_dst_access &
                 static_cast<VkAccessFlags>(VK_ACCESS_TRANSFER_READ_BIT),
             0U);
-  emulation.PrepareSubmit(&command_buffer, 1, true);
   emulation.ReleaseCommandBuffer(command_buffer);
 }
 
