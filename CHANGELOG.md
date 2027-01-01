@@ -11,6 +11,8 @@ Release notes on GitHub are taken from the matching section here.
 - Reduced CPU and GPU gatherings
 - Vulkan, JNI, SDL audio, and ABI hot paths now avoid or reuse steady-state heap allocations. Runtime server-list, Vulkan swapchain retirement, and JNI string, method, and local-frame bookkeeping were split into deterministic sans-IO cores.
 - Centralized Vulkan queue submit synchronization on Intel drivers.
+- Vulkan submit rewrite scratch is now prepared lazily on the no-rewrite path, and SDL capture creation no longer allocates a redundant temporary frame buffer.
+- ETC2 staged copies now use an explicit host-write to transfer-read barrier, with regression coverage for the synchronization contract.
 - Repeated JNI static object field reads and writes reuse interned field names instead of allocating temporary strings.
 
 ### Build
