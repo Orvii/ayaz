@@ -739,8 +739,13 @@ RobloxInputDispatchResult RobloxInputRouter::HandleMouseMotionLocked(
   }
   const platform::SurfaceCoordinateTransform transform =
       CoordinateTransform(snapshot_.viewport);
-  const float delta_x = transform.HostLogicalToGuestX(event.delta_x);
-  const float delta_y = transform.HostLogicalToGuestY(event.delta_y);
+  // Raw mode deliberately keeps host-unit look deltas. Avoid converting them
+  // at all in that hot path; absolute pointer coordinates still use the guest
+  // transform below.
+  const float delta_x = raw_mouse_ ? event.delta_x
+                                  : transform.HostLogicalToGuestX(event.delta_x);
+  const float delta_y = raw_mouse_ ? event.delta_y
+                                  : transform.HostLogicalToGuestY(event.delta_y);
 
   // The pointer holds its captured position while the delta passes through, so
   // a long camera turn neither parks the reported position at the viewport edge
@@ -762,8 +767,8 @@ RobloxInputDispatchResult RobloxInputRouter::HandleMouseMotionLocked(
   // Raw mouse reports the host's own delta, skipping the guest-surface scale
   // that otherwise changes look sensitivity when the desktop display scale and
   // the window's pixel density disagree. The position stays in guest units.
-  const float reported_delta_x = raw_mouse_ ? event.delta_x : delta_x;
-  const float reported_delta_y = raw_mouse_ ? event.delta_y : delta_y;
+  const float reported_delta_x = delta_x;
+  const float reported_delta_y = delta_y;
 
   return NativeResultLocked(
       sink_.mouse_move(sink_.context, mouse_x_, mouse_y_, reported_delta_x,
