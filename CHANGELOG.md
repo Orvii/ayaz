@@ -9,13 +9,18 @@ Release notes on GitHub are taken from the matching section here.
 
 - Reduced JNI Allocations
 - Reduced CPU and GPU gatherings
+- Vulkan, JNI, SDL audio, and ABI hot paths now avoid or reuse steady-state heap allocations. Runtime server-list, Vulkan swapchain retirement, and JNI string, method, and local-frame bookkeeping were split into deterministic sans-IO cores.
+- Centralized Vulkan queue submit synchronization on Intel drivers.
+- Repeated JNI static object field reads and writes reuse interned field names instead of allocating temporary strings.
 
 ### Build
 
 - Builds now uses ThinLTO
+- Portable packaging now avoids pinned `libplacebo` SONAME collisions and strips build-tree RUNPATH entries from packaged ELFs.
 
 ### Fixed
 
+- Keep controller artwork initialization compatible with C++17 without C++20 extension warnings.
 - Apply the libplacebo legacy Vulkan barrier fix so empty source and destination stage
   masks use valid fallback stages when synchronization2 is unavailable.
 

@@ -42,6 +42,38 @@ void operator delete[](void* memory, std::size_t) noexcept {
 
 namespace {
 
+TEST(JniStaticObjectFields, LongNameSteadyStateAccessDoesNotAllocate) {
+  auto vm = std::make_shared<jnivm::VM>();
+  JNIEnv* env = vm->GetJNIEnv();
+  jclass clazz = env->FindClass("java/lang/Object");
+  const jfieldID field = env->GetStaticFieldID(
+      clazz, "allocationRegressionStaticObjectFieldWithLongName",
+      "Ljava/lang/Object;");
+  ASSERT_NE(field, nullptr);
+  jobject value = env->AllocObject(clazz);
+  ASSERT_NE(value, nullptr);
+  env->SetStaticObjectField(clazz, field, value);
+  jobject saved = env->GetStaticObjectField(clazz, field);
+  ASSERT_EQ(saved, value);
+  env->DeleteLocalRef(saved);
+
+  bool values_match = true;
+  g_allocations = 0;
+  g_counting = true;
+  for (int i = 0; i < 128; ++i) {
+    env->SetStaticObjectField(clazz, field, value);
+    saved = env->GetStaticObjectField(clazz, field);
+    values_match = values_match && saved == value;
+    env->DeleteLocalRef(saved);
+  }
+  g_counting = false;
+  const std::size_t allocations = g_allocations;
+  EXPECT_TRUE(values_match);
+  EXPECT_EQ(allocations, 0u);
+  env->SetStaticObjectField(clazz, field, nullptr);
+  env->DeleteLocalRef(value);
+}
+
 struct WriteProbe {
   int writes = 0;
 };

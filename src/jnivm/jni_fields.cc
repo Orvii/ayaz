@@ -9,7 +9,8 @@ namespace {
 // deque keeps element addresses as it grows, so the views stay valid.
 std::deque<std::string> g_field_name_storage;
 std::unordered_set<std::string_view> g_field_names;
-std::unordered_map<std::string, jobject> g_static_object_fields;
+// Keys share the process-lifetime field-name intern storage below.
+std::unordered_map<std::string_view, jobject> g_static_object_fields;
 
 // Looks up by view first, so a known name never allocates.
 std::string_view InternFieldName(std::string_view name) {
@@ -48,7 +49,7 @@ void SetStaticObjectFieldRaw(const char* name, jobject value) {
   if (name == nullptr) return;
   std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
   RetainJniReference(value);
-  auto& field = g_static_object_fields[name];
+  auto& field = FieldSlot(g_static_object_fields, name);
   const jobject previous = field;
   field = value;
   ReleaseJniReference(previous);
@@ -57,7 +58,7 @@ void SetStaticObjectFieldRaw(const char* name, jobject value) {
 jobject StaticObjectFieldValue(const char* name) {
   if (name == nullptr) return nullptr;
   std::lock_guard<std::recursive_mutex> lock(g_jni_state_mutex);
-  const auto found = g_static_object_fields.find(name);
+  const auto found = g_static_object_fields.find(std::string_view(name));
   return found == g_static_object_fields.end()
              ? nullptr
              : NewLocalJniReference(found->second);
